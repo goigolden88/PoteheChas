@@ -1,0 +1,286 @@
+/* Крупно и контрастно: играют с телефона, одной рукой.
+   Гаммы: «Ночь» — :root (сначала), «Клуб» и «День» — data-theme на <html> (src/theme.ts).
+   Новый цвет — во все три блока; фон --bg — тот же, что theme-color гаммы в theme.ts и index.html.
+   Источник переменных и гамм: Magic_Fishki, main b54cce7 — src/styles.css:24–157 (задачи #207, #208 «Фишек»),
+   без переменных покера и учёта (места, панель хода, закупы); копия, Ш-219 Штаба */
+
+:root {
+  --bg: #101217;
+  --card: #181b22;
+  --line: #313746;
+  --text: #eceef3;
+  --muted: #8c94a5;
+  --green: #3ecf7a;
+  --red: #ff7566;
+  --accent: #5b9dff;
+  --gold: #5b9dff;
+  /* Тёмные заливки — парой «заливка / текст на заливке» (--on-…): гамма задаёт обе */
+  --on-accent: #07101f;
+  --danger: #8a2a22;
+  --on-danger: #eceef3;
+  --picked: #233045;
+  /* Тени, подложки и подсказки поверх игры */
+  --shade: rgba(0, 0, 0, 0.25);
+  --tip-bg: rgba(0, 0, 0, 0.78);
+  --on-tip: #fff;
+  --pop-shadow: rgba(0, 0, 0, 0.6);
+  --swatch-edge: rgba(0, 0, 0, 0.45);
+  --gold-glow: rgba(91, 157, 255, 0.35);
+  --gold-edge: rgba(91, 157, 255, 0.45);
+  color-scheme: dark;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 18px;
+  line-height: 1.4;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-text-size-adjust: 100%;
+}
+
+/* «Клуб» — зелень с золотом */
+:root[data-theme='club'] {
+  --bg: #0f1a15;
+  --card: #18271f;
+  --line: #2a3f33;
+  --text: #f1f5f2;
+  --muted: #9bb0a3;
+  --green: #3ecf7a;
+  --red: #ff6b5e;
+  --accent: #2e9e5b;
+  --gold: #e7b84a;
+  --on-accent: #f1f5f2;
+  --danger: #8a2a22;
+  --on-danger: #f1f5f2;
+  --picked: #24543a;
+  --shade: rgba(0, 0, 0, 0.25);
+  --tip-bg: rgba(0, 0, 0, 0.78);
+  --on-tip: #fff;
+  --pop-shadow: rgba(0, 0, 0, 0.6);
+  --swatch-edge: rgba(0, 0, 0, 0.45);
+  --gold-glow: rgba(231, 184, 74, 0.35);
+  --gold-edge: rgba(231, 184, 74, 0.45);
+  color-scheme: dark;
+}
+
+/* «День» — светлая */
+:root[data-theme='day'] {
+  --bg: #eef1f4;
+  --card: #ffffff;
+  --line: #d3d9e0;
+  --text: #17212b;
+  --muted: #5d6b7a;
+  --green: #147a3a;
+  --red: #ab3428;
+  --accent: #13754a;
+  --gold: #14784a;
+  --on-accent: #ffffff;
+  --danger: #b3362a;
+  --on-danger: #ffffff;
+  --picked: #e3efe9;
+  --shade: rgba(23, 33, 43, 0.06);
+  --tip-bg: rgba(0, 0, 0, 0.78);
+  --on-tip: #fff;
+  --pop-shadow: rgba(23, 33, 43, 0.18);
+  --swatch-edge: rgba(23, 33, 43, 0.35);
+  --gold-glow: rgba(20, 120, 74, 0.3);
+  --gold-edge: rgba(20, 120, 74, 0.45);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+/* Сначала телефон: одна колонка; шире 600 px — та же колонка по центру */
+.screen {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + 8px) 16px calc(env(safe-area-inset-bottom) + 32px);
+}
+
+h1 {
+  font-size: 1.8rem;
+  margin: 16px 0 4px;
+}
+
+h2 {
+  font-size: 1.2rem;
+  margin: 12px 0 8px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.card {
+  display: block;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  margin: 12px 0;
+}
+
+/* Кнопки — не ниже 44 px: на телефоне палец, наведения мыши нет */
+button {
+  font: inherit;
+  color: var(--text);
+  background: var(--line);
+  border: none;
+  border-radius: 12px;
+  cursor: pointer;
+  touch-action: manipulation;
+  min-height: 44px;
+}
+
+button:disabled {
+  opacity: 0.4;
+}
+
+button.big {
+  min-height: 56px;
+  padding: 0 18px;
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+
+button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Ряд кнопок выбора: переносятся, тянутся по ширине */
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.choices > * {
+  flex: 1 1 auto;
+  min-width: min(100%, 6rem);
+}
+
+.choices > button.big {
+  padding: 0.3rem 0.75rem;
+  line-height: 1.2;
+}
+
+/* Образец гаммы: половина — фон гаммы, половина — её главная кнопка; цвета — из theme.ts */
+.theme-swatch {
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  margin-right: 0.4em;
+  border: 2px solid var(--swatch-edge);
+  border-radius: 50%;
+  vertical-align: -0.2em;
+}
+
+/* Плитки игр на главной: две в ряд на телефоне, четыре — шире 600 px */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+@media (min-width: 600px) {
+  .tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 96px;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.tile-icon {
+  font-size: 1.6rem;
+  line-height: 1;
+}
+
+.tile-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.tile-note {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.version-line {
+  margin-top: 2rem;
+  font-size: 0.9rem;
+}
+
+/* ─── Карты ───────────────────────────────────────────────────────────────────
+   Источник: Magic_Fishki, main b54cce7 — src/styles.css:2569–2634 и 2732–2753 (.card-row, .playing-card,
+   .red, .back, размеры small / mid / big); копия, Ш-219 Штаба. Цвета карт от гаммы не зависят */
+.card-row {
+  display: inline-flex;
+  gap: 4px;
+  justify-content: center;
+  vertical-align: middle;
+}
+
+.playing-card {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.9rem;
+  border-radius: 0.25rem;
+  background: #f7f7f2;
+  color: #111;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  /* Своё (не из «Фишек»): тонкий край — светлая карта видна и на белой карточке «Дня» */
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+
+.playing-card.red {
+  color: #c62828;
+}
+
+.playing-card.back {
+  border: 2px solid #f7f7f2;
+  background: repeating-linear-gradient(45deg, #7a1f2b 0 4px, #a8323f 4px 8px);
+}
+
+.playing-card.small {
+  width: 1rem;
+  height: 1.4rem;
+  border-radius: 0.17rem;
+  font-size: 0.6rem;
+  letter-spacing: -0.04em;
+}
+
+.playing-card.mid {
+  width: 2rem;
+  height: 2.75rem;
+  border-radius: 0.3rem;
+  font-size: 1.05rem;
+}
+
+.playing-card.big {
+  width: 4rem;
+  height: 5.5rem;
+  border-radius: 0.45rem;
+  font-size: 1.6rem;
+}

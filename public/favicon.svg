@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 -1 2 2">
+  <!-- Тот же рисунок, что scripts/icons.ts: песочные часы на фишке -->
+  <rect x="-1" y="-1" width="2" height="2" rx="0.3" fill="#15131f"/>
+  <circle r="0.78" fill="#e7b84a"/>
+  <circle r="0.71" fill="none" stroke="#f5eedc" stroke-width="0.14" stroke-dasharray="0.2788 0.2788" stroke-dashoffset="0.1394"/>
+  <circle r="0.6" fill="#3a2a6e"/>
+  <polygon points="-0.335,-0.4 0.335,-0.4 0.035,0 0.335,0.4 -0.335,0.4 -0.035,0" fill="#6858a0"/>
+  <polygon points="-0.185,-0.2 0.185,-0.2 0.035,0 -0.035,0" fill="#e7b84a"/>
+  <polygon points="-0.17,0.18 0.17,0.18 0.335,0.4 -0.335,0.4" fill="#e7b84a"/>
+  <rect x="-0.02" y="0" width="0.04" height="0.18" fill="#e7b84a"/>
+  <rect x="-0.36" y="-0.47" width="0.72" height="0.07" fill="#f5eedc"/>
+  <rect x="-0.36" y="0.4" width="0.72" height="0.07" fill="#f5eedc"/>
+</svg>
