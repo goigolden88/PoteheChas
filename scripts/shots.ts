@@ -223,6 +223,23 @@ class Device {
         if (r.left < -0.5 || r.right > innerWidth + 0.5) out.push(name + ': за краем окна')
         if (el.tagName === 'BUTTON' && r.height < 44) out.push(name + ': высота ' + Math.round(r.height) + ' px')
       }
+      // Кнопки одного ряда — одной высоты: ряд — кнопки .choices на одной высоте экрана
+      for (const row of document.querySelectorAll('.choices')) {
+        const byTop = new Map()
+        for (const b of row.querySelectorAll(':scope > button')) {
+          if (b.offsetParent === null) continue
+          const r = b.getBoundingClientRect()
+          const top = Math.round(r.top)
+          if (!byTop.has(top)) byTop.set(top, [])
+          byTop.get(top).push(b)
+        }
+        for (const line of byTop.values()) {
+          const hs = line.map((b) => Math.round(b.getBoundingClientRect().height))
+          if (Math.max(...hs) - Math.min(...hs) > 1) {
+            out.push('ряд ' + line.map((b) => '«' + b.innerText.trim() + '»').join(', ') + ': разная высота ' + hs.join(' / ') + ' px')
+          }
+        }
+      }
       return out
     })()`)
     if (problems.length) throw new Error(`вёрстка при окне ${await this.eval<number>('innerWidth')} px:\n  ${problems.join('\n  ')}`)
@@ -428,11 +445,145 @@ async function coin(cdp: Cdp, size: Size): Promise<void> {
   })
 }
 
+// Карты на столе блэкджека по порядку: лицом — «10♥», рубашкой — «рубашка»
+const TABLE_CARDS = `[...document.querySelectorAll('.bj-table .playing-card')].map((e) => e.innerText.trim() || 'рубашка').join(' ')`
+
+// Ждать, что на экране видна одна из кнопок; какая — ответ
+async function waitButton(d: Device, labels: string[]): Promise<string> {
+  const started = Date.now()
+  while (Date.now() - started < TIMEOUT) {
+    const found = await d.eval<string>(`(() => {
+      const labels = ${JSON.stringify(labels)}
+      const all = [...document.querySelectorAll('button')].filter((b) => b.offsetParent !== null)
+      return labels.find((l) => all.some((b) => b.innerText.trim().startsWith(l))) || ''
+    })()`)
+    if (found) return found
+    await sleep(200)
+  }
+  throw new Error(`не дождался кнопок ${labels.map((l) => `«${l}»`).join(', ')}`)
+}
+
+// Раздача после разделения: две руки по пять карт — так их не сдать нарочно, кладём запись партии в хранилище
+// (формат — 'game:blackjack', docs/02-Архитектура.md, «Модель») и перезагружаем: экран восстанавливает раздачу
+const SPLIT_ROUND = {
+  stake: 200,
+  state: {
+    hands: [
+      { cards: ['2h', '3d', '2s', '4c', 'Ah'], bet: 100, doubled: false, split: true, done: true },
+      { cards: ['2d', '3h', '4s', '2c', '5d'], bet: 100, doubled: false, split: true, done: false },
+    ],
+    active: 1,
+    dealer: ['9s', '7c'],
+    phase: 'player',
+  },
+}
+
+async function putRecord(d: Device, key: string, value: unknown): Promise<void> {
+  await d.eval(`new Promise((resolve, reject) => {
+    const open = indexedDB.open('potehe-chas', 1)
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const tx = open.result.transaction('kv', 'readwrite')
+      tx.objectStore('kv').put(${JSON.stringify(value)}, ${JSON.stringify(key)})
+      tx.oncomplete = () => { open.result.close(); resolve(true) }
+      tx.onerror = () => reject(tx.error)
+    }
+  })`)
+}
+
+// Блэкджек: ставка фишками → «Сдать» → перезагрузка посреди раздачи (те же карты) → «Хватит» → итог;
+// затем раздача после разделения — две руки по пять карт на узком экране
+async function blackjack(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Блэкджек — ставка', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    // На плитке перед названием — значок-карта «A♠»: плитку ищем по названию
+    const opened = await d.eval<boolean>(`(() => {
+      const t = [...document.querySelectorAll('button.tile .tile-title')].find((e) => e.innerText.trim() === 'Блэкджек')
+      if (!t) return false
+      t.closest('button').click()
+      return true
+    })()`)
+    if (!opened) throw new Error('нет плитки «Блэкджек»')
+    await d.waitText('Сдать')
+    await d.waitText('Ставка: 0')
+    await d.click('50')
+    await d.click('50')
+    await d.waitText('Ставка: 100')
+    await d.click('Сбросить')
+    await d.waitText('Ставка: 0')
+    await d.click('100')
+    await d.waitText('Ставка: 100')
+    await d.measure()
+    await d.shot('night-09-blackjack-stavka')
+  })
+  let playing = false
+  await screen('Блэкджек — раздача', size, async () => {
+    await d.click('Сдать')
+    // Блэкджек у кого-то из двоих — раздача кончена сразу, иначе ход игрока
+    playing = (await waitButton(d, ['Хватит', 'Новая ставка'])) === 'Хватит'
+    if (!playing) return
+    await d.waitText('Фишки: 900')
+    await d.waitText('Дилер:')
+    await d.waitText('Ставка 100')
+    // Сверху карты дилера: открытая и рубашка; ниже — две карты игрока
+    const cards = (await d.eval<string>(TABLE_CARDS)).split(' ')
+    if (cards.length !== 4 || cards[1] !== 'рубашка') throw new Error(`на столе не «карта, рубашка, две карты»: ${cards.join(' ')}`)
+    await d.measure()
+    await d.shot('night-10-blackjack-hod')
+  })
+  if (playing) {
+    await screen('Блэкджек — после перезагрузки', size, async () => {
+      const before = await d.eval<string>(TABLE_CARDS)
+      await d.reload()
+      await d.waitText('Хватит')
+      await d.waitText('Фишки: 900')
+      const after = await d.eval<string>(TABLE_CARDS)
+      if (after !== before) throw new Error(`после перезагрузки другие карты: «${before}» → «${after}»`)
+      await d.click('Хватит')
+    })
+  }
+  await screen('Блэкджек — итог', size, async () => {
+    await d.waitText('Новая ставка')
+    await d.waitText('Повторить ставку 100')
+    const result = await d.eval<boolean>(`/Перебор|Ставка проиграна|Ничья — ставка вернулась|\\+\\d/.test(document.querySelector('.bj-table').innerText)`)
+    if (!result) throw new Error('нет итога руки')
+    await d.measure()
+    await d.shot('night-11-blackjack-itog')
+  })
+  await screen('Блэкджек — две руки после разделения', size, async () => {
+    await putRecord(d, 'game:blackjack', SPLIT_ROUND)
+    await d.reload()
+    await d.waitText('Рука 2: 16')
+    await d.waitText('Рука 1: 12')
+    await d.waitText('Хватит')
+    await d.measure()
+    // Карты рук — внутри своей рамки и окна
+    const out = await d.eval<string[]>(`(() => {
+      const out = []
+      for (const hand of document.querySelectorAll('.bj-hand')) {
+        const box = hand.getBoundingClientRect()
+        for (const c of hand.querySelectorAll('.playing-card')) {
+          const r = c.getBoundingClientRect()
+          if (r.left < box.left || r.right > box.right || r.right > innerWidth) out.push(c.innerText + ' за краем руки')
+        }
+      }
+      return out
+    })()`)
+    if (out.length) throw new Error(out.join(', '))
+    await d.shot('night-12-blackjack-razdelenie')
+    await d.click('Хватит')
+    await d.waitText('Новая ставка')
+  })
+}
+
 type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Promise<void> }
 
 const SCENARIOS: Scenario[] = [
   { name: 'home', about: 'главная в трёх гаммах (гамма — через «Настройки»)', run: home },
   { name: 'coin', about: '«Монетка»: ставка, перезагрузка, «Назад», бросок', run: coin },
+  { name: 'blackjack', about: 'блэкджек: ставка, «Сдать», перезагрузка, «Хватит», итог, две руки после разделения', run: blackjack },
   { name: 'stats', about: '«Статистика»: пустая, «Назад», после партии «Монетки» в трёх гаммах', run: stats },
   { name: 'settings', about: '«Настройки»: три гаммы, перезапуск, «Назад»', run: settings },
 ]
