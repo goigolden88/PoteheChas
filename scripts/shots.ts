@@ -582,12 +582,220 @@ async function blackjack(cdp: Cdp, size: Size): Promise<void> {
   })
 }
 
+// Число фишек, как на экране: «1 800» с неразрывным пробелом (src/wallet.ts, formatChips)
+const chips = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
+
+// Нажать видимый элемент по селектору (на поле рулетки надписи повторяются: «1» — и вид ставки, и число)
+async function tap(d: Device, selector: string): Promise<void> {
+  const ok = await d.eval<boolean>(`(() => {
+    const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.offsetParent !== null && !e.disabled)
+    if (!el) return false
+    el.click()
+    return true
+  })()`)
+  if (!ok) throw new Error(`нет ${selector} на экране`)
+}
+
+// Ждать, пока условие на странице станет верным
+async function waitTrue(d: Device, expression: string, what: string): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < TIMEOUT) {
+    if (await d.eval<boolean>(expression).catch(() => false)) return
+    await sleep(200)
+  }
+  throw new Error(`не дождался: ${what}`)
+}
+
+// Плитка игры на главной — по названию (перед ним значок)
+async function openTile(d: Device, title: string): Promise<void> {
+  const opened = await d.eval<boolean>(`(() => {
+    const t = [...document.querySelectorAll('button.tile .tile-title')].find((e) => e.innerText.trim() === ${JSON.stringify(title)})
+    if (!t) return false
+    t.closest('button').click()
+    return true
+  })()`)
+  if (!opened) throw new Error(`нет плитки «${title}»`)
+}
+
+// Поле рулетки под палец: клетки, ставки, вид ставки и фишки — не меньше 44 × 44 px; фишки ставок — внутри поля
+async function rouletteFieldOk(d: Device): Promise<void> {
+  const problems = await d.eval<string[]>(`(() => {
+    const out = []
+    for (const el of document.querySelectorAll('.rl-board button, .rl-outside button, .rl-modes button, .rl .chip-row button')) {
+      if (el.offsetParent === null) continue
+      const r = el.getBoundingClientRect()
+      if (r.width < 44 || r.height < 44) out.push('«' + (el.getAttribute('aria-label') || el.innerText.trim()) + '»: ' + Math.round(r.width) + ' × ' + Math.round(r.height) + ' px')
+    }
+    const board = document.querySelector('.rl-board').getBoundingClientRect()
+    for (const m of document.querySelectorAll('.rl-board .rl-mark')) {
+      const r = m.getBoundingClientRect()
+      if (r.left < board.left - 1 || r.right > board.right + 1 || r.top < board.top - 1 || r.bottom > board.bottom + 1) out.push('фишка ' + m.innerText + ' за краем поля')
+    }
+    return out
+  })()`)
+  if (problems.length) throw new Error(`поле рулетки при окне ${await d.eval<number>('innerWidth')} px:\n  ${problems.join('\n  ')}`)
+}
+
+// Замер всей страницы и поля рулетки на ширинах телефона (320, 360, своя) или на своей
+async function measureRoulette(d: Device): Promise<void> {
+  await d.measure()
+  for (const width of d.size.width < 600 ? [NARROW, 360] : []) {
+    await d.setWidth(width)
+    await rouletteFieldOk(d)
+  }
+  await d.setWidth()
+  await rouletteFieldOk(d)
+}
+
+// Запись хранилища по ключу (как её видит приложение)
+async function getRecord<T>(d: Device, key: string): Promise<T> {
+  return d.eval<T>(`new Promise((resolve, reject) => {
+    const open = indexedDB.open('potehe-chas', 1)
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const req = open.result.transaction('kv', 'readonly').objectStore('kv').get(${JSON.stringify(key)})
+      req.onsuccess = () => { open.result.close(); resolve(req.result ?? null) }
+      req.onerror = () => reject(req.error)
+    }
+  })`)
+}
+
+const MODAL_GONE = `!document.querySelector('.rl-modal')`
+
+// Итог вращения на экране: выпавшее число и выплата («+1 800» или 0 — «Ставки проиграли»)
+async function rouletteResult(d: Device): Promise<{ number: number; payout: number }> {
+  await d.waitText('Выпало')
+  const number = Number(await d.eval<string>(`document.querySelector('.rl-wheel-result').textContent.trim()`))
+  const text = await d.eval<string>(`document.querySelector('.rl-spin').innerText`)
+  const won = /\+([\d ]+)/.exec(text)
+  if (!won && !text.includes('Ставки проиграли')) throw new Error(`нет итога вращения: ${text}`)
+  return { number, payout: won ? Number(won[1].replace(/ /g, '')) : 0 }
+}
+
+// Рулетка: ставки на число, на два числа и на красное → «Крутить» → «Изменить» и «Назад» телефона (окно
+// закрыто, кошелёк цел) → «Крутить» в окне → колесо, тап — итог; «Удвоить», «Убрать», «Повторить»;
+// «Настройки стола»: вопрос выключен (и после перезапуска) — «Крутить» вращает сразу; закрыли во время
+// вращения — то же число; поле в «Клубе» и «Дне»
+async function roulette(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Рулетка — ставки', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await openTile(d, 'Рулетка')
+    await d.waitText('Чисел в ставке')
+    await d.waitText('На поле: 0')
+    await tap(d, '.chip-row button[aria-label="Фишка 50"]')
+    await tap(d, '[data-n="17"]')
+    await tap(d, '[data-mode="2"]')
+    await tap(d, '[data-n="17"]')
+    const near = await d.eval<string>(`[...document.querySelectorAll('.rl-cell.near')].map((e) => e.innerText.trim()).join(' ')`)
+    if (near !== '14 16 18 20') throw new Error(`у 17 подсвечены соседи «${near}», а не «14 16 18 20»`)
+    await d.waitText('Выберите соседнее число')
+    await d.shot('night-13-ruletka-sosedi')
+    await tap(d, '[data-n="18"]')
+    await tap(d, '.chip-row button[aria-label="Фишка 100"]')
+    await tap(d, '[data-spot="red"]')
+    for (const line of ['17 — 50', '17 и 18 — 50', 'Красное — 100', 'На поле: 200']) await d.waitText(line)
+    const marks = await d.eval<string>(`[...document.querySelectorAll('.rl .rl-mark')].map((e) => e.innerText.trim()).join(' ')`)
+    if (marks !== '50 50 100') throw new Error(`фишки на поле «${marks}», а не «50 50 100»`)
+    await measureRoulette(d)
+    await d.shot('night-14-ruletka-stavki')
+  })
+  await screen('Рулетка — окно «Ваши ставки»', size, async () => {
+    await d.click('Крутить')
+    await d.waitText('Ваши ставки')
+    await d.waitText('Всего: 200')
+    await d.measure()
+    await d.shot('night-15-ruletka-okno')
+    await d.click('Изменить')
+    await waitTrue(d, MODAL_GONE, 'окно закрылось после «Изменить»')
+    await d.waitText('На поле: 200')
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    // «Назад» телефона — тоже к полю, экран рулетки на месте
+    await d.click('Крутить')
+    await d.waitText('Ваши ставки')
+    await d.eval('history.back()')
+    await waitTrue(d, MODAL_GONE, 'окно закрылось после «Назад»')
+    await d.waitText('Чисел в ставке')
+    await d.waitText('На поле: 200')
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await d.click('Крутить')
+    await d.waitText('Ваши ставки')
+    await tap(d, '.rl-modal button.primary')
+    await waitTrue(d, MODAL_GONE, 'окно закрылось после «Крутить»')
+  })
+  await screen('Рулетка — колесо и итог', size, async () => {
+    await d.waitFor('button.rl-wheel .rl-rotor.spinning')
+    await d.waitText('Фишки: 800')
+    await d.shot('night-16-ruletka-koleso')
+    await tap(d, 'button.rl-wheel')
+    const { payout } = await rouletteResult(d)
+    await d.waitText(`Фишки: ${chips(800 + payout)}`)
+    await d.waitText('Выпадало:')
+    await measureRoulette(d)
+    await d.shot('night-17-ruletka-itog')
+  })
+  await screen('Рулетка — «Удвоить», «Убрать», «Повторить»', size, async () => {
+    await d.click('Удвоить')
+    await d.waitText('На поле: 400')
+    await d.click('Убрать')
+    await d.waitText('На поле: 0')
+    await d.click('Повторить')
+    await d.waitText('На поле: 200')
+    await d.waitText('17 и 18 — 50')
+  })
+  await screen('Рулетка — «Настройки стола»', size, async () => {
+    await d.click('Настройки стола')
+    await d.click('Спрашивать перед вращением')
+    await waitTrue(d, `document.querySelector('.rl-check input').checked === false`, 'галочка снята')
+    await d.measure()
+    await d.shot('night-18-ruletka-nastroyki')
+    await d.reload()
+    await d.waitText('Чисел в ставке')
+    await d.click('Настройки стола')
+    await d.waitText('Спрашивать перед вращением')
+    await waitTrue(d, `document.querySelector('.rl-check input').checked === false`, 'галочка снята после перезапуска')
+  })
+  await screen('Рулетка — без вопроса и закрыли во время вращения', size, async () => {
+    await tap(d, '[data-n="0"]')
+    await d.waitText('Зеро — 10')
+    await d.click('Крутить')
+    await d.waitFor('button.rl-wheel .rl-rotor.spinning')
+    if (!(await d.eval<boolean>(MODAL_GONE))) throw new Error('с выключенной галочкой открылось окно «Ваши ставки»')
+    const saved = await getRecord<{ stake: number; state: { number: number } } | null>(d, 'game:roulette')
+    if (!saved || saved.stake !== 10) throw new Error(`партия не записана до вращения: ${JSON.stringify(saved)}`)
+    await d.reload()
+    const { number } = await rouletteResult(d)
+    if (number !== saved.state.number) throw new Error(`после перезагрузки выпало ${number}, а записано ${saved.state.number}`)
+    if (await d.eval<boolean>(`!!document.querySelector('.rl-rotor.spinning')`)) throw new Error('после перезагрузки колесо крутится снова')
+    await waitTrue(d, `document.body.innerText.includes('Зеро — 10')`, 'ставки партии на поле после перезагрузки')
+  })
+  for (const [id, label] of THEMES.slice(1)) {
+    await screen(`Рулетка — поле, гамма ${label}`, size, async () => {
+      await d.click('← Игры')
+      await d.waitText('Кладоискатель')
+      await pickTheme(d, id, label)
+      await openTile(d, 'Рулетка')
+      await d.waitText('Чисел в ставке')
+      await tap(d, '[data-n="17"]')
+      await tap(d, '[data-spot="black"]')
+      await d.waitText('На поле: 20')
+      await d.shot(`${id}-14-ruletka-stavki`)
+    })
+  }
+}
+
 type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Promise<void> }
 
 const SCENARIOS: Scenario[] = [
   { name: 'home', about: 'главная в трёх гаммах (гамма — через «Настройки»)', run: home },
   { name: 'coin', about: '«Монетка»: ставка, перезагрузка, «Назад», бросок', run: coin },
   { name: 'blackjack', about: 'блэкджек: ставка, «Сдать», перезагрузка, «Хватит», итог, две руки после разделения', run: blackjack },
+  {
+    name: 'roulette',
+    about: 'рулетка: ставки, окно «Ваши ставки», колесо, итог, «Настройки стола», перезагрузка во время вращения',
+    run: roulette,
+  },
   { name: 'stats', about: '«Статистика»: пустая, «Назад», после партии «Монетки» в трёх гаммах', run: stats },
   { name: 'settings', about: '«Настройки»: три гаммы, перезапуск, «Назад»', run: settings },
 ]
