@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { THEME_ACCENT, THEME_COLOR, THEME_LABELS, themeOf } from '../theme'
 import { loadThemeChoice, saveTheme } from './theme'
 
-// «Оформление»: выбор гаммы. Пока на главной; в «Настройки» — следующей задачей
+// «Оформление»: выбор гаммы на экране «Настройки»; действует сразу и сохраняется
 export function ThemeCard() {
   const [theme, setTheme] = useState(() => themeOf(loadThemeChoice()))
   return (

@@ -1,6 +1,5 @@
 import { GAMES, SOON } from '../games'
 import { canRefill, formatChips, type Wallet } from '../wallet'
-import { ThemeCard } from './ThemeCard'
 
 type Props = {
   wallet: Wallet
@@ -8,12 +7,16 @@ type Props = {
   failed: boolean // последняя запись не прошла
   noStore: boolean // хранилище не открылось
   onRefill: () => void
-  onOpen: (id: string) => void
+  onOpen: (route: string) => void // id игры, STATS или SETTINGS
 }
 
 export const SAVE_FAILED = 'Не сохранилось — попробуйте ещё раз'
 
-// Главная: кошелёк и «Пополнить», плитки игр, «Оформление», версия
+// Экраны с главной — в адресе после #; с id игр не совпадают
+export const STATS = 'stats'
+export const SETTINGS = 'settings'
+
+// Главная: кошелёк и «Пополнить», плитки игр, «Статистика» и «Настройки», версия
 export function Home({ wallet, unfinished, failed, noStore, onRefill, onOpen }: Props) {
   return (
     <main className="screen">
@@ -60,7 +63,14 @@ export function Home({ wallet, unfinished, failed, noStore, onRefill, onOpen }: 
         ))}
       </section>
 
-      <ThemeCard />
+      <nav className="choices" aria-label="Разделы">
+        <button type="button" className="big" onClick={() => onOpen(STATS)}>
+          Статистика
+        </button>
+        <button type="button" className="big" onClick={() => onOpen(SETTINGS)}>
+          Настройки
+        </button>
+      </nav>
 
       <p className="version-line muted">
         Версия {__APP_VERSION__} · сборка {__BUILD_DATE__} · {__BUILD_COMMIT__}

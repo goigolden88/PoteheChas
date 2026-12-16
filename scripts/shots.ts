@@ -3,7 +3,7 @@
 // у каждого размера своё хранилище (отдельный контекст браузера). Chrome — по DevTools-протоколу (обычный
 // --screenshot не умеет нажимать кнопки), без сторонних библиотек.
 // Размеры: 390 × 844 (телефон) и 1366 × 768 (ноутбук); на телефоне — ещё проверка ширины 320 px: страница
-// не шире окна (иначе сбой). Гамма выбирается касанием на экране, как у человека: «Ночь», «Клуб», «День».
+// не шире окна (иначе сбой). Гамма выбирается касанием в «Настройках», как у человека: «Ночь», «Клуб», «День».
 // PNG — в shots/ (не в репо), имя — «ширина-гамма-номер-экран.png»; туда же — иконки приложения.
 // Сбой — код выхода 1 и строка, какой экран.
 // npm run shots — все сценарии; npm run shots -- <имя> … — только названные (список — SCENARIOS в конце файла).
@@ -274,7 +274,17 @@ async function screen(name: string, size: Size, run: () => Promise<void>): Promi
 
 // ─── Сценарии ────────────────────────────────────────────────────────────────
 
-// Главная в каждой гамме: гамма — касанием кнопки «Оформления», как у человека
+// Гамма — с главной: «Настройки» → кнопка гаммы → «← Главная», как у человека
+async function pickTheme(d: Device, id: Theme, label: string): Promise<void> {
+  await d.click('Настройки')
+  await d.waitText('Оформление')
+  await d.click(label)
+  await d.waitFor(`html[data-theme="${id}"]`)
+  await d.click('← Главная')
+  await d.waitText('Кладоискатель')
+}
+
+// Главная в каждой гамме; «Оформления» на ней нет — оно в «Настройках»
 async function home(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Главная', size, async () => {
@@ -282,17 +292,97 @@ async function home(cdp: Cdp, size: Size): Promise<void> {
     await d.waitText('Потехе час')
     await d.waitText(`Фишки: ${CHIPS_1000}`)
     await d.waitText('Кладоискатель')
+    await d.waitText('Статистика')
+    await d.waitText('Настройки')
     if (await d.eval<boolean>(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пополнить')`)) {
       throw new Error('при 1 000 фишек видна «Пополнить»')
     }
+    if (await d.eval<boolean>('document.body.innerText.includes("Оформление")')) throw new Error('«Оформление» осталось на главной')
     await d.measure()
     for (const [id, label] of THEMES) {
+      if (id !== 'night') await pickTheme(d, id, label)
+      await d.shot(`${id}-01-glavnaya`)
+    }
+  })
+}
+
+// «Статистика»: пустая → «Назад» телефона → партия «Монетки» → «Партий: 1» в трёх гаммах
+async function stats(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Статистика — пустая', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await d.click('Статистика')
+    await d.waitText('Пополнений: 0')
+    await d.waitText('ещё не играли')
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await d.measure()
+    await d.shot('night-06-statistika-pustaya')
+  })
+  await screen('Статистика — «Назад» телефона', size, async () => {
+    await d.eval('history.back()')
+    await d.waitText('Кладоискатель')
+  })
+  await screen('Статистика — партия «Монетки»', size, async () => {
+    await d.click('Монетка')
+    await d.waitText('Поставить')
+    await d.click('50')
+    await d.waitText('Поставить 50')
+    await d.click('Поставить 50')
+    await d.waitText('Ставка 50 · выберите сторону')
+    await d.click('Орёл')
+    await d.waitText('Ещё раз')
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+  })
+  for (const [id, label] of THEMES) {
+    await screen(`Статистика — после партии, гамма ${label}`, size, async () => {
+      if (id !== 'night') await pickTheme(d, id, label)
+      await d.click('Статистика')
+      await d.waitText('Партий: 1')
+      if (await d.eval<boolean>('document.body.innerText.includes("ещё не играли")')) throw new Error('после партии — «ещё не играли»')
+      // Итог партии в 50: выигрыш — «+50» зелёным, проигрыш — «−50» красным
+      const total = await d.eval<string>(`(document.querySelector('.gain, .loss') || {}).className + ' ' + (document.querySelector('.gain, .loss') || {}).innerText`)
+      if (total !== 'gain +50' && total !== 'loss −50') throw new Error(`итог партии не «+50» / «−50» цветом: ${total}`)
+      if (id === 'night') await d.measure()
+      await d.shot(`${id}-07-statistika`)
+      await d.click('← Главная')
+      await d.waitText('Кладоискатель')
+    })
+  }
+}
+
+// «Настройки»: гамма действует сразу, остаётся после перезапуска; «Назад» телефона — на главную
+async function settings(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Настройки', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await d.click('Настройки')
+    await d.waitText('Оформление')
+    await d.waitText('Настройки игр — внутри каждой игры')
+    await d.measure()
+    for (const [id, label] of THEMES) {
+      // «Ночь» — гамма без отметки на странице (src/screens/theme.ts): уже стоит, касаться нечего
       if (id !== 'night') {
         await d.click(label)
         await d.waitFor(`html[data-theme="${id}"]`)
       }
-      await d.shot(`${id}-01-glavnaya`)
+      await d.shot(`${id}-08-nastroyki`)
     }
+  })
+  await screen('Настройки — после перезапуска', size, async () => {
+    await d.reload()
+    await d.waitText('Оформление')
+    await d.waitFor('html[data-theme="day"]')
+    await d.waitFor('button[aria-pressed="true"]')
+    const pressed = await d.eval<string>(`document.querySelector('button[aria-pressed="true"]').innerText.trim()`)
+    if (pressed !== 'День') throw new Error(`после перезапуска выбрана «${pressed}», а не «День»`)
+  })
+  await screen('Настройки — «Назад» телефона', size, async () => {
+    await d.eval('history.back()')
+    await d.waitText('Кладоискатель')
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
   })
 }
 
@@ -341,8 +431,10 @@ async function coin(cdp: Cdp, size: Size): Promise<void> {
 type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Promise<void> }
 
 const SCENARIOS: Scenario[] = [
-  { name: 'home', about: 'главная в трёх гаммах', run: home },
+  { name: 'home', about: 'главная в трёх гаммах (гамма — через «Настройки»)', run: home },
   { name: 'coin', about: '«Монетка»: ставка, перезагрузка, «Назад», бросок', run: coin },
+  { name: 'stats', about: '«Статистика»: пустая, «Назад», после партии «Монетки» в трёх гаммах', run: stats },
+  { name: 'settings', about: '«Настройки»: три гаммы, перезапуск, «Назад»', run: settings },
 ]
 
 // Имена из командной строки; неизвестное — ошибка со списком, до сборки
