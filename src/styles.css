@@ -27,6 +27,13 @@
   --swatch-edge: rgba(0, 0, 0, 0.45);
   --gold-glow: rgba(91, 157, 255, 0.35);
   --gold-edge: rgba(91, 157, 255, 0.45);
+  /* Рулетка: клетки и сектора чисел — заливка и текст на ней; фишка ставки на поле */
+  --rl-red: #b3261e;
+  --rl-black: #2b2f3a;
+  --rl-green: #1f7a45;
+  --on-rl: #ffffff;
+  --rl-chip: #f4f1e8;
+  --on-rl-chip: #17212b;
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 18px;
@@ -58,6 +65,12 @@
   --swatch-edge: rgba(0, 0, 0, 0.45);
   --gold-glow: rgba(231, 184, 74, 0.35);
   --gold-edge: rgba(231, 184, 74, 0.45);
+  --rl-red: #a8271f;
+  --rl-black: #1c2320;
+  --rl-green: #13753d;
+  --on-rl: #ffffff;
+  --rl-chip: #f4f1e8;
+  --on-rl-chip: #17212b;
   color-scheme: dark;
 }
 
@@ -83,6 +96,12 @@
   --swatch-edge: rgba(23, 33, 43, 0.35);
   --gold-glow: rgba(20, 120, 74, 0.3);
   --gold-edge: rgba(20, 120, 74, 0.45);
+  --rl-red: #c0392b;
+  --rl-black: #262b33;
+  --rl-green: #157a43;
+  --on-rl: #ffffff;
+  --rl-chip: #fffdf6;
+  --on-rl-chip: #17212b;
   color-scheme: light;
 }
 
@@ -391,6 +410,321 @@ button.chip {
   .bj-actions > button.big {
     flex-basis: 0;
   }
+}
+
+/* Выбранный номинал (рулетка): сплошной край и подсветка */
+button.chip.picked {
+  border-style: solid;
+  background: var(--picked);
+  box-shadow: 0 0 0 3px var(--gold-glow), 0 2px 6px var(--pop-shadow);
+}
+
+/* ─── Рулетка ─────────────────────────────────────────────────────────────────
+   Одна колонка: на телефоне во всю ширину, шире — не растягивается, по центру. Поле вертикальное:
+   зеро сверху, 12 рядов по 3 числа; под ним колонки 2:1, дюжины и внешние ставки — тоже по три в ряд */
+.rl {
+  max-width: 28rem;
+  margin: 0 auto;
+}
+
+.rl-history-title {
+  margin: 0 0 6px;
+}
+
+.rl-balls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rl-ball {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.9rem;
+  height: 1.9rem;
+  padding: 0 0.25rem;
+  border-radius: 999px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.rl-c-red {
+  background: var(--rl-red);
+  color: var(--on-rl);
+}
+
+.rl-c-black {
+  background: var(--rl-black);
+  color: var(--on-rl);
+}
+
+.rl-c-green {
+  background: var(--rl-green);
+  color: var(--on-rl);
+}
+
+.rl-mode-title {
+  margin-top: 12px;
+}
+
+/* Вид ставки «1 · 2 · 3 · 4 · 6» — пять в ряд и на 320 px */
+.rl-modes {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.rl-modes > button {
+  font-weight: 700;
+  font-size: 1.1rem;
+}
+
+.rl-hint {
+  min-height: 2.8em;
+  margin: 6px 0;
+}
+
+/* Поле чисел и слой фишек поверх него: ряды одной высоты — фишки встают по сетке четвертей клетки */
+.rl-board {
+  position: relative;
+}
+
+.rl-numbers {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-auto-rows: 2.75rem;
+  gap: 3px;
+}
+
+.rl-cell {
+  padding: 0;
+  border-radius: 6px;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.rl-zero {
+  grid-column: 1 / -1;
+}
+
+/* Во время вращения поле не нажимается, но видно целиком */
+.rl-board button:disabled,
+.rl-outside button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+/* Первый тап ставки на 2, 4, 6 — кольцо; числа для второго тапа — пунктир внутри клетки */
+.rl-cell.first {
+  box-shadow: inset 0 0 0 3px var(--gold), 0 0 0 3px var(--gold-glow);
+}
+
+.rl-cell.near {
+  outline: 3px dashed var(--gold);
+  outline-offset: -6px;
+}
+
+/* Выпавшее число и выигравшая внешняя ставка */
+.rl-cell.hit,
+.rl-out.hit {
+  box-shadow: inset 0 0 0 3px var(--gold), 0 0 0 4px var(--gold-glow);
+}
+
+.rl-marks {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  grid-template-rows: repeat(26, 1fr);
+  pointer-events: none;
+}
+
+/* Фишка ставки с суммой */
+.rl-mark {
+  place-self: center;
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.7rem;
+  height: 1.7rem;
+  padding: 0 0.3rem;
+  border: 2px dashed var(--gold);
+  border-radius: 999px;
+  background: var(--rl-chip);
+  color: var(--on-rl-chip);
+  box-shadow: 0 1px 4px var(--pop-shadow);
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.rl-mark.won {
+  border: 2px solid var(--green);
+  box-shadow: 0 0 0 3px var(--green);
+}
+
+.rl-mark.lost {
+  opacity: 0.45;
+}
+
+.rl-outside {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  margin-top: 6px;
+}
+
+.rl-out {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 3.6rem;
+  padding: 4px;
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+.rl-bets {
+  margin: 10px 0 4px;
+  padding-left: 1.2rem;
+}
+
+.rl-bets > li {
+  margin: 2px 0;
+}
+
+/* Колесо: тап по нему во время вращения — сразу итог */
+.rl-spin {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.rl-wheel {
+  display: block;
+  width: min(100%, 16rem);
+  padding: 0;
+  background: none;
+  border-radius: 50%;
+}
+
+.rl-wheel-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.rl-f-red {
+  fill: var(--rl-red);
+}
+
+.rl-f-black {
+  fill: var(--rl-black);
+}
+
+.rl-f-green {
+  fill: var(--rl-green);
+}
+
+.rl-wheel-rim {
+  fill: var(--gold);
+}
+
+.rl-wheel-hub {
+  fill: var(--card);
+  stroke: var(--gold);
+  stroke-width: 2;
+}
+
+.rl-wheel-num {
+  fill: var(--on-rl);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.rl-wheel-result {
+  fill: var(--on-rl);
+  font-size: 24px;
+  font-weight: 800;
+}
+
+.rl-wheel-pointer {
+  fill: var(--text);
+  stroke: var(--card);
+  stroke-width: 1.5;
+}
+
+.rl-rotor {
+  transform: rotate(var(--rl-to));
+}
+
+.rl-rotor.spinning {
+  animation-name: rl-spin;
+  animation-timing-function: cubic-bezier(0.12, 0.6, 0.15, 1);
+  animation-fill-mode: both;
+}
+
+@keyframes rl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(var(--rl-to));
+  }
+}
+
+.rl-center {
+  text-align: center;
+}
+
+/* «Настройки стола»: галочка — строкой не ниже 44 px */
+.rl-check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  font-weight: 600;
+}
+
+.rl-check > input {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* Окно «Ваши ставки» поверх экрана; длинный список прокручивается внутри окна */
+.rl-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--tip-bg);
+}
+
+.rl-modal-card {
+  width: min(100%, 24rem);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  margin: 0;
+}
+
+.rl-modal-card h2 {
+  margin-top: 0;
+}
+
+/* Значок плитки: колесо красными и чёрными секторами */
+.rl-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border: 3px solid var(--gold);
+  border-radius: 50%;
+  background: repeating-conic-gradient(var(--rl-red) 0deg 30deg, var(--rl-black) 30deg 60deg);
 }
 
 /* ─── «Статистика» ────────────────────────────────────────────────────────────

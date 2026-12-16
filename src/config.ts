@@ -15,3 +15,10 @@ export const BLACKJACK_RESHUFFLE = 52 // в башмаке меньше — пе
 export const BLACKJACK_DEALER_STANDS = 17 // дилер берёт, пока меньше; на любых 17 (и «мягких») стоит
 export const BLACKJACK_BONUS = [3, 2] // блэкджек 3:2 — ставка + ⌊ставка · 3 / 2⌋
 export const BLACKJACK_DEALER_PAUSE = 500 // мс между картами дилера на экране
+
+// Рулетка (Р-07, Р-16): номиналы фишек — те же, что у блэкджека; вращение колеса; сколько выпавших чисел видно.
+// Выплаты — правила игры, таблицей в src/games/roulette/rules.ts
+export const ROULETTE_CHIPS = BLACKJACK_CHIPS
+export const ROULETTE_SPIN_MS = 3000 // вращение колеса, мс
+export const ROULETTE_TURNS = 5 // полных оборотов за вращение
+export const ROULETTE_HISTORY = 20 // последних выпавших чисел над полем
