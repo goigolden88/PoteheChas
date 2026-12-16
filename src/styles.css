@@ -181,18 +181,13 @@ button.primary {
   vertical-align: -0.2em;
 }
 
-/* Плитки игр на главной: две в ряд на телефоне, четыре — шире 600 px */
+/* Плитки игр на главной: столько в ряд, сколько влезает плиток не уже самого длинного названия
+   («Кладоискатель» целиком) — на 320 px одна, на 390 две, на компьютере три */
 .tiles {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr));
   gap: 10px;
   margin: 12px 0;
-}
-
-@media (min-width: 600px) {
-  .tiles {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
 }
 
 .tile {
@@ -200,11 +195,20 @@ button.primary {
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
+  min-width: 0;
   min-height: 96px;
   padding: 12px;
+  font: inherit;
+  text-align: left;
+  color: var(--text);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 14px;
+}
+
+/* Плитка игры — кнопка: край цветом гаммы, чтобы отличалась от «скоро» */
+button.tile {
+  border-color: var(--gold-edge);
 }
 
 .tile-icon {
@@ -212,14 +216,104 @@ button.primary {
   line-height: 1;
 }
 
+/* Перенос — только между словами */
 .tile-title {
   font-weight: 600;
-  overflow-wrap: anywhere;
 }
 
 .tile-note {
   font-size: 0.85rem;
   color: var(--muted);
+}
+
+.tile-mark {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--gold);
+}
+
+/* ─── Кошелёк и экран игры ───────────────────────────────────────────────────── */
+.wallet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.wallet-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 1.3rem;
+}
+
+.error {
+  flex: 1 1 100%;
+  margin: 8px 0;
+  color: var(--red);
+  font-weight: 600;
+}
+
+/* Шапка игры: «← Игры», баланс, «Пополнить» — переносятся на узком */
+.game-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+.game-bar > button {
+  padding: 0 14px;
+}
+
+.game-balance {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.title-note {
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.lead {
+  font-size: 1.15rem;
+  font-weight: 600;
+  margin: 4px 0;
+}
+
+.lead.win {
+  color: var(--green);
+}
+
+/* Выбранная ставка: кольцо цветом гаммы */
+button.picked {
+  background: var(--picked);
+  box-shadow: inset 0 0 0 2px var(--gold);
+}
+
+/* Монета рисуется кодом: круг с краем цветом гаммы */
+.coin {
+  display: grid;
+  place-items: center;
+  width: 6.5rem;
+  height: 6.5rem;
+  margin: 12px auto;
+  border: 4px solid var(--gold);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, var(--gold-glow), transparent 65%), var(--card);
+  box-shadow: 0 4px 12px var(--pop-shadow);
+  font-weight: 700;
+}
+
+.coin-icon {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  border: 3px solid var(--gold);
+  border-radius: 50%;
+  background: var(--gold-glow);
 }
 
 .version-line {

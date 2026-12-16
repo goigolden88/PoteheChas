@@ -1,91 +1,188 @@
-import { useState } from 'react'
-import { CardRow } from './cards/PlayingCard'
-import { buildDeck } from './cards/cards'
-import { shuffle } from './random'
-import { loadThemeChoice, saveTheme } from './screens/theme'
-import { THEME_ACCENT, THEME_COLOR, THEME_LABELS, themeOf } from './theme'
+import { useEffect, useRef, useState } from 'react'
+import { gameById, GAMES } from './games'
+import { parseStats, recordGame } from './games/stats'
+import { parseSaved, type GameModule, type GameResult, type SavedGame } from './games/types'
+import { GameHost } from './screens/GameHost'
+import { Home } from './screens/Home'
+import { store, type Batch } from './store/db'
+import { canRefill, parseWallet, placeBet, refill, settle, startWallet, type Wallet } from './wallet'
 
-// Каркас (этап 0): главная с названием, будущими играми, колодой и выбором гаммы.
-// Плитки игр, кошелёк и «Пополнить» — этап 1 (docs/03-План.md); тогда этот экран переедет в src/screens/
-const GAMES: { icon: string; title: string; stage: string }[] = [
-  { icon: '♠', title: 'Блэкджек', stage: 'этап 2' },
-  { icon: '◎', title: 'Рулетка', stage: 'этап 2' },
-  { icon: '⛏', title: 'Кладоискатель', stage: 'этап 3' },
-  { icon: '●', title: 'Катись, фишка', stage: 'этап 4' },
-]
+// Приложение: кошелёк и незаконченные партии в памяти, запись — в хранилище (Р-14).
+// Экран — в адресе после #: '#coin' — игра, пусто — главная; «Назад» телефона и браузера из игры — на главную.
 
-const HAND = 5
+type Data = {
+  wallet: Wallet
+  games: Record<string, SavedGame> // незаконченные партии по id игры
+}
+
+const WALLET_KEY = 'wallet'
+const gameKey = (id: string) => `game:${id}`
+const statsKey = (id: string) => `stats:${id}`
+
+// Изменение: что записать одной транзакцией и что станет в памяти; null — отказ без записи
+type Step = { batch: Batch; next: Data } | null
+
+function routeOf(hash: string): string | null {
+  const id = decodeURIComponent(hash.replace(/^#/, ''))
+  return gameById(id) ? id : null
+}
+
+async function load(): Promise<Data> {
+  const db = await store()
+  const wallet = parseWallet(await db.get(WALLET_KEY))
+  const games: Record<string, SavedGame> = {}
+  for (const g of GAMES) {
+    const saved = parseSaved(await db.get(gameKey(g.id)))
+    if (saved) games[g.id] = saved
+  }
+  return { wallet, games }
+}
 
 export function App() {
+  const [data, setData] = useState<Data | null>(null)
+  const [noStore, setNoStore] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [route, setRoute] = useState(() => routeOf(location.hash))
+  const current = useRef<Data | null>(null)
+  const queue = useRef<Promise<unknown>>(Promise.resolve())
+
+  const show = (d: Data) => {
+    current.current = d
+    setData(d)
+  }
+
+  useEffect(() => {
+    let alive = true
+    load().then(
+      (d) => alive && show(d),
+      () => {
+        if (!alive) return
+        show({ wallet: startWallet(), games: {} })
+        setNoStore(true)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  useEffect(() => {
+    const onPop = () => {
+      setRoute(routeOf(location.hash))
+      setFailed(false)
+    }
+    addEventListener('popstate', onPop)
+    return () => removeEventListener('popstate', onPop)
+  }, [])
+
+  // Записи — по очереди: следующая считается от итога предыдущей. Память меняется только после записи
+  function commit(make: (d: Data) => Promise<Step> | Step): Promise<boolean> {
+    const run = queue.current.then(async () => {
+      const d = current.current
+      if (!d) return false
+      try {
+        const step = await make(d)
+        if (!step) return false
+        await (await store()).batch(step.batch)
+        show(step.next)
+        setFailed(false)
+        return true
+      } catch {
+        setFailed(true)
+        return false
+      }
+    })
+    queue.current = run
+    return run
+  }
+
+  const onRefill = () =>
+    void commit((d) => {
+      if (!canRefill(d.wallet)) return null
+      const wallet = refill(d.wallet)
+      return { batch: { put: { [WALLET_KEY]: wallet } }, next: { ...d, wallet } }
+    })
+
+  // Ставка и запись партии — одной транзакцией: закрытие между ними не теряет и не дарит ставку
+  const bet = (id: string) => (amount: number, state: unknown) =>
+    commit((d) => {
+      const wallet = placeBet(d.wallet, amount)
+      if (!wallet) return null
+      const saved: SavedGame = { stake: (d.games[id]?.stake ?? 0) + amount, state }
+      return {
+        batch: { put: { [WALLET_KEY]: wallet, [gameKey(id)]: saved } },
+        next: { wallet, games: { ...d.games, [id]: saved } },
+      }
+    })
+
+  const save = (id: string) => (state: unknown) =>
+    commit((d) => {
+      const saved: SavedGame = { stake: d.games[id]?.stake ?? 0, state }
+      return { batch: { put: { [gameKey(id)]: saved } }, next: { ...d, games: { ...d.games, [id]: saved } } }
+    })
+
+  // Итог: кошелёк, статистика и удаление партии — одной транзакцией
+  const finish = (game: GameModule) => (result: GameResult) =>
+    commit(async (d) => {
+      const wallet = settle(d.wallet, result.walletDelta)
+      if (!wallet) return null
+      const prev = parseStats(await (await store()).get(statsKey(game.id)))
+      const stats = recordGame(prev, game, d.games[game.id]?.stake ?? 0, result)
+      const games = { ...d.games }
+      delete games[game.id]
+      return {
+        batch: { put: { [WALLET_KEY]: wallet, [statsKey(game.id)]: stats }, delete: [gameKey(game.id)] },
+        next: { wallet, games },
+      }
+    })
+
+  function open(id: string) {
+    history.pushState({ game: id }, '', '#' + id)
+    setRoute(id)
+    setFailed(false)
+  }
+
+  // Пришли с главной — шаг назад по истории (как «Назад» телефона); открыли по адресу — главная на месте игры
+  function leave() {
+    if ((history.state as { game?: string } | null)?.game) {
+      history.back()
+      return
+    }
+    history.replaceState(null, '', location.pathname + location.search)
+    setRoute(null)
+    setFailed(false)
+  }
+
+  if (!data) return <main className="screen" />
+
+  const game = route ? gameById(route) : undefined
+  if (game) {
+    const saved = data.games[game.id]
+    return (
+      <GameHost
+        key={game.id}
+        game={game}
+        wallet={data.wallet}
+        stake={saved?.stake ?? 0}
+        saved={saved?.state ?? null}
+        failed={failed}
+        onRefill={onRefill}
+        onLeave={leave}
+        bet={bet(game.id)}
+        save={save(game.id)}
+        finish={finish(game)}
+      />
+    )
+  }
+
   return (
-    <main className="screen">
-      <h1>Потехе час</h1>
-      <p className="muted">Короткие игры на условные фишки — без сети и без денег.</p>
-
-      <section className="tiles" aria-label="Игры">
-        {GAMES.map((g) => (
-          <div key={g.title} className="tile">
-            <span className="tile-icon" aria-hidden="true">
-              {g.icon}
-            </span>
-            <span className="tile-title">{g.title}</span>
-            <span className="tile-note">скоро · {g.stage}</span>
-          </div>
-        ))}
-      </section>
-
-      <DeckCard />
-      <ThemeCard />
-
-      <p className="version-line muted">
-        Версия {__APP_VERSION__} · сборка {__BUILD_DATE__} · {__BUILD_COMMIT__}
-      </p>
-    </main>
-  )
-}
-
-// Проба колоды: пять карт из перетасованной колоды
-function DeckCard() {
-  const [hand, setHand] = useState(() => shuffle(buildDeck()).slice(0, HAND))
-  return (
-    <section className="card">
-      <h2>Колода</h2>
-      <CardRow cards={hand} size="mid" />
-      <div className="choices">
-        <button type="button" className="big" onClick={() => setHand(shuffle(buildDeck()).slice(0, HAND))}>
-          Перетасовать
-        </button>
-      </div>
-    </section>
-  )
-}
-
-function ThemeCard() {
-  const [theme, setTheme] = useState(() => themeOf(loadThemeChoice()))
-  return (
-    <section className="card">
-      <h2>Оформление</h2>
-      <div className="choices">
-        {THEME_LABELS.map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            className={theme === id ? 'big primary' : 'big'}
-            aria-pressed={theme === id}
-            onClick={() => {
-              setTheme(id)
-              saveTheme(id)
-            }}
-          >
-            <span
-              className="theme-swatch"
-              aria-hidden="true"
-              style={{ background: `linear-gradient(90deg, ${THEME_COLOR[id]} 50%, ${THEME_ACCENT[id]} 50%)` }}
-            />
-            {label}
-          </button>
-        ))}
-      </div>
-    </section>
+    <Home
+      wallet={data.wallet}
+      unfinished={(id) => id in data.games}
+      failed={failed}
+      noStore={noStore}
+      onRefill={onRefill}
+      onOpen={open}
+    />
   )
 }
