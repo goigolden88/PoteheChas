@@ -357,7 +357,11 @@ async function stats(cdp: Cdp, size: Size): Promise<void> {
       if (id !== 'night') await pickTheme(d, id, label)
       await d.click('Статистика')
       await d.waitText('Партий: 1')
-      if (await d.eval<boolean>('document.body.innerText.includes("ещё не играли")')) throw new Error('после партии — «ещё не играли»')
+      // Карточка «Монетки» (блэкджек в этом сценарии не играли — у него «ещё не играли» на месте)
+      const coinCard = await d.eval<string>(
+        `([...document.querySelectorAll('section.card')].find((s) => s.querySelector('h2')?.innerText.trim() === 'Монетка') || {}).innerText || ''`,
+      )
+      if (!coinCard.includes('Партий: 1') || coinCard.includes('ещё не играли')) throw new Error(`после партии у «Монетки»: ${coinCard}`)
       // Итог партии в 50: выигрыш — «+50» зелёным, проигрыш — «−50» красным
       const total = await d.eval<string>(`(document.querySelector('.gain, .loss') || {}).className + ' ' + (document.querySelector('.gain, .loss') || {}).innerText`)
       if (total !== 'gain +50' && total !== 'loss −50') throw new Error(`итог партии не «+50» / «−50» цветом: ${total}`)
