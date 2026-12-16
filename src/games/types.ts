@@ -1,0 +1,45 @@
+// Договор модуля игры (Р-12, Р-14; docs/02-Архитектура.md, «Договор модуля игры»).
+// Игра — папка src/games/<id>/: rules.ts (чистые функции) + screen.tsx; строка в GAMES (src/games/index.ts).
+import type { ComponentType, ReactNode } from 'react'
+
+// Азартная (ставит фишки кошелька) или приносит фишки
+export type GameKind = 'casino' | 'earn'
+
+export type GameModule = {
+  id: string // латиницей, постоянный: ключи 'game:<id>' и 'stats:<id>'
+  title: string // «Блэкджек»
+  note?: string // пометка на плитке под названием («проба»)
+  icon: () => ReactNode // значок плитки, рисуется кодом
+  kind: GameKind
+  better?: 'less' | 'more' // приносящие: что лучше в score — меньше (раскопок) или больше (банк забега)
+  Screen: ComponentType<GameScreenProps>
+}
+
+// Итог партии: считает модуль, применяет главная — кошелёк, статистику и удаление 'game:<id>' одной транзакцией
+export type GameResult = {
+  walletDelta: number // целое ≥ 0 в кошелёк: у азартной — выплата (ставки сняты раньше, проигрыш — 0), у приносящей — принесённое
+  score?: number // результат для рекорда приносящей игры
+  variant?: string // вариант рекорда: у «Кладоискателя» — режим, размер, мины, помощник (Р-10); нет — один общий
+}
+
+// Что экран игры получает от главной. В хранилище кошелька экран сам не пишет
+export type GameScreenProps = {
+  balance: number // фишек в кошельке сейчас
+  stake: number // сумма ставок незаконченной партии (0 — ставок не было)
+  saved: unknown // состояние правил незаконченной партии из 'game:<id>' или null; проверяет сам модуль
+  // Снять ставку и записать партию — одной транзакцией. false — не сохранилось: ставка не снята
+  bet(amount: number, state: unknown): Promise<boolean>
+  // Записать партию после хода (ставки прежние)
+  save(state: unknown): Promise<boolean>
+  // Партия окончена: false — не сохранилось, партия на месте
+  finish(result: GameResult): Promise<boolean>
+}
+
+// Запись 'game:<id>': состояние правил и сумма ставок партии (ставок бывает несколько — удвоение, разделение)
+export type SavedGame = { stake: number; state: unknown }
+
+export function parseSaved(value: unknown): SavedGame | null {
+  if (typeof value !== 'object' || value === null || !('state' in value)) return null
+  const { stake, state } = value as SavedGame
+  return Number.isInteger(stake) && stake >= 0 ? { stake, state } : null
+}

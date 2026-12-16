@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vitest'
+import { parseStats, PLAIN_VARIANT, recordGame } from './stats'
+
+const casino = { kind: 'casino' as const }
+const fewerDigs = { kind: 'earn' as const, better: 'less' as const }
+const biggerBank = { kind: 'earn' as const, better: 'more' as const }
+
+describe('статистика азартной игры', () => {
+  it('первая партия — проигрыш: played 1, total минусом, bestWin нет', () => {
+    const s = recordGame(parseStats(undefined), casino, 50, { walletDelta: 0 })
+    expect(s).toEqual({ played: 1, total: -50 })
+  })
+
+  it('выигрыш: total — выплата минус ставка, bestWin — чистый выигрыш', () => {
+    const s = recordGame({ played: 1, total: -50 }, casino, 100, { walletDelta: 200 })
+    expect(s).toEqual({ played: 2, total: 50, bestWin: 100 })
+  })
+
+  it('меньший выигрыш bestWin не трогает; несколько ставок партии — сумма', () => {
+    const s = recordGame({ played: 2, total: 50, bestWin: 100 }, casino, 20 + 20, { walletDelta: 80 })
+    expect(s).toEqual({ played: 3, total: 90, bestWin: 100 })
+  })
+
+  it('возврат ставки (ничья) — не выигрыш', () => {
+    expect(recordGame({ played: 0 }, casino, 50, { walletDelta: 50 })).toEqual({ played: 1, total: 0 })
+  })
+})
+
+describe('статистика приносящей игры', () => {
+  it('первая партия — рекорд варианта; без варианта — общий', () => {
+    expect(recordGame({ played: 0 }, fewerDigs, 0, { walletDelta: 30, score: 12, variant: 'ходы·малая·мало' })).toEqual({
+      played: 1,
+      best: { 'ходы·малая·мало': 12 },
+    })
+    expect(recordGame({ played: 0 }, biggerBank, 0, { walletDelta: 5, score: 340 })).toEqual({
+      played: 1,
+      best: { [PLAIN_VARIANT]: 340 },
+    })
+  })
+
+  it('меньше лучше: новый рекорд — меньше; не новый — прежний', () => {
+    const prev = { played: 1, best: { малая: 12 } }
+    expect(recordGame(prev, fewerDigs, 0, { walletDelta: 0, score: 9, variant: 'малая' }).best).toEqual({ малая: 9 })
+    expect(recordGame(prev, fewerDigs, 0, { walletDelta: 0, score: 15, variant: 'малая' })).toEqual({ played: 2, best: { малая: 12 } })
+  })
+
+  it('больше лучше: новый рекорд — больше', () => {
+    const prev = { played: 4, best: { [PLAIN_VARIANT]: 340 } }
+    expect(recordGame(prev, biggerBank, 0, { walletDelta: 0, score: 500 }).best).toEqual({ [PLAIN_VARIANT]: 500 })
+    expect(recordGame(prev, biggerBank, 0, { walletDelta: 0, score: 100 }).best).toEqual({ [PLAIN_VARIANT]: 340 })
+  })
+
+  it('два варианта — рекорды раздельные', () => {
+    let s = recordGame({ played: 0 }, fewerDigs, 0, { walletDelta: 0, score: 12, variant: 'малая' })
+    s = recordGame(s, fewerDigs, 0, { walletDelta: 0, score: 30, variant: 'большая' })
+    s = recordGame(s, fewerDigs, 0, { walletDelta: 0, score: 25, variant: 'большая' })
+    expect(s).toEqual({ played: 3, best: { малая: 12, большая: 25 } })
+  })
+})
+
+describe('запись статистики из хранилища', () => {
+  it('нет или испорчена — пустая; годные поля — как есть', () => {
+    expect(parseStats(null)).toEqual({ played: 0 })
+    expect(parseStats({ played: 'x', total: 1.5, bestWin: -3 })).toEqual({ played: 0 })
+    expect(parseStats({ played: 3, total: -40, bestWin: 90 })).toEqual({ played: 3, total: -40, bestWin: 90 })
+  })
+})

@@ -6,10 +6,14 @@ export const DB_NAME = 'potehe-chas'
 export const DB_VERSION = 1
 const STORE = 'kv'
 
+// Несколько записей и удалений одной транзакцией: применяются все или ни одной
+export type Batch = { put?: Record<string, unknown>; delete?: string[] }
+
 export type Store = {
   get<T>(key: string): Promise<T | undefined>
   put(key: string, value: unknown): Promise<void>
   delete(key: string): Promise<void>
+  batch(change: Batch): Promise<void>
   close(): void
 }
 
@@ -39,6 +43,22 @@ export async function openStore(factory: IDBFactory = indexedDB): Promise<Store>
     delete: async (key) => {
       await done(table('readwrite').delete(key))
     },
+    // Готово — когда транзакция завершилась целиком (complete), а не когда принят последний запрос
+    batch: (change) =>
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE, 'readwrite')
+        tx.oncomplete = () => resolve()
+        tx.onabort = () => reject(tx.error ?? new Error('Ошибка хранилища'))
+        try {
+          const kv = tx.objectStore(STORE)
+          for (const [key, value] of Object.entries(change.put ?? {})) kv.put(value, key)
+          for (const key of change.delete ?? []) kv.delete(key)
+        } catch (error) {
+          // Значение не записать (например, не копируется) — откатить уже принятое
+          tx.abort()
+          reject(error)
+        }
+      }),
     close: () => db.close(),
   }
 }

@@ -28,6 +28,7 @@ const SIZES: Size[] = [
   { name: '1366', width: 1366, height: 768 },
 ]
 const NARROW = 320 // самый узкий телефон: страница не шире окна
+const CHIPS_1000 = '1 000' // число фишек на экране — с неразрывным пробелом тысяч (src/wallet.ts)
 const TIMEOUT = 20_000
 type Theme = 'night' | 'club' | 'day'
 const THEMES: [Theme, string][] = [
@@ -196,10 +197,49 @@ class Device {
     await sleep(300)
   }
 
+  // Перезагрузить страницу, как при новом открытии приложения
+  async reload(): Promise<void> {
+    await this.cdp.send('Page.reload', {}, this.session)
+    await sleep(500)
+  }
+
   // Страница не шире окна: на узком телефоне нет прокрутки вбок
   async fitsWidth(): Promise<void> {
     const [page, view] = await this.eval<[number, number]>('[document.documentElement.scrollWidth, innerWidth]')
     if (page > view) throw new Error(`страница шире окна: ${page} px при окне ${view} px`)
+  }
+
+  // Замер вёрстки (правила вёрстки Штаба, п. 11): видимые кнопки и плитки — надпись не вылезла, в окне,
+  // кнопки не ниже 44 px. Сбой — текст элемента и ширина окна
+  async layoutOk(): Promise<void> {
+    await this.eval('document.fonts.ready')
+    const problems = await this.eval<string[]>(`(() => {
+      const out = []
+      for (const el of document.querySelectorAll('button, .tile')) {
+        if (el.offsetParent === null) continue
+        const r = el.getBoundingClientRect()
+        const name = '«' + el.innerText.trim().replace(/\\s+/g, ' ') + '»'
+        if (el.scrollWidth > el.clientWidth + 1) out.push(name + ': надпись шире блока (' + el.scrollWidth + ' > ' + el.clientWidth + ')')
+        if (r.left < -0.5 || r.right > innerWidth + 0.5) out.push(name + ': за краем окна')
+        if (el.tagName === 'BUTTON' && r.height < 44) out.push(name + ': высота ' + Math.round(r.height) + ' px')
+      }
+      return out
+    })()`)
+    if (problems.length) throw new Error(`вёрстка при окне ${await this.eval<number>('innerWidth')} px:\n  ${problems.join('\n  ')}`)
+  }
+
+  // Замер на всех ширинах телефона (320, 360, своя) или на своей — для широкого окна
+  async measure(): Promise<void> {
+    if (this.size.width < 600) {
+      for (const width of [NARROW, 360]) {
+        await this.setWidth(width)
+        await this.fitsWidth()
+        await this.layoutOk()
+      }
+      await this.setWidth()
+    }
+    await this.fitsWidth()
+    await this.layoutOk()
   }
 
   // Снимок страницы целиком: длинная вытягивается на время снимка во всю высоту
@@ -240,12 +280,12 @@ async function home(cdp: Cdp, size: Size): Promise<void> {
   await screen('Главная', size, async () => {
     await d.goto()
     await d.waitText('Потехе час')
-    await d.waitFor('.playing-card')
-    if (size.width < 600) {
-      await d.setWidth(NARROW)
-      await d.fitsWidth()
-      await d.setWidth()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await d.waitText('Кладоискатель')
+    if (await d.eval<boolean>(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пополнить')`)) {
+      throw new Error('при 1 000 фишек видна «Пополнить»')
     }
+    await d.measure()
     for (const [id, label] of THEMES) {
       if (id !== 'night') {
         await d.click(label)
@@ -256,9 +296,54 @@ async function home(cdp: Cdp, size: Size): Promise<void> {
   })
 }
 
+// «Монетка»: ставка → перезагрузка (партия на месте, ставка снята) → «Назад» на главную (пометка на плитке) →
+// снова в игру → бросок → итог
+async function coin(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Монетка — ставка', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await d.click('Монетка')
+    await d.waitText('Поставить')
+    await d.click('50')
+    await d.waitText('Поставить 50')
+    await d.measure()
+    await d.shot('night-02-monetka-stavka')
+    await d.click('Поставить 50')
+    await d.waitText('Ставка 50 · выберите сторону')
+  })
+  await screen('Монетка — после перезагрузки', size, async () => {
+    await d.reload()
+    await d.waitText('Ставка 50 · выберите сторону')
+    await d.waitText('Фишки: 950')
+    await d.measure()
+    await d.shot('night-03-monetka-storona')
+  })
+  await screen('Главная — партия не закончена', size, async () => {
+    await d.eval('history.back()')
+    await d.waitText('партия не закончена')
+    await d.waitText('Фишки: 950')
+    await d.shot('night-04-glavnaya-partiya')
+    await d.click('Монетка')
+    await d.waitText('Ставка 50 · выберите сторону')
+  })
+  await screen('Монетка — итог', size, async () => {
+    await d.click('Орёл')
+    await d.waitText('Ещё раз')
+    const won = await d.eval<boolean>('document.body.innerText.includes("Выпал орёл — +100")')
+    if (!won) await d.waitText('Выпала решка — ставка проиграна')
+    await d.waitText(won ? 'Фишки: 1 050' : 'Фишки: 950')
+    await d.measure()
+    await d.shot('night-05-monetka-itog')
+  })
+}
+
 type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Promise<void> }
 
-const SCENARIOS: Scenario[] = [{ name: 'home', about: 'главная в трёх гаммах', run: home }]
+const SCENARIOS: Scenario[] = [
+  { name: 'home', about: 'главная в трёх гаммах', run: home },
+  { name: 'coin', about: '«Монетка»: ставка, перезагрузка, «Назад», бросок', run: coin },
+]
 
 // Имена из командной строки; неизвестное — ошибка со списком, до сборки
 function choose(names: string[]): Scenario[] {
