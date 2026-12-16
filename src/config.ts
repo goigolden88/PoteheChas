@@ -7,3 +7,11 @@ export const START_CHIPS = 1000
 // «Монетка» (проба договора, Р-14): ставки кнопками и выплата — возврат ставки вдвое (1:1)
 export const COIN_BETS = [10, 50, 100]
 export const COIN_PAYOUT = 2
+
+// Блэкджек (Р-08, Р-15): фишки ставки (ставка кратна меньшей), башмак, перетасовка, дилер, выплата блэкджека
+export const BLACKJACK_CHIPS = [10, 50, 100, 500]
+export const BLACKJACK_DECKS = 4 // колод в башмаке: 208 карт
+export const BLACKJACK_RESHUFFLE = 52 // в башмаке меньше — перетасовка перед раздачей (четверть башмака)
+export const BLACKJACK_DEALER_STANDS = 17 // дилер берёт, пока меньше; на любых 17 (и «мягких») стоит
+export const BLACKJACK_BONUS = [3, 2] // блэкджек 3:2 — ставка + ⌊ставка · 3 / 2⌋
+export const BLACKJACK_DEALER_PAUSE = 500 // мс между картами дилера на экране
