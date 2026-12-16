@@ -316,6 +316,83 @@ button.picked {
   background: var(--gold-glow);
 }
 
+/* ─── Выбор ставки фишками (src/screens/Chips.tsx) ──────────────────────────────
+   Фишка — круг с прерывистым краем цветом гаммы; четыре в ряд и на 320 px, иначе переносятся */
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+button.chip {
+  width: 3.2rem;
+  height: 3.2rem;
+  padding: 0;
+  border-radius: 50%;
+  border: 3px dashed var(--gold);
+  background: radial-gradient(circle at 35% 30%, var(--gold-glow), transparent 70%), var(--card);
+  box-shadow: 0 2px 6px var(--pop-shadow);
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+/* ─── Блэкджек ────────────────────────────────────────────────────────────────
+   Дилер сверху, руки игрока под ним: рядом, если две влезают не уже 12 rem, иначе одна под другой.
+   Карты в руке переносятся на следующую строку, а не вылезают за край */
+.bj-table {
+  display: grid;
+  gap: 12px;
+}
+
+.bj-cards .card-row {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.bj-value {
+  margin: 4px 0 0;
+  font-weight: 600;
+}
+
+.bj-bet {
+  margin: 0;
+}
+
+.bj-hands {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 10px;
+}
+
+.bj-hand {
+  min-width: 0;
+  padding: 10px;
+  border: 2px solid var(--line);
+  border-radius: 12px;
+}
+
+/* Рука, которая ходит: край цветом гаммы */
+.bj-hand.active {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px var(--gold-glow);
+}
+
+.lead.loss {
+  color: var(--red);
+}
+
+/* Кнопки ходов: по две в ряд на телефоне, четыре — на широком */
+.bj-actions > button.big {
+  flex: 1 1 calc(50% - 8px);
+}
+
+@media (min-width: 600px) {
+  .bj-actions > button.big {
+    flex-basis: 0;
+  }
+}
+
 /* ─── «Статистика» ────────────────────────────────────────────────────────────
    Строка переносится между словами; итог за всё время: плюс — зелёным, минус — красным */
 .stats-title {
