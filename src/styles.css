@@ -316,6 +316,24 @@ button.picked {
   background: var(--gold-glow);
 }
 
+/* ─── «Статистика» ────────────────────────────────────────────────────────────
+   Строка переносится между словами; итог за всё время: плюс — зелёным, минус — красным */
+.stats-title {
+  margin-top: 0;
+}
+
+.stats-line {
+  margin: 4px 0;
+}
+
+.gain {
+  color: var(--green);
+}
+
+.loss {
+  color: var(--red);
+}
+
 .version-line {
   margin-top: 2rem;
   font-size: 0.9rem;

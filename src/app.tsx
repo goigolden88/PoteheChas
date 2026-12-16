@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { gameById, GAMES } from './games'
-import { parseStats, recordGame } from './games/stats'
+import { parseStats, recordGame, statsKey } from './games/stats'
 import { parseSaved, type GameModule, type GameResult, type SavedGame } from './games/types'
 import { GameHost } from './screens/GameHost'
-import { Home } from './screens/Home'
+import { Home, SETTINGS, STATS } from './screens/Home'
+import { Settings } from './screens/Settings'
+import { Stats } from './screens/Stats'
 import { store, type Batch } from './store/db'
 import { canRefill, parseWallet, placeBet, refill, settle, startWallet, type Wallet } from './wallet'
 
 // Приложение: кошелёк и незаконченные партии в памяти, запись — в хранилище (Р-14).
-// Экран — в адресе после #: '#coin' — игра, пусто — главная; «Назад» телефона и браузера из игры — на главную.
+// Экран — в адресе после #: '#coin' — игра, '#stats' — «Статистика», '#settings' — «Настройки», пусто — главная;
+// «Назад» телефона и браузера с любого из них — на главную.
 
 type Data = {
   wallet: Wallet
@@ -17,14 +20,14 @@ type Data = {
 
 const WALLET_KEY = 'wallet'
 const gameKey = (id: string) => `game:${id}`
-const statsKey = (id: string) => `stats:${id}`
 
 // Изменение: что записать одной транзакцией и что станет в памяти; null — отказ без записи
 type Step = { batch: Batch; next: Data } | null
 
+// Экран из адреса: id игры, STATS, SETTINGS; иное — главная
 function routeOf(hash: string): string | null {
   const id = decodeURIComponent(hash.replace(/^#/, ''))
-  return gameById(id) ? id : null
+  return id === STATS || id === SETTINGS || gameById(id) ? id : null
 }
 
 async function load(): Promise<Data> {
@@ -137,14 +140,14 @@ export function App() {
     })
 
   function open(id: string) {
-    history.pushState({ game: id }, '', '#' + id)
+    history.pushState({ screen: id }, '', '#' + id)
     setRoute(id)
     setFailed(false)
   }
 
-  // Пришли с главной — шаг назад по истории (как «Назад» телефона); открыли по адресу — главная на месте игры
+  // Пришли с главной — шаг назад по истории (как «Назад» телефона); открыли по адресу — главная на месте экрана
   function leave() {
-    if ((history.state as { game?: string } | null)?.game) {
+    if ((history.state as { screen?: string } | null)?.screen) {
       history.back()
       return
     }
@@ -154,6 +157,9 @@ export function App() {
   }
 
   if (!data) return <main className="screen" />
+
+  if (route === STATS) return <Stats wallet={data.wallet} onLeave={leave} />
+  if (route === SETTINGS) return <Settings onLeave={leave} />
 
   const game = route ? gameById(route) : undefined
   if (game) {

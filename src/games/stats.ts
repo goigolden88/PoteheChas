@@ -8,6 +8,9 @@ export type Stats = {
   best?: Record<string, number> // приносящие: лучший результат по варианту
 }
 
+// Ключ записи статистики игры
+export const statsKey = (id: string) => `stats:${id}`
+
 // Вариант рекорда, когда игра его не называет
 export const PLAIN_VARIANT = 'plain'
 
