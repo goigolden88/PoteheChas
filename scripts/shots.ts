@@ -225,7 +225,8 @@ class Device {
     const problems = await this.eval<string[]>(`(() => {
       const out = []
       for (const el of document.querySelectorAll('button, .tile')) {
-        if (el.offsetParent === null) continue
+        // Клетки карты «Кладоискателя» — исключение из 44 px (ТЗ, Р-21): их меряет treasureMapOk
+        if (el.offsetParent === null || el.classList.contains('tr-cell')) continue
         const r = el.getBoundingClientRect()
         const name = '«' + el.innerText.trim().replace(/\\s+/g, ' ') + '»'
         if (el.scrollWidth > el.clientWidth + 1) out.push(name + ': надпись шире блока (' + el.scrollWidth + ' > ' + el.clientWidth + ')')
@@ -1316,6 +1317,172 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
   }
 }
 
+// ─── «Кладоискатель» ─────────────────────────────────────────────────────────
+
+const TR_MIN_CELL = 30 // клетка карты не меньше 30 px (ТЗ: 9 клеток на 320 px; исключение из 44 px)
+
+// Карта вписана: не шире окна и внутри него, клетки суши и моря — квадраты не меньше TR_MIN_CELL
+async function treasureMapOk(d: Device): Promise<void> {
+  await d.eval('document.fonts.ready')
+  const problems = await d.eval<string[]>(`(() => {
+    const out = []
+    const map = document.querySelector('.tr-map')
+    if (!map) return ['нет карты']
+    const r = map.getBoundingClientRect()
+    if (r.left < -0.5 || r.right > innerWidth + 0.5) out.push('карта за краем окна: ' + Math.round(r.left) + '…' + Math.round(r.right))
+    const cells = [...map.querySelectorAll('.tr-cell')]
+    if (cells.length !== 81) out.push('клеток ' + cells.length + ', а не 81')
+    const small = cells.map((c) => c.getBoundingClientRect()).filter((c) => c.width < ${TR_MIN_CELL} - 0.01 || c.height < ${TR_MIN_CELL} - 0.01)
+    if (small.length) out.push('клетка ' + small[0].width.toFixed(1) + ' × ' + small[0].height.toFixed(1) + ' px')
+    // Числа и значки — внутри своей клетки
+    for (const c of map.querySelectorAll('.tr-cell.dug')) {
+      const box = c.getBoundingClientRect()
+      for (const part of c.querySelectorAll('.tr-num, .tr-red, .tr-mark')) {
+        const p = part.getBoundingClientRect()
+        if (p.left < box.left - 0.5 || p.right > box.right + 0.5 || p.top < box.top - 0.5 || p.bottom > box.bottom + 0.5) {
+          out.push('«' + c.getAttribute('aria-label') + '»: ' + (part.className.baseVal ?? part.className) + ' вылезает из клетки')
+        }
+      }
+    }
+    return out
+  })()`)
+  if (problems.length) throw new Error(`карта при окне ${await d.eval<number>('innerWidth')} px:\n  ${problems.join('\n  ')}`)
+}
+
+// Карта на всех ширинах телефона (320, 360, своя) или на своей; заодно общий замер вёрстки
+async function measureTreasure(d: Device): Promise<void> {
+  for (const width of d.size.width < 600 ? [NARROW, 360, d.size.width] : [d.size.width]) {
+    await d.setWidth(width)
+    await treasureMapOk(d)
+  }
+  await d.setWidth()
+  await d.measure()
+}
+
+// Клетки суши без раскопки (кнопки) и подписи раскопанных
+const TR_LAND = `[...document.querySelectorAll('.tr-map .tr-cell')].map((c, i) => c.matches('button') ? i : -1).filter((i) => i >= 0)`
+const TR_DUG = `[...document.querySelectorAll('.tr-map .tr-cell.dug')].map((c) => c.getAttribute('aria-label')).join(' | ')`
+
+type TreasureRecord = { stake: number; state: { seed: number; first: number; digs: number[]; lives: number } } | null
+
+// Коснуться клетки карты по номеру и дождаться записи партии с этой раскопкой
+async function digCell(d: Device, cell: number, digs: number): Promise<void> {
+  await tap(d, `.tr-map .tr-cell:nth-child(${cell + 1})`)
+  await waitTrue(
+    d,
+    `new Promise((resolve) => {
+      const open = indexedDB.open('potehe-chas', 1)
+      open.onsuccess = () => {
+        const req = open.result.transaction('kv', 'readonly').objectStore('kv').get('game:treasure')
+        req.onsuccess = () => { open.result.close(); resolve((req.result?.state?.digs?.length ?? 0) === ${digs}) }
+        req.onerror = () => resolve(false)
+      }
+      open.onerror = () => resolve(false)
+    })`,
+    `раскопка ${digs} в записи партии`,
+  )
+}
+
+// «Кладоискатель» (Р-21): карта до первой раскопки (замер клеток на 320, 360, своей) → первая раскопка в середине
+// острова и три соседние (рядом с первой мин нет) → «Ходов: 4 · норма N», запись партии { seed, first, digs, lives }
+// → перезагрузка: та же карта и те же числа → «← Игры» (пометка на плитке) → карта в «Клубе» и «Дне»
+async function treasure(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Кладоискатель — до первой раскопки', size, async () => {
+    await d.goto()
+    await d.waitText('Кладоискатель')
+    await openTile(d, 'Кладоискатель')
+    await d.waitText('Ходов: 0 · норма —')
+    await d.waitText('Клады: 0 из 3')
+    await d.waitText('первая раскопка безопасна')
+    if ((await d.eval<number>('document.querySelectorAll(".tr-heart:not(.lost)").length')) !== 3) throw new Error('жизней не три')
+    await measureTreasure(d)
+    await d.shot('night-22-klad-karta')
+  })
+  let dugBefore = ''
+  let seed = 0
+  await screen('Кладоискатель — четыре раскопки', size, async () => {
+    // Первая — клетка суши ближе всех к середине карты; потом соседи по кругу, что на суше
+    const land = await d.eval<number[]>(TR_LAND)
+    const dist = (c: number) => Math.abs((c % 9) - 4) + Math.abs(Math.floor(c / 9) - 4)
+    const first = [...land].sort((a, b) => dist(a) - dist(b))[0]
+    const fx = first % 9
+    const fy = Math.floor(first / 9)
+    const near = land.filter((c) => c !== first && Math.abs((c % 9) - fx) <= 1 && Math.abs(Math.floor(c / 9) - fy) <= 1)
+    if (near.length < 3) throw new Error(`у первой раскопки ${first} соседей-суши ${near.length}`)
+    const digs = [first, ...near.slice(0, 3)]
+    for (let i = 0; i < digs.length; i++) await digCell(d, digs[i], i + 1)
+    const record = await getRecord<TreasureRecord>(d, 'game:treasure')
+    if (!record || record.stake !== 0 || record.state.first !== first || record.state.lives !== 3 || record.state.digs.join() !== digs.join()) {
+      throw new Error(`запись партии ${JSON.stringify(record)}`)
+    }
+    seed = record.state.seed
+    await d.waitText('Ходов: 4 · норма ')
+    const head = await d.eval<string>(`document.querySelector('.tr-bar').innerText`)
+    if (!/Ходов: 4 · норма \d+/.test(head)) throw new Error(`шапка: ${head}`)
+    dugBefore = await d.eval<string>(TR_DUG)
+    if (dugBefore.split(' | ').length !== 4) throw new Error(`раскопанные: ${dugBefore}`)
+    await measureTreasure(d)
+    await d.shot('night-23-klad-raskopki')
+  })
+  await screen('Кладоискатель — перезагрузка: та же карта', size, async () => {
+    await d.reload()
+    await d.waitText('Ходов: 4 · норма ')
+    const after = await d.eval<string>(TR_DUG)
+    if (after !== dugBefore) throw new Error(`после перезагрузки другие числа:\n  было ${dugBefore}\n  стало ${after}`)
+    const record = await getRecord<TreasureRecord>(d, 'game:treasure')
+    if (record?.state.seed !== seed) throw new Error('после перезагрузки другое зерно')
+    await d.click('← Игры')
+    await d.waitText('партия не закончена')
+  })
+  for (const [id, label] of THEMES.slice(1)) {
+    await screen(`Кладоискатель — карта, гамма ${label}`, size, async () => {
+      await pickTheme(d, id, label)
+      await openTile(d, 'Кладоискатель')
+      await d.waitText('Ходов: 4 · норма ')
+      if ((await d.eval<string>(TR_DUG)) !== dugBefore) throw new Error('другая карта в другой гамме')
+      await d.shot(`${id}-23-klad-raskopki`)
+      await d.click('← Игры')
+      await d.waitText('Кладоискатель')
+    })
+  }
+  // До конца партии: копать сушу по порядку — найдутся все клады или будет третий подрыв; итог — finish
+  await screen('Кладоискатель — конец партии', size, async () => {
+    // Снова «Ночь» (у неё на <html> нет data-theme — pickTheme её не ждёт)
+    await d.click('Настройки')
+    await d.waitText('Оформление')
+    await d.click('Ночь')
+    await waitTrue(d, `(document.documentElement.dataset.theme ?? 'night') === 'night'`, 'гамма «Ночь»')
+    await d.click('← Главная')
+    await d.waitText('Кладоискатель')
+    await openTile(d, 'Кладоискатель')
+    await d.waitText('Ходов: 4 · норма ')
+    for (let i = 0; i < 81; i++) {
+      if (await d.eval<boolean>(`document.body.innerText.includes('Ещё карта')`)) break
+      const land = await d.eval<number[]>(TR_LAND)
+      if (!land.length) break
+      await tap(d, `.tr-map .tr-cell:nth-child(${land[0] + 1})`)
+      await waitTrue(d, `!document.querySelector('.tr-map .tr-cell:nth-child(${land[0] + 1})').matches('button')`, `раскопка клетки ${land[0]}`)
+    }
+    await d.waitText('Ещё карта')
+    const text = await d.eval<string>('document.body.innerText')
+    const won = /Все клады найдены за \d+ ход\S* \(норма \d+\)/.test(text)
+    if (!won && !text.includes('Три подрыва — партия проиграна')) throw new Error(`нет итога партии:\n${text.slice(0, 800)}`)
+    if ((await getRecord<TreasureRecord>(d, 'game:treasure')) !== null) throw new Error('после итога осталась запись партии')
+    const stats = await getRecord<{ played: number; best?: Record<string, number> } | null>(d, 'stats:treasure')
+    const variant = 'на ходы · 9×9 · 3 клада · мины мало'
+    if (stats?.played !== 1 || (won && !stats.best?.[variant]) || (!won && stats.best)) throw new Error(`статистика: ${JSON.stringify(stats)}`)
+    const balance = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance ?? 1000
+    if (won ? balance !== 1050 && balance !== 1100 : balance !== 1000) throw new Error(`кошелёк ${balance}, победа: ${won}`)
+    if (won) await d.waitText(`Фишки: +${balance - 1000}`)
+    else if ((await d.eval<number>('document.querySelectorAll(".tr-cell.blast").length')) !== 3) throw new Error('подрывов на карте не три')
+    await measureTreasure(d)
+    await d.shot('night-24-klad-konec')
+    await d.click('Ещё карта')
+    await d.waitText('Ходов: 0 · норма —')
+  })
+}
+
 type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Promise<void> }
 
 const SCENARIOS: Scenario[] = [
@@ -1336,6 +1503,11 @@ const SCENARIOS: Scenario[] = [
     about:
       'рулетка: ставки, окно «Ваши ставки», крупный план колеса (тап — итог), число рядом с фишкой, «Настройки стола», перезагрузка во время вращения, «Уменьшить движение»',
     run: roulette,
+  },
+  {
+    name: 'treasure',
+    about: '«Кладоискатель»: карта до раскопки (клетки ≥ 30 px на 320, 360, 390), четыре раскопки, норма, перезагрузка — та же карта, гаммы',
+    run: treasure,
   },
   { name: 'stats', about: '«Статистика»: пустая, «Назад», после партий «Монетки» (лучшая серия) в трёх гаммах', run: stats },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
