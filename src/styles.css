@@ -34,6 +34,13 @@
   --on-rl: #ffffff;
   --rl-chip: #f4f1e8;
   --on-rl-chip: #17212b;
+  /* Колесо рулетки (Р-19): дерево обода и конуса, металл перегородок, шарик, тень лунок */
+  --rl-wood: #3b2416;
+  --rl-wood-hi: #8a5a36;
+  --rl-metal: #b8bcc6;
+  --rl-ball: #ffffff;
+  --rl-ball-shade: #a9adb8;
+  --rl-pocket: rgba(0, 0, 0, 0.35);
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 18px;
@@ -71,6 +78,12 @@
   --on-rl: #ffffff;
   --rl-chip: #f4f1e8;
   --on-rl-chip: #17212b;
+  --rl-wood: #3a2614;
+  --rl-wood-hi: #9a6a34;
+  --rl-metal: #e7b84a;
+  --rl-ball: #ffffff;
+  --rl-ball-shade: #b1b4ba;
+  --rl-pocket: rgba(0, 0, 0, 0.35);
   color-scheme: dark;
 }
 
@@ -102,6 +115,12 @@
   --on-rl: #ffffff;
   --rl-chip: #fffdf6;
   --on-rl-chip: #17212b;
+  --rl-wood: #5a3a22;
+  --rl-wood-hi: #b07a48;
+  --rl-metal: #c4c9d1;
+  --rl-ball: #ffffff;
+  --rl-ball-shade: #9ea3ad;
+  --rl-pocket: rgba(0, 0, 0, 0.3);
   color-scheme: light;
 }
 
@@ -574,8 +593,11 @@ button.chip.picked {
   gap: 3px;
 }
 
+/* Число — у левого края клетки (отступ — чтобы фишка пары и угла на границе его не закрыла); фишка ставки
+   на число и пары по вертикали — в правой части клетки (markPlace в screen.tsx) */
 .rl-cell {
-  padding: 0;
+  padding: 0 0 0 1rem;
+  text-align: left;
   border-radius: 6px;
   font-size: 1.05rem;
   font-weight: 700;
@@ -635,6 +657,11 @@ button.chip.picked {
   line-height: 1;
 }
 
+/* Ставка на ряд и на шесть — у самого левого края ряда */
+.rl-mark.edge {
+  justify-self: start;
+}
+
 .rl-mark.won {
   border: 2px solid var(--green);
   box-shadow: 0 0 0 3px var(--green);
@@ -672,7 +699,7 @@ button.chip.picked {
   margin: 2px 0;
 }
 
-/* Колесо: тап по нему во время вращения — сразу итог */
+/* Итог под полем: колесо, где лёг шарик, и число */
 .rl-spin {
   display: grid;
   justify-items: center;
@@ -680,17 +707,101 @@ button.chip.picked {
 }
 
 .rl-wheel {
-  display: block;
   width: min(100%, 16rem);
-  padding: 0;
-  background: none;
+}
+
+/* Колесо псевдо-3D (Р-19, Wheel.tsx): SVG наклонён rotateX внутри контейнера с perspective; тень — эллипс
+   без наклона под ним. Контейнер ниже квадрата — под наклоном колесо ниже своей ширины. Ширина SVG — с
+   запасом: ближний край под перспективой шире, но не шире контейнера */
+.rl-wheel3d {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 10 / 7;
+  perspective: 80rem;
+}
+
+.rl-wheel3d > * {
+  grid-area: 1 / 1;
+}
+
+.rl-wheel-shadow {
+  align-self: end;
+  width: 86%;
+  height: 50%;
   border-radius: 50%;
+  background: radial-gradient(closest-side, var(--pop-shadow), transparent);
 }
 
 .rl-wheel-svg {
   display: block;
-  width: 100%;
+  width: 82%;
   height: auto;
+  transform: rotateX(52deg);
+}
+
+.rl-s-wood {
+  stop-color: var(--rl-wood);
+}
+
+.rl-s-wood-hi {
+  stop-color: var(--rl-wood-hi);
+}
+
+.rl-s-metal {
+  stop-color: var(--rl-metal);
+}
+
+.rl-s-ball {
+  stop-color: var(--rl-ball);
+}
+
+.rl-s-ball-shade {
+  stop-color: var(--rl-ball-shade);
+}
+
+.rl-wheel-rim {
+  stroke: var(--rl-wood);
+  stroke-width: 1;
+}
+
+.rl-wheel-track {
+  fill: none;
+  stroke: var(--rl-wood);
+  stroke-width: 0.8;
+}
+
+.rl-wheel-pockets {
+  fill: none;
+  stroke: var(--rl-pocket);
+}
+
+.rl-wheel-frets,
+.rl-wheel-line {
+  fill: none;
+  stroke: var(--rl-metal);
+  stroke-width: 0.8;
+}
+
+.rl-wheel-cone {
+  stroke: var(--rl-metal);
+  stroke-width: 1.2;
+}
+
+.rl-wheel-turret {
+  stroke: var(--rl-metal);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+.rl-wheel-ball {
+  stroke: var(--rl-ball-shade);
+  stroke-width: 0.4;
+}
+
+.rl-wheel-center {
+  stroke: var(--rl-metal);
+  stroke-width: 1.5;
 }
 
 .rl-f-red {
@@ -705,16 +816,6 @@ button.chip.picked {
   fill: var(--rl-green);
 }
 
-.rl-wheel-rim {
-  fill: var(--gold);
-}
-
-.rl-wheel-hub {
-  fill: var(--card);
-  stroke: var(--gold);
-  stroke-width: 2;
-}
-
 .rl-wheel-num {
   fill: var(--on-rl);
   font-size: 9px;
@@ -727,20 +828,27 @@ button.chip.picked {
   font-weight: 800;
 }
 
-.rl-wheel-pointer {
-  fill: var(--text);
-  stroke: var(--card);
-  stroke-width: 1.5;
-}
-
+/* Вращение — только transform; углы и времена — переменными из Wheel.tsx (spinPlan.ts, config.ts).
+   Ротор — по часовой к --rl-to; шарик в роторе: орбита — навстречу, от --rl-ball-from к --rl-ball-to,
+   и до конца орбиты (лёг в лунку) падает с обода (--rl-lift) к лунке с подскоком; дальше едет с колесом */
 .rl-rotor {
   transform: rotate(var(--rl-to));
 }
 
-.rl-rotor.spinning {
-  animation-name: rl-spin;
-  animation-timing-function: cubic-bezier(0.12, 0.6, 0.15, 1);
-  animation-fill-mode: both;
+.rl-orbit {
+  transform: rotate(var(--rl-ball-to));
+}
+
+.spinning .rl-rotor {
+  animation: rl-spin var(--rl-spin) cubic-bezier(0.2, 0.5, 0.25, 1) both;
+}
+
+.spinning .rl-orbit {
+  animation: rl-orbit var(--rl-orbit) cubic-bezier(0.25, 0.6, 0.4, 1) both;
+}
+
+.spinning .rl-fall {
+  animation: rl-fall var(--rl-fall) var(--rl-fall-at) linear both;
 }
 
 @keyframes rl-spin {
@@ -749,6 +857,100 @@ button.chip.picked {
   }
   to {
     transform: rotate(var(--rl-to));
+  }
+}
+
+@keyframes rl-orbit {
+  from {
+    transform: rotate(var(--rl-ball-from));
+  }
+  to {
+    transform: rotate(var(--rl-ball-to));
+  }
+}
+
+@keyframes rl-fall {
+  0% {
+    transform: translateY(var(--rl-lift));
+    animation-timing-function: ease-in;
+  }
+  45% {
+    transform: none;
+    animation-timing-function: ease-out;
+  }
+  62% {
+    transform: translateY(calc(var(--rl-lift) * 0.22));
+    animation-timing-function: ease-in;
+  }
+  80% {
+    transform: none;
+    animation-timing-function: ease-out;
+  }
+  90% {
+    transform: translateY(calc(var(--rl-lift) * 0.06));
+    animation-timing-function: ease-in;
+  }
+  100% {
+    transform: none;
+  }
+}
+
+/* Крупный план на время вращения: колесо поверх экрана на затемнённом фоне; тап в любом месте — сразу
+   итог. Появляется и уходит — opacity и transform; уход — с задержкой --rl-leave (колесо встало, число
+   видно ROULETTE_SHOW_MS). На широком окне колесо не шире 30 rem, на низком — по высоте */
+.rl-close {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  animation: rl-close-out var(--rl-fade) var(--rl-leave) ease-in forwards;
+}
+
+.rl-close::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--tip-bg);
+  animation: anim-appear var(--rl-fade) ease-out both;
+}
+
+.rl-close-tap {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: min(100%, 30rem, 120dvh);
+  justify-content: center;
+  align-content: center;
+  gap: 12px;
+  width: 100%;
+  padding: 16px;
+  border-radius: 0;
+  background: none;
+  color: var(--on-tip);
+}
+
+.rl-close-wheel {
+  animation: rl-zoom var(--rl-fade) ease-out both;
+}
+
+.rl-close-hint {
+  text-align: center;
+  font-weight: 600;
+}
+
+@keyframes rl-zoom {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes rl-close-out {
+  to {
+    opacity: 0;
   }
 }
 

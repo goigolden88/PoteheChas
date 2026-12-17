@@ -29,9 +29,15 @@ export const ANIM_WIN_FLASH = 700 // вспышка выигрыша
 export const ANIM_APPEAR = 250 // надпись итога проявляется, когда карты легли
 export const ANIM_COIN_TOSS = 900 // полёт монеты «Монетки»: взлёт с переворотами и падение
 
-// Рулетка (Р-07, Р-16): номиналы фишек — те же, что у блэкджека; вращение колеса; сколько выпавших чисел видно.
+// Рулетка (Р-07, Р-16, Р-19): номиналы фишек — те же, что у блэкджека; вращение колеса и шарик (план —
+// src/games/roulette/spinPlan.ts); крупный план колеса; сколько выпавших чисел видно.
 // Выплаты — правила игры, таблицей в src/games/roulette/rules.ts
 export const ROULETTE_CHIPS = BLACKJACK_CHIPS
-export const ROULETTE_SPIN_MS = 3000 // вращение колеса, мс
-export const ROULETTE_TURNS = 5 // полных оборотов за вращение
+export const ROULETTE_SPIN_MS = 3000 // вращение колеса до остановки, мс
+export const ROULETTE_TURNS = 5 // полных оборотов колеса за вращение
+export const ROULETTE_BALL_TURNS = 10 // оборотов шарика навстречу колесу (считая от колеса) до остановки в лунке
+export const ROULETTE_BALL_DROP = 0.6 // доля вращения, после которой шарик падает с обода внутрь, к лункам
+export const ROULETTE_BALL_SETTLE = 0.8 // доля вращения, к которой шарик лёг в лунку и дальше едет с колесом
+export const ROULETTE_SHOW_MS = 800 // колесо встало — столько мс число видно крупным планом, потом итог на поле
+export const ROULETTE_CLOSE_FADE = 250 // крупный план появляется и уходит, мс
 export const ROULETTE_HISTORY = 20 // последних выпавших чисел над полем
