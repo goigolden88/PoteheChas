@@ -29,6 +29,14 @@ describe('строки статистики: азартная игра', () => {
     expect(lineText(line)).toBe('Партий: 2 · итог: 0 · лучший выигрыш: 0')
     expect(line.every((p) => p.tone === undefined)).toBe(true)
   })
+
+  it('с рекордом серии — « · лучшая серия: N»; без него — строки нет', () => {
+    expect(texts(casino, { played: 3, total: 150, bestWin: 350, bestStreak: 7 })).toEqual([
+      'Партий: 3 · итог: +150 · лучший выигрыш: 350 · лучшая серия: 7',
+    ])
+    expect(texts(casino, { played: 3, total: 150, bestWin: 350, bestStreak: 0 })).toEqual(['Партий: 3 · итог: +150 · лучший выигрыш: 350'])
+    expect(texts(casino, { played: 3, total: 150, bestWin: 350, bestStreak: 'x' })).toEqual(['Партий: 3 · итог: +150 · лучший выигрыш: 350'])
+  })
 })
 
 describe('строки статистики: приносящая игра', () => {

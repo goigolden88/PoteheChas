@@ -6,6 +6,7 @@ export type Stats = {
   total?: number // азартные: выплаты минус все ставки за всё время, бывает минусом
   bestWin?: number // азартные: самый крупный чистый выигрыш партии (только > 0)
   best?: Record<string, number> // приносящие: лучший результат по варианту
+  bestStreak?: number // лучшая серия угаданных подряд в партии (у «Монетки», Р-18; только > 0)
 }
 
 // Ключ записи статистики игры
@@ -27,6 +28,7 @@ export function parseStats(value: unknown): Stats {
     const best = Object.entries(v.best).filter(([, x]) => typeof x === 'number' && Number.isFinite(x))
     if (best.length) out.best = Object.fromEntries(best)
   }
+  if (isInt(v.bestStreak) && v.bestStreak > 0) out.bestStreak = v.bestStreak
   return out
 }
 
@@ -45,5 +47,7 @@ export function recordGame(prev: Stats, game: Game, stake: number, result: GameR
     const better = old === undefined || (game.better === 'less' ? result.score < old : result.score > old)
     if (better) next.best = { ...prev.best, [variant]: result.score }
   }
+  // Рекорд серии — большее из прежнего и серии этой партии; игра без серии запись не меняет
+  if (isInt(result.streak) && result.streak > (prev.bestStreak ?? 0)) next.bestStreak = result.streak
   return next
 }

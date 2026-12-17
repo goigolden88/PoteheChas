@@ -22,7 +22,7 @@ function totalPart(total: number): Part {
   return { text: '0' }
 }
 
-// Азартная: «Партий: 12 · итог: −350 · лучший выигрыш: 500».
+// Азартная: «Партий: 12 · итог: −350 · лучший выигрыш: 500»; с рекордом серии — ещё « · лучшая серия: 7».
 // Приносящая: «Партий: N», ниже — рекорд по каждому варианту («на ходы · 9×9 — 11»; без варианта — «рекорд — 11»)
 export function gameStatsLines(game: { kind: GameKind }, record: unknown): Line[] {
   const stats = parseStats(record)
@@ -34,6 +34,7 @@ export function gameStatsLines(game: { kind: GameKind }, record: unknown): Line[
         { text: `${played} · итог: ` },
         totalPart(stats.total ?? 0),
         { text: ` · лучший выигрыш: ${formatChips(stats.bestWin ?? 0)}` },
+        ...(stats.bestStreak !== undefined ? [{ text: ` · лучшая серия: ${formatChips(stats.bestStreak)}` }] : []),
       ],
     ]
   }
