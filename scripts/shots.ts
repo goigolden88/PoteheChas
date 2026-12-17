@@ -265,10 +265,11 @@ class Device {
     await this.layoutOk()
   }
 
-  // Снимок страницы целиком: длинная вытягивается на время снимка во всю высоту
-  async shot(file: string): Promise<void> {
-    await sleep(400) // перерисовка
-    const height = await this.eval<number>('Math.max(document.documentElement.scrollHeight, innerHeight)')
+  // Снимок страницы целиком: длинная вытягивается на время снимка во всю высоту.
+  // whole = false — только окно (крупный план поверх экрана, пока идёт анимация)
+  async shot(file: string, whole = true): Promise<void> {
+    await sleep(whole ? 400 : 100) // перерисовка
+    const height = whole ? await this.eval<number>('Math.max(document.documentElement.scrollHeight, innerHeight)') : 0
     if (height > this.size.height) {
       await this.metrics(height)
       await sleep(300)
@@ -898,6 +899,43 @@ async function measureRoulette(d: Device): Promise<void> {
   await rouletteFieldOk(d)
 }
 
+// Число на клетке читается: прямоугольник текста числа не пересекается с фишкой ставки (pairs — число и
+// место ставки data-mark). Ширины телефона — 320 и своя, широкое окно — своя
+async function numbersReadable(d: Device, pairs: [number, string][]): Promise<void> {
+  for (const width of d.size.width < 600 ? [NARROW, d.size.width] : [d.size.width]) {
+    await d.setWidth(width)
+    await sleep(500) // фишки долетели
+    const problems = await d.eval<string[]>(`(() => {
+      const out = []
+      for (const [n, spot] of ${JSON.stringify(pairs)}) {
+        const cell = document.querySelector('[data-n="' + n + '"]')
+        const mark = document.querySelector('[data-mark="' + spot + '"]')
+        if (!cell || !mark) { out.push('нет клетки ' + n + ' или фишки ' + spot); continue }
+        const range = document.createRange()
+        range.selectNodeContents(cell)
+        const t = range.getBoundingClientRect()
+        const m = mark.getBoundingClientRect()
+        if (t.left < m.right && m.left < t.right && t.top < m.bottom && m.top < t.bottom) {
+          out.push('число ' + n + ' (' + Math.round(t.left) + '…' + Math.round(t.right) + ') под фишкой ' + spot + ' (' + Math.round(m.left) + '…' + Math.round(m.right) + ')')
+        }
+      }
+      return out
+    })()`)
+    if (problems.length) throw new Error(`поле рулетки при окне ${width} px:\n  ${problems.join('\n  ')}`)
+  }
+  await d.setWidth()
+}
+
+// Колесо крутится: идут анимации ротора, орбиты шарика и его падения
+async function wheelAnimating(d: Device): Promise<void> {
+  const names = await d.eval<string[]>(
+    `document.getAnimations().filter((a) => a.playState === 'running').map((a) => a.animationName)`,
+  )
+  for (const name of ['rl-spin', 'rl-orbit', 'rl-fall']) {
+    if (!names.includes(name)) throw new Error(`на крупном плане нет анимации ${name}: ${names.join(', ')}`)
+  }
+}
+
 // Запись хранилища по ключу (как её видит приложение)
 async function getRecord<T>(d: Device, key: string): Promise<T> {
   return d.eval<T>(`new Promise((resolve, reject) => {
@@ -912,6 +950,7 @@ async function getRecord<T>(d: Device, key: string): Promise<T> {
 }
 
 const MODAL_GONE = `!document.querySelector('.rl-modal')`
+const CLOSE_UP = '.rl-close .rl-wheel3d.spinning' // крупный план, колесо крутится
 
 // Итог вращения на экране: выпавшее число и выплата («+1 800» или 0 — «Ставки проиграли»)
 async function rouletteResult(d: Device): Promise<{ number: number; payout: number }> {
@@ -924,9 +963,11 @@ async function rouletteResult(d: Device): Promise<{ number: number; payout: numb
 }
 
 // Рулетка: ставки на число, на два числа и на красное → «Крутить» → «Изменить» и «Назад» телефона (окно
-// закрыто, кошелёк цел) → «Крутить» в окне → колесо, тап — итог; «Удвоить», «Убрать», «Повторить»;
-// «Настройки стола»: вопрос выключен (и после перезапуска) — «Крутить» вращает сразу; закрыли во время
-// вращения — то же число; поле в «Клубе» и «Дне»
+// закрыто, кошелёк цел) → «Крутить» в окне → крупный план колеса (идут анимации колеса и шарика), тап — итог;
+// «Удвоить», «Убрать», «Повторить»; фишка летит на поле, число на клетке не под фишкой числа и пары по
+// вертикали (320 и 390); «Настройки стола»: вопрос выключен (и после перезапуска) — «Крутить» вращает
+// сразу; закрыли во время вращения — то же число; «Уменьшить движение» — без крупного плана, сразу итог;
+// поле в «Клубе» и «Дне»
 async function roulette(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Рулетка — ставки', size, async () => {
@@ -975,11 +1016,15 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     await tap(d, '.rl-modal button.primary')
     await waitTrue(d, MODAL_GONE, 'окно закрылось после «Крутить»')
   })
-  await screen('Рулетка — колесо и итог', size, async () => {
-    await d.waitFor('button.rl-wheel .rl-rotor.spinning')
+  await screen('Рулетка — крупный план колеса и итог', size, async () => {
+    await d.waitFor(CLOSE_UP)
+    await d.waitText('Тап — сразу итог')
     await d.waitText('Фишки: 800')
-    await d.shot('night-16-ruletka-koleso')
-    await tap(d, 'button.rl-wheel')
+    await wheelAnimating(d)
+    await sleep(700) // колесо крупно, шарик ещё на ободе
+    await d.shot('night-16-ruletka-koleso', false)
+    await tap(d, '.rl-close-tap')
+    await waitTrue(d, `!document.querySelector('.rl-close')`, 'крупный план ушёл после тапа')
     const { payout } = await rouletteResult(d)
     await d.waitText(`Фишки: ${chips(800 + payout)}`)
     await d.waitText('Выпадало:')
@@ -994,6 +1039,31 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     await d.click('Повторить')
     await d.waitText('На поле: 200')
     await d.waitText('17 и 18 — 50')
+  })
+  await screen('Рулетка — число видно рядом с фишкой', size, async () => {
+    await d.click('Убрать')
+    await d.waitText('На поле: 0')
+    await tap(d, '.chip-row button[aria-label="Фишка 100"]')
+    await tap(d, '[data-mode="1"]')
+    await tap(d, '[data-n="17"]')
+    await tap(d, '[data-mode="2"]')
+    await tap(d, '[data-n="17"]')
+    await tap(d, '[data-n="20"]')
+    await tap(d, '[data-n="13"]')
+    await tap(d, '[data-n="16"]')
+    // фишка летит из ряда фишек на поле
+    const flying = await d.eval<boolean>(`document.getAnimations().some((a) => a.animationName === 'anim-fly')`)
+    if (!flying) throw new Error('фишка не летит на поле')
+    for (const line of ['17 — 100', '17 и 20 — 100', '13 и 16 — 100', 'На поле: 300']) await d.waitText(line)
+    await numbersReadable(d, [
+      [17, '17'],
+      [17, '17-20'],
+      [20, '17-20'],
+      [13, '13-16'],
+      [16, '13-16'],
+    ])
+    await measureRoulette(d)
+    await d.shot('night-19-ruletka-chislo')
   })
   await screen('Рулетка — «Настройки стола»', size, async () => {
     await d.click('Настройки стола')
@@ -1011,7 +1081,7 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     await tap(d, '[data-n="0"]')
     await d.waitText('Зеро — 10')
     await d.click('Крутить')
-    await d.waitFor('button.rl-wheel .rl-rotor.spinning')
+    await d.waitFor(CLOSE_UP)
     if (!(await d.eval<boolean>(MODAL_GONE))) throw new Error('с выключенной галочкой открылось окно «Ваши ставки»')
     const saved = await getRecord<{ stake: number; state: { number: number } } | null>(d, 'game:roulette')
     if (!saved || saved.stake !== 10) throw new Error(`партия не записана до вращения: ${JSON.stringify(saved)}`)
@@ -1020,6 +1090,20 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     if (number !== saved.state.number) throw new Error(`после перезагрузки выпало ${number}, а записано ${saved.state.number}`)
     if (await d.eval<boolean>(`!!document.querySelector('.rl-rotor.spinning')`)) throw new Error('после перезагрузки колесо крутится снова')
     await waitTrue(d, `document.body.innerText.includes('Зеро — 10')`, 'ставки партии на поле после перезагрузки')
+  })
+  await screen('Рулетка — «Уменьшить движение»: без крупного плана, сразу итог', size, async () => {
+    await d.reducedMotion(true)
+    const balls = `document.querySelectorAll('.rl-history .rl-ball').length`
+    const before = await d.eval<number>(balls)
+    await d.click('Крутить')
+    const started = Date.now()
+    while ((await d.eval<number>(balls)) === before) {
+      if (await d.eval<boolean>(`!!document.querySelector('.rl-close, .rl-wheel3d.spinning')`)) throw new Error('при «Уменьшить движение» колесо крутится крупным планом')
+      if (Date.now() - started > TIMEOUT) throw new Error('при «Уменьшить движение» нет итога')
+      await sleep(50)
+    }
+    await rouletteResult(d)
+    await d.reducedMotion(false)
   })
   for (const [id, label] of THEMES.slice(1)) {
     await screen(`Рулетка — поле, гамма ${label}`, size, async () => {
@@ -1053,7 +1137,8 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'roulette',
-    about: 'рулетка: ставки, окно «Ваши ставки», колесо, итог, «Настройки стола», перезагрузка во время вращения',
+    about:
+      'рулетка: ставки, окно «Ваши ставки», крупный план колеса (тап — итог), число рядом с фишкой, «Настройки стола», перезагрузка во время вращения, «Уменьшить движение»',
     run: roulette,
   },
   { name: 'stats', about: '«Статистика»: пустая, «Назад», после партий «Монетки» (лучшая серия) в трёх гаммах', run: stats },
