@@ -187,12 +187,15 @@ class Device {
     if (!done) throw new Error(`нет кнопки «${text}»`)
   }
 
-  private metrics(height: number, width = this.size.width): Promise<unknown> {
+  private width = 0 // ширина окна сейчас (0 — своя)
+
+  private metrics(height: number, width = this.width || this.size.width): Promise<unknown> {
     return this.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }, this.session)
   }
 
-  // Окно другой ширины — на время замера; без числа — снова своя
+  // Окно другой ширины — на время замера и снимка; без числа — снова своя
   async setWidth(width = this.size.width): Promise<void> {
+    this.width = width
     await this.metrics(this.size.height, width)
     await sleep(300)
   }
@@ -899,41 +902,135 @@ async function measureRoulette(d: Device): Promise<void> {
   await rouletteFieldOk(d)
 }
 
-// Число на клетке читается: прямоугольник текста числа не пересекается с фишкой ставки (pairs — число и
-// место ставки data-mark). Ширины телефона — 320 и своя, широкое окно — своя
-async function numbersReadable(d: Device, pairs: [number, string][]): Promise<void> {
-  for (const width of d.size.width < 600 ? [NARROW, d.size.width] : [d.size.width]) {
-    await d.setWidth(width)
-    await sleep(500) // фишки долетели
-    const problems = await d.eval<string[]>(`(() => {
-      const out = []
-      for (const [n, spot] of ${JSON.stringify(pairs)}) {
-        const cell = document.querySelector('[data-n="' + n + '"]')
-        const mark = document.querySelector('[data-mark="' + spot + '"]')
-        if (!cell || !mark) { out.push('нет клетки ' + n + ' или фишки ' + spot); continue }
-        const range = document.createRange()
-        range.selectNodeContents(cell)
-        const t = range.getBoundingClientRect()
-        const m = mark.getBoundingClientRect()
-        if (t.left < m.right && m.left < t.right && t.top < m.bottom && m.top < t.bottom) {
-          out.push('число ' + n + ' (' + Math.round(t.left) + '…' + Math.round(t.right) + ') под фишкой ' + spot + ' (' + Math.round(m.left) + '…' + Math.round(m.right) + ')')
-        }
-      }
-      return out
-    })()`)
-    if (problems.length) throw new Error(`поле рулетки при окне ${width} px:\n  ${problems.join('\n  ')}`)
-  }
-  await d.setWidth()
+// Ширины замера поля рулетки: телефон — 320, 360 и своя; широкое окно — своя
+const fieldWidths = (d: Device) => (d.size.width < 600 ? [NARROW, 360, d.size.width] : [d.size.width])
+
+// Наибольшее перекрытие двух фишек поля (доля площади фишки) по ширинам окна — в отчёт PR
+const overlaps: string[] = []
+
+// Поле рулетки читается при любых ставках (доработка 17.12): текст каждого из 37 чисел не пересекается ни с одной
+// фишкой; фишки поля — внутри поля; все фишки одной ширины и сумма на фишке целиком; подпись внешней ставки не
+// под её фишкой и фишка — в своей клетке. Сбой — что и где, с шириной окна. Две фишки перекрываются больше чем
+// на четверть площади — сбой от 360 px, на 320 — строка в отчёт (задача разрешает, если не помещается)
+async function fieldReadable(d: Device, what: string): Promise<void> {
+  await landed(d)
+  await d.eval('document.fonts.ready')
+  const width = await d.eval<number>('innerWidth')
+  const r = await d.eval<{ problems: string[]; overlap: number; pair: string; marks: number }>(`(() => {
+    const out = []
+    const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+    const box = (r) => Math.round(r.left) + '…' + Math.round(r.right) + ' × ' + Math.round(r.top) + '…' + Math.round(r.bottom)
+    const textBox = (el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect() }
+    const board = document.querySelector('.rl-board').getBoundingClientRect()
+    const marks = [...document.querySelectorAll('.rl-board .rl-mark')].map((m) => ({ spot: m.dataset.mark, r: m.getBoundingClientRect() }))
+    for (const cell of document.querySelectorAll('.rl-cell')) {
+      const t = textBox(cell)
+      for (const m of marks) if (hit(t, m.r)) out.push('число ' + cell.dataset.n + ' (' + box(t) + ') под фишкой ' + m.spot + ' (' + box(m.r) + ')')
+    }
+    for (const m of marks) {
+      const r = m.r
+      if (r.left < board.left - 0.5 || r.right > board.right + 0.5 || r.top < board.top - 0.5 || r.bottom > board.bottom + 0.5) out.push('фишка ' + m.spot + ' за краем поля (' + box(r) + ', поле ' + box(board) + ')')
+    }
+    const widths = new Set()
+    for (const m of document.querySelectorAll('.rl .rl-mark')) {
+      widths.add(Math.round(m.getBoundingClientRect().width))
+      if (m.scrollWidth > m.clientWidth + 1) out.push('сумма «' + m.innerText + '» шире фишки ' + m.dataset.mark)
+    }
+    if (widths.size > 1) out.push('фишки разной ширины: ' + [...widths].join(', ') + ' px')
+    for (const b of document.querySelectorAll('.rl-out')) {
+      const m = b.querySelector('.rl-mark')
+      if (!m) continue
+      const label = b.querySelector('span:not(.rl-mark)')
+      const l = textBox(label), mr = m.getBoundingClientRect(), br = b.getBoundingClientRect()
+      if (hit(l, mr)) out.push('подпись «' + label.innerText + '» под фишкой')
+      if (mr.left < br.left || mr.right > br.right || mr.top < br.top || mr.bottom > br.bottom) out.push('фишка ' + b.dataset.spot + ' за краем клетки')
+    }
+    let overlap = 0, pair = ''
+    for (let i = 0; i < marks.length; i++) for (let j = i + 1; j < marks.length; j++) {
+      const a = marks[i].r, b = marks[j].r
+      const w = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+      const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+      if (w <= 0 || h <= 0) continue
+      const f = (w * h) / Math.min(a.width * a.height, b.width * b.height)
+      if (f > overlap) { overlap = f; pair = marks[i].spot + ' и ' + marks[j].spot }
+    }
+    return { problems: out, overlap, pair, marks: marks.length }
+  })()`)
+  if (r.problems.length) throw new Error(`поле рулетки (${what}) при окне ${width} px:\n  ${r.problems.join('\n  ')}`)
+  const line = `${what}, ${width} px: фишек на поле ${r.marks}, наибольшее перекрытие двух фишек — ${Math.round(r.overlap * 100)} %${r.pair ? ` (${r.pair})` : ''}`
+  overlaps.push(line)
+  console.log('  ' + line)
+  if (r.overlap > 0.25 && width > NARROW) throw new Error(`две фишки перекрываются больше чем на четверть: ${line}`)
 }
+
+// Анимации колеса (Web Animations из Wheel.tsx, id rl-spin, rl-orbit, rl-fall)
+const WHEEL_ANIMS = `document.getAnimations().filter((a) => String(a.id).startsWith('rl-'))`
 
 // Колесо крутится: идут анимации ротора, орбиты шарика и его падения
 async function wheelAnimating(d: Device): Promise<void> {
-  const names = await d.eval<string[]>(
-    `document.getAnimations().filter((a) => a.playState === 'running').map((a) => a.animationName)`,
-  )
+  const names = await d.eval<string[]>(`${WHEEL_ANIMS}.filter((a) => a.playState === 'running').map((a) => a.id)`)
   for (const name of ['rl-spin', 'rl-orbit', 'rl-fall']) {
     if (!names.includes(name)) throw new Error(`на крупном плане нет анимации ${name}: ${names.join(', ')}`)
   }
+}
+
+const SECTOR = 360 / 37
+
+// Шаг колеса и шарика за кадр 60 Гц по всей длине вращения — по кадрам анимаций (угол между ними — линейно).
+// Колесо больше сектора за кадр — сбой; ответ — длительность и наибольшие шаги для отчёта
+async function wheelSteps(d: Device): Promise<{ ms: number; wheel: number; ball: number }> {
+  const r = await d.eval<{ ms: number; wheel: number; ball: number } | string>(`(() => {
+    const anims = ${WHEEL_ANIMS}
+    const steps = (id) => {
+      const a = anims.find((x) => x.id === id)
+      if (!a) return null
+      const ms = a.effect.getTiming().duration
+      const frames = a.effect.getKeyframes().map((k) => ({ t: k.computedOffset * ms, deg: parseFloat(/rotate\\(([-\\d.]+)deg\\)/.exec(k.transform)[1]) }))
+      let j = 0
+      const at = (t) => {
+        while (j < frames.length - 2 && frames[j + 1].t < t) j++
+        const a = frames[j], b = frames[j + 1]
+        return b.t === a.t ? b.deg : a.deg + ((b.deg - a.deg) * (t - a.t)) / (b.t - a.t)
+      }
+      let max = 0, prev = at(0)
+      for (let t = 1000 / 60; t <= ms; t += 1000 / 60) {
+        const now = at(t)
+        max = Math.max(max, Math.abs(now - prev))
+        prev = now
+      }
+      return { ms, max }
+    }
+    const wheel = steps('rl-spin'), ball = steps('rl-orbit')
+    if (!wheel || !ball) return 'нет анимаций колеса: ' + anims.map((a) => a.id).join(', ')
+    return { ms: wheel.ms, wheel: wheel.max, ball: ball.max }
+  })()`)
+  if (typeof r === 'string') throw new Error(r)
+  const line = `вращение ${Math.round(r.ms)} мс: колесо — до ${r.wheel.toFixed(1)}° за кадр (сектор ${SECTOR.toFixed(1)}°), шарик — до ${r.ball.toFixed(1)}° за кадр`
+  console.log('  ' + line)
+  if (r.wheel > SECTOR + 0.01) throw new Error(`колесо больше сектора за кадр: ${line}`)
+  return r
+}
+
+// Остановить вращение на доле времени (0 — начало, 1 — конец): для снимков и замера конца
+async function seekSpin(d: Device, share: number): Promise<void> {
+  await d.eval(`${WHEEL_ANIMS}.forEach((a) => { a.pause(); a.currentTime = a.effect.getTiming().duration * ${share} })`)
+  await sleep(100)
+}
+
+// Число, ближайшее к шарику на колесе (надпись на роторе в root)
+async function ballOnNumber(d: Device, root: string): Promise<number> {
+  return d.eval<number>(`(() => {
+    const svg = document.querySelector(${JSON.stringify(root)} + ' .rl-wheel-svg')
+    const ball = svg.querySelector('.rl-wheel-ball').getBoundingClientRect()
+    const cx = ball.left + ball.width / 2, cy = ball.top + ball.height / 2
+    let best = -1, dist = Infinity
+    for (const t of svg.querySelectorAll('[data-wheel-n]')) {
+      const r = t.getBoundingClientRect()
+      const dd = Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy)
+      if (dd < dist) { dist = dd; best = Number(t.dataset.wheelN) }
+    }
+    return best
+  })()`)
 }
 
 // Запись хранилища по ключу (как её видит приложение)
@@ -948,6 +1045,20 @@ async function getRecord<T>(d: Device, key: string): Promise<T> {
     }
   })`)
 }
+
+// Ставки поля для замера «число не под фишкой» (доработка 17.12): число, пара по горизонтали и по вертикали, три,
+// угол, шесть; с зеро — «0 и 1», «0 и 2», «0 и 3», «0, 1, 2», «0, 2, 3», «0, 1, 2, 3»; крайние клетки 1, 3, 34, 36;
+// все 12 внешних
+const FIELD_SPOTS = [
+  '0', '1', '3', '17', '34', '36',
+  '1-2', '2-3', '17-18', '35-36',
+  '4-7', '13-16', '33-36',
+  '4-5-6', '34-35-36',
+  '1-2-4-5', '17-18-20-21', '32-33-35-36',
+  '1-2-3-4-5-6', '7-8-9-10-11-12', '25-26-27-28-29-30',
+  '0-1', '0-2', '0-3', '0-1-2', '0-2-3', '0-1-2-3',
+  'column1', 'column2', 'column3', 'dozen1', 'dozen2', 'dozen3', 'low', 'even', 'red', 'black', 'odd', 'high',
+]
 
 const MODAL_GONE = `!document.querySelector('.rl-modal')`
 const CLOSE_UP = '.rl-close .rl-wheel3d.spinning' // крупный план, колесо крутится
@@ -1021,11 +1132,22 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     await d.waitText('Тап — сразу итог')
     await d.waitText('Фишки: 800')
     await wheelAnimating(d)
+    const steps = await wheelSteps(d)
+    if (Math.round(steps.ms) !== 4000) throw new Error(`обычное вращение — ${steps.ms} мс, а не 4 000`)
+    if (steps.ball > 2 * SECTOR) throw new Error(`шарик больше двух секторов за кадр: ${steps.ball.toFixed(1)}°`)
     await sleep(700) // колесо крупно, шарик ещё на ободе
     await d.shot('night-16-ruletka-koleso', false)
+    // конец вращения: шарик — над лункой выпавшего числа
+    const saved = await getRecord<{ state: { number: number } }>(d, 'game:roulette')
+    await seekSpin(d, 1)
+    const under = await ballOnNumber(d, '.rl-close')
+    if (under !== saved.state.number) throw new Error(`в конце вращения у шарика число ${under}, а выпало ${saved.state.number}`)
     await tap(d, '.rl-close-tap')
     await waitTrue(d, `!document.querySelector('.rl-close')`, 'крупный план ушёл после тапа')
-    const { payout } = await rouletteResult(d)
+    const { payout, number } = await rouletteResult(d)
+    if (number !== saved.state.number) throw new Error(`в итоге ${number}, а выпало ${saved.state.number}`)
+    const still = await ballOnNumber(d, '.rl-spin')
+    if (still !== number) throw new Error(`на колесе итога шарик у числа ${still}, а выпало ${number}`)
     await d.waitText(`Фишки: ${chips(800 + payout)}`)
     await d.waitText('Выпадало:')
     await measureRoulette(d)
@@ -1055,13 +1177,11 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     const flying = await d.eval<boolean>(`document.getAnimations().some((a) => a.animationName === 'anim-fly')`)
     if (!flying) throw new Error('фишка не летит на поле')
     for (const line of ['17 — 100', '17 и 20 — 100', '13 и 16 — 100', 'На поле: 300']) await d.waitText(line)
-    await numbersReadable(d, [
-      [17, '17'],
-      [17, '17-20'],
-      [20, '17-20'],
-      [13, '13-16'],
-      [16, '13-16'],
-    ])
+    for (const width of fieldWidths(d)) {
+      await d.setWidth(width)
+      await fieldReadable(d, 'число и пары по вертикали, 100')
+    }
+    await d.setWidth()
     await measureRoulette(d)
     await d.shot('night-19-ruletka-chislo')
   })
@@ -1077,6 +1197,58 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     await d.waitText('Спрашивать перед вращением')
     await waitTrue(d, `document.querySelector('.rl-check input').checked === false`, 'галочка снята после перезапуска')
   })
+  await screen('Рулетка — «Долгое вращение»', size, async () => {
+    const long = `document.querySelectorAll('.rl-check input')[1].checked`
+    await waitTrue(d, `${long} === false`, '«Долгое вращение» по умолчанию выключено')
+    await d.click('Долгое вращение')
+    await waitTrue(d, `${long} === true`, '«Долгое вращение» включено')
+    await d.measure()
+    await d.shot('night-18-ruletka-nastroyki')
+    await tap(d, '[data-n="0"]')
+    await d.waitText('Зеро — 10')
+    await d.click('Крутить')
+    await d.waitFor(CLOSE_UP)
+    await wheelAnimating(d)
+    const steps = await wheelSteps(d)
+    if (steps.ms < 25000 || steps.ms > 35000) throw new Error(`долгое вращение — ${steps.ms} мс, а не ≈ 30 с`)
+    if (steps.ball > 2 * SECTOR) throw new Error(`шарик больше двух секторов за кадр: ${steps.ball.toFixed(1)}°`)
+    for (const [name, share] of [
+      ['nachalo', 0.03],
+      ['seredina', 0.5],
+      ['konec', 0.97],
+    ] as const) {
+      await seekSpin(d, share)
+      await d.shot(`night-21-ruletka-dolgoe-${name}`, false)
+    }
+    const saved = await getRecord<{ state: { number: number } }>(d, 'game:roulette')
+    await seekSpin(d, 1)
+    const under = await ballOnNumber(d, '.rl-close')
+    if (under !== saved.state.number) throw new Error(`в конце долгого вращения у шарика число ${under}, а выпало ${saved.state.number}`)
+    await tap(d, '.rl-close-tap')
+    await waitTrue(d, `!document.querySelector('.rl-close')`, 'крупный план ушёл после тапа')
+    const { number } = await rouletteResult(d)
+    if (number !== saved.state.number) throw new Error(`в итоге ${number}, а выпало ${saved.state.number}`)
+    await d.click('Долгое вращение')
+    await waitTrue(d, `${long} === false`, '«Долгое вращение» выключено')
+    await d.click('Убрать')
+    await d.waitText('На поле: 0')
+  })
+  await screen('Рулетка — «Назад» телефона во время вращения: сразу итог на экране рулетки', size, async () => {
+    await tap(d, '[data-n="0"]')
+    await d.waitText('Зеро — 10')
+    await d.click('Крутить')
+    await d.waitFor(CLOSE_UP)
+    const saved = await getRecord<{ state: { number: number } }>(d, 'game:roulette')
+    await d.eval('history.back()')
+    await waitTrue(d, `!document.querySelector('.rl-close')`, 'крупный план ушёл после «Назад»')
+    const { number } = await rouletteResult(d)
+    if (number !== saved.state.number) throw new Error(`в итоге ${number}, а выпало ${saved.state.number}`)
+    await d.waitText('Чисел в ставке')
+    await sleep(500)
+    if (!(await d.eval<boolean>(`location.hash === '#roulette' && !!document.querySelector('.rl-field')`))) throw new Error('после «Назад» ушли с экрана рулетки')
+    await d.click('Убрать')
+    await d.waitText('На поле: 0')
+  })
   await screen('Рулетка — без вопроса и закрыли во время вращения', size, async () => {
     await tap(d, '[data-n="0"]')
     await d.waitText('Зеро — 10')
@@ -1088,7 +1260,7 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     await d.reload()
     const { number } = await rouletteResult(d)
     if (number !== saved.state.number) throw new Error(`после перезагрузки выпало ${number}, а записано ${saved.state.number}`)
-    if (await d.eval<boolean>(`!!document.querySelector('.rl-rotor.spinning')`)) throw new Error('после перезагрузки колесо крутится снова')
+    if (await d.eval<boolean>(`!!document.querySelector('.rl-wheel3d.spinning')`)) throw new Error('после перезагрузки колесо крутится снова')
     await waitTrue(d, `document.body.innerText.includes('Зеро — 10')`, 'ставки партии на поле после перезагрузки')
   })
   await screen('Рулетка — «Уменьшить движение»: без крупного плана, сразу итог', size, async () => {
@@ -1105,6 +1277,30 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
     await rouletteResult(d)
     await d.reducedMotion(false)
   })
+  // Все виды ставок сразу при суммах 100, 1 000 и 10 000: ставки кладём записью партии (как будто закрыли во
+  // время вращения), кошелёк — записью; после итога «Убрать» и «Повторить» — те же ставки на поле
+  for (const amount of [100, 1000, 10000]) {
+    await screen(`Рулетка — все числа видны при ставках по ${chips(amount)}`, size, async () => {
+      const bets = Object.fromEntries(FIELD_SPOTS.map((spot) => [spot, amount]))
+      const total = amount * FIELD_SPOTS.length
+      await putRecord(d, 'wallet', { balance: 2_000_000, refills: 0 })
+      await putRecord(d, 'game:roulette', { stake: total, state: { bets, number: 5 } })
+      await d.reload()
+      await rouletteResult(d)
+      await d.click('Убрать')
+      await d.waitText('На поле: 0')
+      await d.click('Повторить')
+      await d.waitText(`На поле: ${chips(total)}`)
+      for (const width of fieldWidths(d)) {
+        await d.setWidth(width)
+        await fieldReadable(d, `все ставки по ${chips(amount)}`)
+        if (width === 360 && amount !== 1000) await d.shot(`night-20-ruletka-pole-360-${amount}`)
+      }
+      if (d.size.width >= 600 && amount === 10000) await d.shot('night-20-ruletka-pole-10000')
+      await d.setWidth()
+      await measureRoulette(d)
+    })
+  }
   for (const [id, label] of THEMES.slice(1)) {
     await screen(`Рулетка — поле, гамма ${label}`, size, async () => {
       await d.click('← Игры')
