@@ -33,11 +33,25 @@ export const ANIM_COIN_TOSS = 900 // полёт монеты «Монетки»:
 // src/games/roulette/spinPlan.ts); крупный план колеса; сколько выпавших чисел видно.
 // Выплаты — правила игры, таблицей в src/games/roulette/rules.ts
 export const ROULETTE_CHIPS = BLACKJACK_CHIPS
-export const ROULETTE_SPIN_MS = 3000 // вращение колеса до остановки, мс
-export const ROULETTE_TURNS = 5 // полных оборотов колеса за вращение
-export const ROULETTE_BALL_TURNS = 10 // оборотов шарика навстречу колесу (считая от колеса) до остановки в лунке
-export const ROULETTE_BALL_DROP = 0.6 // доля вращения, после которой шарик падает с обода внутрь, к лункам
-export const ROULETTE_BALL_SETTLE = 0.8 // доля вращения, к которой шарик лёг в лунку и дальше едет с колесом
+// Вращение (Р-19, доработка 17.12): колесо 1,5–2 оборота, шарик 4–5 навстречу; длительность подобрана замером
+// из 3, 4, 5 с (тест spinPlan.test.ts): при 3 с шарик в начале — больше двух секторов за кадр (мелькает)
+export const ROULETTE_SPIN_MS = 4000 // вращение колеса до остановки, мс
+export const ROULETTE_TURNS = 1.75 // оборотов колеса за вращение
+export const ROULETTE_BALL_TURNS = 4 // оборотов шарика по ободу навстречу колесу (на экране) до падения
+// «Долгое вращение» (выключатель в «Настройках стола»): тот же план, шарик дольше бежит по ободу
+export const ROULETTE_LONG_MS = 30000
+export const ROULETTE_LONG_TURNS = 8
+export const ROULETTE_LONG_BALL_TURNS = 40
+// Шарик по ободу замедляется равномерно: к падению — эта доля от начальной скорости (ещё заметно бежит)
+export const ROULETTE_BALL_SLOW = 0.3
+export const ROULETTE_BALL_FALL_MS = 320 // с обода к лункам
+// Отскоки у лунок, по порядку: на сколько лунок вдоль обода, мс, высота (доля пути от лунок до обода)
+export const ROULETTE_BALL_HOPS: readonly (readonly [number, number, number])[] = [
+  [3, 200, 0.4],
+  [2, 160, 0.25],
+  [1, 120, 0.15],
+]
+export const ROULETTE_BALL_RIDE_MS = 700 // шарик лёг в лунку — едет с колесом, пока оно не встанет
 export const ROULETTE_SHOW_MS = 800 // колесо встало — столько мс число видно крупным планом, потом итог на поле
 export const ROULETTE_CLOSE_FADE = 250 // крупный план появляется и уходит, мс
 export const ROULETTE_HISTORY = 20 // последних выпавших чисел над полем

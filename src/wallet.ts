@@ -50,3 +50,16 @@ export function formatChips(n: number): string {
   const digits = String(Math.abs(Math.trunc(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
   return n < 0 ? '−' + digits : digits
 }
+
+// Сумма на фишке поля рулетки — коротко, чтобы фишка не росла от суммы: до 1 000 — как есть, дальше тысячами
+// с одним знаком после запятой («1к», «2,5к»), от 10 000 — целыми тысячами («10к», «125к»), от миллиона —
+// миллионами так же. Округление вниз: на фишке не больше, чем на самом деле. Точная сумма — formatChips
+export function shortChips(n: number): string {
+  const abs = Math.abs(Math.trunc(n))
+  const sign = n < 0 ? '−' : ''
+  if (abs < 1000) return sign + abs
+  const [unit, letter] = abs < 1_000_000 ? [1000, 'к'] : [1_000_000, 'м']
+  const whole = Math.floor(abs / unit)
+  const tenth = Math.floor((abs % unit) / (unit / 10))
+  return sign + (whole < 10 && tenth > 0 ? `${whole},${tenth}` : String(whole)) + letter
+}

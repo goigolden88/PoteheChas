@@ -1,15 +1,16 @@
 // Колесо рулетки — псевдо-3D кодом (SVG, Р-13, Р-19), без библиотек: колесо лежит под наклоном (rotateX
 // в контейнере с perspective — styles.css), под ним тень-эллипс без наклона, обод и конус — градиентами.
-// Ротор — 37 секторов с числами и лунками по порядку WHEEL. Шарик — внутри ротора: группа-орбита
-// поворачивается навстречу колесу, вложенная группа сдвигает его с обода к лункам с подскоком.
-// Вращение — CSS-анимациями только transform (кадры rl-spin, rl-orbit, rl-fall), углы — spinPlan.ts.
+// Ротор — 37 секторов с числами и лунками по порядку WHEEL. Шарик — над ротором: группа-орбита поворачивает его
+// по кругу, вложенная группа сдвигает с обода к лункам и поднимает в отскоках.
+// Вращение — анимациями только transform (Web Animations, кадры — каждый кадр экрана из spinPlan.ts:
+// pose и frameTimes); имена анимаций — rl-spin, rl-orbit, rl-fall (по ним меряет сценарий снимков).
 // Не крутится — колесо и шарик сразу на конечных местах, выпавшее число в середине.
 // Крутится — число в середине проявляется, когда колесо встало
-import { useId, type CSSProperties } from 'react'
+import { useId, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { animTiming, APPEAR } from '../../anim/fly'
-import { ANIM_APPEAR, ROULETTE_SPIN_MS } from '../../config'
+import { ANIM_APPEAR } from '../../config'
 import { colorOf, WHEEL } from './rules'
-import { SECTOR, spinPlan } from './spinPlan'
+import { frameTimes, NORMAL_SPIN, pose, SECTOR, spinPlan, type Pose, type SpinSpeed } from './spinPlan'
 
 const RIM = 99 // край чаши
 const TRACK = 93 // дорожка шарика по ободу
@@ -41,28 +42,48 @@ const SECTORS = WHEEL.map((n, i) => {
 // Перегородки лунок: от конуса до внешнего края чисел
 const FRETS = WHEEL.map((_, i) => `M ${at(CONE, (i - 0.5) * SECTOR)} L ${at(OUTER, (i - 0.5) * SECTOR)}`).join(' ')
 
+// Сдвиг шарика к центру: высота 1 — на ободе, 0 — в лунке (единицы — px системы координат SVG)
+const rise = (lift: number) => `translateY(${(-(TRACK - POCKET) * lift).toFixed(2)}px)`
+const turn = (deg: number) => `rotate(${deg.toFixed(2)}deg)`
+
+const TRANSFORMS: [string, (p: Pose) => string][] = [
+  ['rl-spin', (p) => turn(p.wheel)],
+  ['rl-orbit', (p) => turn(p.ball)],
+  ['rl-fall', (p) => rise(p.lift)],
+]
+
 type Props = {
   number: number // выпавшее число
   spinning: boolean // идёт вращение (анимация)
   spinId: number // новое вращение — анимация заново
+  speed?: SpinSpeed // обычное или «Долгое вращение»
 }
 
-export function Wheel({ number, spinning, spinId }: Props) {
+export function Wheel({ number, spinning, spinId, speed = NORMAL_SPIN }: Props) {
   const id = `rlw${useId().replace(/[^a-zA-Z0-9_-]/g, '')}` // градиенты — свои у каждого колеса на странице
-  const plan = spinPlan(number)
-  const style = {
-    '--rl-to': `${plan.wheel}deg`,
-    '--rl-ball-from': `${plan.ballFrom}deg`,
-    '--rl-ball-to': `${plan.ball}deg`,
-    '--rl-lift': `${POCKET - TRACK}px`,
-    '--rl-spin': `${ROULETTE_SPIN_MS}ms`,
-    '--rl-orbit': `${Math.round(ROULETTE_SPIN_MS * plan.settle)}ms`,
-    '--rl-fall-at': `${Math.round(ROULETTE_SPIN_MS * plan.drop)}ms`,
-    '--rl-fall': `${Math.round(ROULETTE_SPIN_MS * (plan.settle - plan.drop))}ms`,
-  } as CSSProperties
+  const plan = spinPlan(number, speed)
+  const end = pose(plan, plan.ms)
+  const rotor = useRef<SVGGElement>(null)
+  const orbit = useRef<SVGGElement>(null)
+  const fall = useRef<SVGGElement>(null)
+
+  // Вращение: колесо, орбита и высота шарика — по кадрам плана; конец кадров — конечные места (как без вращения)
+  useLayoutEffect(() => {
+    const els = [rotor.current, orbit.current, fall.current]
+    if (!spinning || els.some((el) => !el?.animate)) return
+    const p = spinPlan(number, speed)
+    const times = frameTimes(p)
+    const poses = times.map((t) => pose(p, t))
+    const runs = TRANSFORMS.map(([name, transform], k) => {
+      const frames = poses.map((q, j) => ({ offset: times[j] / p.ms, transform: transform(q) }))
+      return (els[k] as SVGGElement).animate(frames, { duration: p.ms, easing: 'linear', fill: 'both', id: name })
+    })
+    return () => runs.forEach((a) => a.cancel())
+  }, [spinning, spinId, number, speed])
+
   const fill = (name: string) => `url(#${id}-${name})`
   return (
-    <div key={spinId} className={spinning ? 'rl-wheel3d spinning' : 'rl-wheel3d'} style={style}>
+    <div key={spinId} className={spinning ? 'rl-wheel3d spinning' : 'rl-wheel3d'}>
       <span className="rl-wheel-shadow" aria-hidden="true" />
       <svg className="rl-wheel-svg" viewBox="-100 -100 200 200" role="img" aria-label={spinning ? 'Колесо крутится' : `Колесо: выпало ${number}`}>
         <defs>
@@ -86,12 +107,18 @@ export function Wheel({ number, spinning, spinId }: Props) {
         </defs>
         <circle r={RIM} fill={fill('rim')} className="rl-wheel-rim" />
         <circle r={TRACK} className="rl-wheel-track" />
-        <g className="rl-rotor">
+        <g ref={rotor} className="rl-rotor" style={{ transform: turn(end.wheel) }}>
           {SECTORS.map(({ n, angle, label, pocket }) => (
             <g key={n}>
               <path d={label} className={`rl-f-${colorOf(n)}`} />
               <path d={pocket} className={`rl-f-${colorOf(n)}`} />
-              <text className="rl-wheel-num" transform={`rotate(${angle.toFixed(2)}) translate(0 ${-LABEL})`} textAnchor="middle" dominantBaseline="central">
+              <text
+                className="rl-wheel-num"
+                data-wheel-n={n}
+                transform={`rotate(${angle.toFixed(2)}) translate(0 ${-LABEL})`}
+                textAnchor="middle"
+                dominantBaseline="central"
+              >
                 {n}
               </text>
             </g>
@@ -103,13 +130,13 @@ export function Wheel({ number, spinning, spinId }: Props) {
           <circle r={CONE} fill={fill('cone')} className="rl-wheel-cone" />
           <path d="M 0 -15 V 15 M -15 0 H 15" className="rl-wheel-turret" />
           <circle r="7" fill={fill('metal')} />
-          <g className="rl-orbit">
-            <g className="rl-fall">
-              <circle cy={-POCKET} r={BALL} fill={fill('ball')} className="rl-wheel-ball" />
-            </g>
+        </g>
+        <g ref={orbit} className="rl-orbit" style={{ transform: turn(end.ball) }}>
+          <g ref={fall} className="rl-fall" style={{ transform: rise(end.lift) }}>
+            <circle cy={-POCKET} r={BALL} fill={fill('ball')} className="rl-wheel-ball" />
           </g>
         </g>
-        <g className={spinning ? APPEAR : undefined} style={spinning ? animTiming(ROULETTE_SPIN_MS, ANIM_APPEAR) : undefined}>
+        <g className={spinning ? APPEAR : undefined} style={spinning ? (animTiming(plan.ms, ANIM_APPEAR) as CSSProperties) : undefined}>
           <circle r={CENTER} className={`rl-f-${colorOf(number)} rl-wheel-center`} />
           <text className="rl-wheel-result" textAnchor="middle" dominantBaseline="central">
             {number}

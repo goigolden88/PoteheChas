@@ -1,6 +1,7 @@
 // Экран рулетки (Р-07, Р-16, Р-19): номинал фишки → вид ставки «1 · 2 · 3 · 4 · 6» → тапы по полю (фишка
 // летит из ряда фишек на место ставки) → «Крутить» → окно «Ваши ставки» (выключается в «Настройках стола») →
-// крупный план колеса ≈ 3 с: шарик падает в лунку, число видно ≈ 0,8 с, крупный план уходит; тап — сразу итог →
+// крупный план колеса 4 с («Долгое вращение» в «Настройках стола» — ≈ 30 с): шарик бежит по ободу, падает в
+// лунку с отскоками, число видно ≈ 0,8 с, крупный план уходит; тап или «Назад» телефона — сразу итог →
 // выплата в кошелёк, итог под полем, выигравшие ставки вспыхивают. Анимации выключены — сразу итог.
 // Ставки и выпавшее число — одной записью до вращения (bet договора), итог — finish. Закрыли во время
 // вращения — при открытии сразу итог того же числа. Последние 20 чисел — пока открыт экран, не хранятся
@@ -14,12 +15,11 @@ import {
   ROULETTE_CLOSE_FADE,
   ROULETTE_HISTORY,
   ROULETTE_SHOW_MS,
-  ROULETTE_SPIN_MS,
 } from '../../config'
 import { cryptoRandom } from '../../random'
 import { ChipSelect } from '../../screens/Chips'
 import { loadRouletteSettings, ROULETTE_DEFAULTS, saveRouletteSettings, type RouletteSettings } from '../../settings'
-import { formatChips } from '../../wallet'
+import { formatChips, shortChips } from '../../wallet'
 import type { GameScreenProps } from '../types'
 import {
   addChip,
@@ -45,11 +45,17 @@ import {
   type Spin,
   type Spot,
 } from './rules'
+import { LONG_SPIN, NORMAL_SPIN, type SpinSpeed } from './spinPlan'
 import { Wheel } from './Wheel'
+
+// Окно «Ваши ставки» и крупный план колеса — шаг в истории браузера (поле rouletteLayer)
+type Layer = 'ask' | 'spin'
+const layerNow = (): Layer | undefined => (history.state as { rouletteLayer?: Layer } | null)?.rouletteLayer
+const withLayer = (layer: Layer) => ({ ...(history.state as object | null), rouletteLayer: layer })
 
 type Phase =
   | { at: 'bet' } // ставки на поле
-  | { at: 'spin'; spin: Spin } // колесо крутится; ставка снята, число известно
+  | { at: 'spin'; spin: Spin; speed: SpinSpeed } // колесо крутится; ставка снята, число известно
   | { at: 'done'; spin: Spin; payout: number; flash: boolean } // итог в кошельке; flash — выигрыш вспыхивает
 
 const NUMBERS = Array.from({ length: 37 }, (_, n) => n)
@@ -93,32 +99,34 @@ const OUTSIDE_ROWS: [Spot, string][][] = [
   ],
 ]
 
-// Где на поле фишка внутренней ставки: сетка поверх чисел — 12 столбцов (четверти клетки) и 26 строк
-// (половины ряда, зеро — ряд 0); фишка занимает две дорожки вокруг линии [x, y]. Число стоит у левого края
-// клетки, поэтому фишка числа и пары по вертикали — в правой половине клетки (зеро — посередине ряда);
-// пара по горизонтали — на границе двух клеток, квадрат — на углу четырёх; три и шесть — у левого края ряда (edge)
-type MarkPlace = { x: number; y: number; edge?: boolean }
+// Где на поле фишка внутренней ставки — в той же сетке, что и числа (styles.css, .rl-numbers): колонка 1 —
+// полоса слева, 2–4 — числа; ряд 1 — зеро, 2–13 — ряды чисел. Фишка встаёт посередине своей области
+// (col, row и сколько колонок и рядов она занимает): на границе двух клеток — пара, на углу четырёх — квадрат.
+// Как встаёт внутри области (how): num — число, внизу справа в клетке (число — вверху слева); zero — справа
+// в клетке зеро; edge — в полосе слева, на внешней линии ряда: три, шесть и «0, 1, 2, 3», как на настоящем столе;
+// mid — посередине. Число в клетке ни одна фишка не закрывает (замер — scripts/shots.ts)
+type MarkPlace = { col: number; row: number; cols?: number; rows?: number; how: 'num' | 'zero' | 'edge' | 'mid' }
 
 function markPlace(spot: Spot): MarkPlace | null {
   const ns = spotNumbers(spot)
   const kind = spotKind(spot)
   if (!ns || !kind) return null
   const [a, b] = ns
-  const x = (n: number) => 4 * colOf(n)
-  const y = (n: number) => 2 * rowOf(n)
+  const col = (n: number) => colOf(n) + 2
+  const row = (n: number) => rowOf(n) + 1
   switch (kind) {
     case 'straight':
-      return a === 0 ? { x: 6, y: 1 } : { x: x(a) + 3, y: y(a) + 1 }
+      return a === 0 ? { col: 2, row: 1, cols: 3, how: 'zero' } : { col: col(a), row: row(a), how: 'num' }
     case 'split':
-      if (a === 0) return { x: x(b) + 3, y: 2 }
-      return b - a === 1 ? { x: x(a) + 4, y: y(a) + 1 } : { x: x(a) + 3, y: y(a) + 2 }
+      if (a === 0) return { col: col(b), row: 1, rows: 2, how: 'mid' }
+      return b - a === 1 ? { col: col(a), row: row(a), cols: 2, how: 'mid' } : { col: col(a), row: row(a), rows: 2, how: 'mid' }
     case 'street':
-      if (a === 0) return b === 1 ? { x: 4, y: 2 } : { x: 8, y: 2 }
-      return { x: 1, y: y(a) + 1, edge: true }
+      if (a === 0) return { col: b === 1 ? 2 : 3, row: 1, cols: 2, rows: 2, how: 'mid' }
+      return { col: 1, row: row(a), how: 'edge' }
     case 'corner':
-      return a === 0 ? { x: 1, y: 2 } : { x: x(a) + 4, y: y(a) + 2 }
+      return a === 0 ? { col: 1, row: 1, rows: 2, how: 'edge' } : { col: col(a), row: row(a), cols: 2, rows: 2, how: 'mid' }
     case 'line':
-      return { x: 1, y: y(a) + 2, edge: true }
+      return { col: 1, row: row(a), rows: 2, how: 'edge' }
     default:
       return null
   }
@@ -127,7 +135,7 @@ function markPlace(spot: Spot): MarkPlace | null {
 export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps) {
   // Закрыли во время вращения — то же число, сразу итог
   const [restored] = useState(() => parseSpin(saved))
-  const [phase, setPhase] = useState<Phase>(() => (restored ? { at: 'spin', spin: restored } : { at: 'bet' }))
+  const [phase, setPhase] = useState<Phase>(() => (restored ? { at: 'spin', spin: restored, speed: NORMAL_SPIN } : { at: 'bet' }))
   const [skip, setSkip] = useState(restored !== null) // итог без (дальнейшего) вращения и крупного плана
   const [spinId, setSpinId] = useState(0)
   const [bets, setBets] = useState<Bets>(() => restored?.bets ?? {})
@@ -144,6 +152,7 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
   const [stalled, setStalled] = useState(false) // итог не сохранился — ждём касания
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
+  const stepping = useRef(false) // ушли шагом назад по истории — ждём popstate
   const root = useRef<HTMLDivElement>(null)
   const flyTo = useRef<Spot | null>(null) // ставка, на которую только что поставили фишку: она летит из ряда
 
@@ -163,10 +172,8 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
     flyFrom(mark, root.current.querySelector('.chip-row .chip.picked'), ANIM_CHIP_FLY)
   }, [bets])
 
-  // Настройки стола — из записи 'settings'; не прочиталось — по умолчанию.
-  // Перезагрузили при открытом окне «Ваши ставки» — его шаг в истории убрать: окна уже нет
+  // Настройки стола — из записи 'settings'; не прочиталось — по умолчанию
   useEffect(() => {
-    if ((history.state as { rouletteAsk?: boolean } | null)?.rouletteAsk) history.back()
     let alive = true
     loadRouletteSettings().then(
       (s) => alive && setTable(s),
@@ -177,25 +184,41 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
     }
   }, [])
 
-  // Вращение ≈ 3 с крупным планом, число видно ≈ 0,8 с, потом итог; «сразу итог» — без ожидания
+  // Вращение (4 с или «Долгое» ≈ 30 с) крупным планом, число видно ≈ 0,8 с, потом итог; «сразу итог» — без ожидания
   useEffect(() => {
     if (phase.at !== 'spin' || stalled) return
     if (skip) {
       void settle(phase.spin)
       return
     }
-    const id = setTimeout(() => setSkip(true), ROULETTE_SPIN_MS + ROULETTE_SHOW_MS)
+    const id = setTimeout(() => setSkip(true), phase.speed.ms + ROULETTE_SHOW_MS)
     return () => clearTimeout(id)
     // settle — свежая на каждой отрисовке; запуск — по фазе и флагам
   }, [phase, skip, stalled])
 
-  // Окно «Ваши ставки» — шаг в истории: «Назад» телефона закрывает окно, а не экран
+  // Окно «Ваши ставки» и крупный план колеса — шаг в истории: «Назад» телефона закрывает окно (к полю) и
+  // крупный план (сразу итог), а не экран. Окно сменилось крупным планом — тот же шаг; нет ни того, ни другого
+  // (и ставка не в пути) — шаг убрать. Перезагрузили с окном или крупным планом — шаг тоже убирается
   useEffect(() => {
-    if (!asking) return
-    const onPop = () => setAsking(false)
+    const layer = layerNow()
+    if (closeUp) {
+      if (layer === 'ask') history.replaceState(withLayer('spin'), '')
+      else if (layer !== 'spin') history.pushState(withLayer('spin'), '')
+    } else if (layer && !asking && !busy && !stepping.current) {
+      stepping.current = true
+      history.back()
+    }
+  }, [closeUp, asking, busy])
+
+  useEffect(() => {
+    const onPop = () => {
+      stepping.current = false
+      if (asking) setAsking(false)
+      if (closeUp) setSkip(true)
+    }
     addEventListener('popstate', onPop)
     return () => removeEventListener('popstate', onPop)
-  }, [asking])
+  }, [asking, closeUp])
 
   async function settle(s: Spin) {
     if (lock.current) return
@@ -221,7 +244,7 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
       setNote('')
       setSkip(!motionEnabled()) // анимации выключены — без крупного плана, сразу итог
       setSpinId((id) => id + 1)
-      setPhase({ at: 'spin', spin: s })
+      setPhase({ at: 'spin', spin: s, speed: table.long ? LONG_SPIN : NORMAL_SPIN })
     }
     lock.current = false
     setBusy(false)
@@ -282,21 +305,16 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
       void startSpin()
       return
     }
-    history.pushState({ ...(history.state as object | null), rouletteAsk: true }, '')
+    if (layerNow() !== 'ask') history.pushState(withLayer('ask'), '')
     setAsking(true)
   }
 
-  // Закрыть окно шагом назад по истории (его и открыли шагом вперёд)
-  function closeAsk() {
-    setAsking(false)
-    if ((history.state as { rouletteAsk?: boolean } | null)?.rouletteAsk) history.back()
-  }
-
-  async function toggleConfirm(confirm: boolean) {
+  // Галочка «Настроек стола»: сразу на экране, не записалось — как было
+  async function saveTable(next: RouletteSettings) {
     const prev = table
-    setTable({ confirm })
+    setTable(next)
     try {
-      await saveRouletteSettings({ confirm })
+      await saveRouletteSettings(next)
       setTableFailed(false)
     } catch {
       setTable(prev)
@@ -388,11 +406,11 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
             {entries.map(([spot, n]) => {
               const place = markPlace(spot)
               if (!place) return null
-              const { x, y, edge } = place
-              const style: CSSProperties = { gridColumn: `${x} / ${x + 2}`, gridRow: `${y} / ${y + 2}`, ...markFlash(spot) }
+              const { col, row, cols = 1, rows = 1, how } = place
+              const style: CSSProperties = { gridColumn: `${col} / span ${cols}`, gridRow: `${row} / span ${rows}`, ...markFlash(spot) }
               return (
-                <span key={spot} data-mark={spot} className={edge ? `${markClass(spot)} edge` : markClass(spot)} style={style}>
-                  {formatChips(n)}
+                <span key={spot} data-mark={spot} className={`${markClass(spot)} ${how}`} style={style}>
+                  {shortChips(n)}
                 </span>
               )
             })}
@@ -419,7 +437,7 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
                 <span>{label}</span>
                 {n ? (
                   <span data-mark={spot} className={markClass(spot)} style={markFlash(spot)}>
-                    {formatChips(n)}
+                    {shortChips(n)}
                   </span>
                 ) : null}
               </button>
@@ -496,10 +514,15 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
       {tableOpen && (
         <section className="card rl-table">
           <label className="rl-check">
-            <input type="checkbox" checked={table.confirm} onChange={(e) => void toggleConfirm(e.target.checked)} />
+            <input type="checkbox" checked={table.confirm} onChange={(e) => void saveTable({ ...table, confirm: e.target.checked })} />
             Спрашивать перед вращением
           </label>
           <p className="muted">Включено — перед вращением окно «Ваши ставки».</p>
+          <label className="rl-check">
+            <input type="checkbox" checked={table.long} onChange={(e) => void saveTable({ ...table, long: e.target.checked })} />
+            Долгое вращение (≈ {Math.round(LONG_SPIN.ms / 1000)} с, как в казино)
+          </label>
+          <p className="muted">Включено — шарик долго бежит по ободу и медленно замедляется. Тап по колесу — сразу итог.</p>
           {tableFailed && <p className="error">Не сохранилось — попробуйте ещё раз.</p>}
         </section>
       )}
@@ -512,11 +535,11 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
           role="dialog"
           aria-modal="true"
           aria-label="Колесо рулетки"
-          style={{ '--rl-fade': `${ROULETTE_CLOSE_FADE}ms`, '--rl-leave': `${ROULETTE_SPIN_MS + ROULETTE_SHOW_MS - ROULETTE_CLOSE_FADE}ms` } as CSSProperties}
+          style={{ '--rl-fade': `${ROULETTE_CLOSE_FADE}ms`, '--rl-leave': `${phase.speed.ms + ROULETTE_SHOW_MS - ROULETTE_CLOSE_FADE}ms` } as CSSProperties}
         >
           <button type="button" className="rl-close-tap" onClick={() => setSkip(true)}>
             <div className="rl-close-wheel">
-              <Wheel number={phase.spin.number} spinning spinId={spinId} />
+              <Wheel number={phase.spin.number} spinning spinId={spinId} speed={phase.speed} />
             </div>
             <span className="rl-close-hint">Тап — сразу итог</span>
           </button>
@@ -541,13 +564,13 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
                 className="big primary"
                 disabled={busy}
                 onClick={() => {
-                  closeAsk()
+                  setAsking(false) // шаг окна в истории переходит к крупному плану (или убирается)
                   void startSpin()
                 }}
               >
                 Крутить
               </button>
-              <button type="button" className="big" onClick={closeAsk}>
+              <button type="button" className="big" onClick={() => setAsking(false)}>
                 Изменить
               </button>
             </div>

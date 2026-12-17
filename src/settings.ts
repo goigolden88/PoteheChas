@@ -1,4 +1,4 @@
-// Запись 'settings' (docs/02-Архитектура.md, «Модель»): настройки игр по частям — { roulette: { confirm } }.
+// Запись 'settings' (docs/02-Архитектура.md, «Модель»): настройки игр по частям — { roulette: { confirm, long } }.
 // Каждая игра читает и пишет только свою часть; чужие части и незнакомые поля остаются как были.
 // Разбор — чистыми функциями (тест рядом); чтение и запись — через хранилище src/store/db.ts.
 import { store } from './store/db'
@@ -20,15 +20,20 @@ export function withSettingsPart(raw: unknown, game: string, part: unknown): Rec
 // ─── Рулетка: «Настройки стола» ───────────────────────────────────────────────────────────────
 export type RouletteSettings = {
   confirm: boolean // «Спрашивать перед вращением»: окно «Ваши ставки» перед «Крутить»
+  long: boolean // «Долгое вращение» (≈ 30 с, Р-19, доработка 17.12): поля нет в старой записи — выключено
 }
 
-export const ROULETTE_DEFAULTS: RouletteSettings = { confirm: true }
+export const ROULETTE_DEFAULTS: RouletteSettings = { confirm: true, long: false }
 
-// Часть рулетки из записи 'settings': пустая, испорченная или чужая — значения по умолчанию
+// Часть рулетки из записи 'settings': пустая, испорченная или чужая — значения по умолчанию; каждое поле — само
+// по себе: испорчено одно — по умолчанию только оно
 export function parseRouletteSettings(raw: unknown): RouletteSettings {
   const part = settingsPart(raw, 'roulette')
-  const confirm = isObject(part) ? part.confirm : undefined
-  return { confirm: typeof confirm === 'boolean' ? confirm : ROULETTE_DEFAULTS.confirm }
+  const field = (name: keyof RouletteSettings): boolean => {
+    const v = isObject(part) ? part[name] : undefined
+    return typeof v === 'boolean' ? v : ROULETTE_DEFAULTS[name]
+  }
+  return { confirm: field('confirm'), long: field('long') }
 }
 
 // Запись 'settings' с новыми настройками рулетки: чужие части и незнакомые поля рулетки — как были
