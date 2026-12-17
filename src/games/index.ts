@@ -15,7 +15,7 @@ export const SOON: Soon[] = [
 export const GAMES: GameModule[] = [
   { id: 'roulette', title: 'Рулетка', icon: RouletteIcon, kind: 'casino', Screen: RouletteScreen },
   { id: 'blackjack', title: 'Блэкджек', icon: BlackjackIcon, kind: 'casino', Screen: BlackjackScreen },
-  { id: 'coin', title: 'Монетка', note: 'проба', icon: CoinIcon, kind: 'casino', Screen: CoinScreen },
+  { id: 'coin', title: 'Монетка', icon: CoinIcon, kind: 'casino', Screen: CoinScreen },
 ]
 
 export function gameById(id: string): GameModule | undefined {

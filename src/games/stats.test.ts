@@ -26,6 +26,29 @@ describe('статистика азартной игры', () => {
   })
 })
 
+describe('рекорд серии (bestStreak)', () => {
+  it('первая серия — рекорд; меньшая не трогает; большая — новый рекорд', () => {
+    let s = recordGame({ played: 0 }, casino, 50, { walletDelta: 400, streak: 3 })
+    expect(s).toEqual({ played: 1, total: 350, bestWin: 350, bestStreak: 3 })
+    s = recordGame(s, casino, 50, { walletDelta: 0, streak: 1 })
+    expect(s).toEqual({ played: 2, total: 300, bestWin: 350, bestStreak: 3 })
+    s = recordGame(s, casino, 10, { walletDelta: 0, streak: 5 })
+    expect(s).toEqual({ played: 3, total: 290, bestWin: 350, bestStreak: 5 })
+  })
+
+  it('серия 0 и игры без поля streak — записи без bestStreak', () => {
+    expect(recordGame({ played: 0 }, casino, 50, { walletDelta: 0, streak: 0 })).toEqual({ played: 1, total: -50 })
+    expect(recordGame({ played: 1, total: 10 }, casino, 50, { walletDelta: 100 })).toEqual({ played: 2, total: 60, bestWin: 50 })
+  })
+
+  it('из хранилища: годный — как есть, испорченный — отброшен (рекорда ещё нет)', () => {
+    expect(parseStats({ played: 4, total: 10, bestStreak: 7 })).toEqual({ played: 4, total: 10, bestStreak: 7 })
+    for (const bestStreak of [0, -2, 1.5, '7', null]) {
+      expect(parseStats({ played: 4, total: 10, bestStreak })).toEqual({ played: 4, total: 10 })
+    }
+  })
+})
+
 describe('статистика приносящей игры', () => {
   it('первая партия — рекорд варианта; без варианта — общий', () => {
     expect(recordGame({ played: 0 }, fewerDigs, 0, { walletDelta: 30, score: 12, variant: 'ходы·малая·мало' })).toEqual({

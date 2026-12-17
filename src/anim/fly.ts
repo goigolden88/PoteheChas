@@ -1,4 +1,4 @@
-// Анимации на экране (Р-17): полёт, переворот, вспышка. Кадры — в styles.css (раздел «Анимации», имена anim-…),
+// Анимации на экране (Р-17): полёт, переворот, бросок монеты, вспышка. Кадры — в styles.css (раздел «Анимации», имена anim-…),
 // двигают только transform и opacity. Полёт: элемент уже стоит на своём месте, на время полёта он сдвинут
 // transform из точки вылета и проявляется opacity — раскладку полёт не двигает. Ничего не блокирует: кнопки и
 // ходы работают как без него. Ушли с вкладки или новый план поверх старого — всё на места.
@@ -12,6 +12,7 @@ import { motionEnabled } from './motion'
 // Имена кадров в styles.css
 const FLY = 'anim-fly'
 const TURN = 'anim-turn'
+export const TOSS = 'anim-toss' // бросок монеты: взлёт с переворотами rotateY и падение на место
 const PREFIX = 'anim-'
 
 // Вспышка выигрыша и проявление надписи — классами (кадры в styles.css); задержка и длительность —
@@ -87,6 +88,13 @@ export function flyFrom(el: HTMLElement | null, from: Element | null, duration: 
 export function turn(el: HTMLElement | null, duration: number, delay = 0): void {
   if (!el || !motionEnabled()) return
   run(el, TURN, duration, delay)
+}
+
+// Бросок: элемент (уже на месте) взлетает, переворачиваясь вокруг вертикальной оси, и падает на место —
+// монета «Монетки». Прервать — settleAll(TOSS)
+export function tossUp(el: HTMLElement | null, duration: number, delay = 0): void {
+  if (!el || !motionEnabled()) return
+  run(el, TOSS, duration, delay)
 }
 
 // Ушли с вкладки или свернули приложение — по возвращении всё уже на местах
