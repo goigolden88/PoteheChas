@@ -60,6 +60,11 @@
   --tr-gold-edge: #6b4a12;
   --tr-mine: #1b1d22;
   --tr-mine-hi: #c9ced8;
+  --tr-land-dark: #1d311b;
+  --on-tr-land: #f4f1e8;
+  --tr-frame: #ff9e94;
+  --tr-hint: #f6e27a;
+  --tr-flag: #ff6b5e;
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 18px;
@@ -119,6 +124,11 @@
   --tr-gold-edge: #6b4a12;
   --tr-mine: #1b1d22;
   --tr-mine-hi: #c9ced8;
+  --tr-land-dark: #1d311b;
+  --on-tr-land: #f4f1e8;
+  --tr-frame: #ff9e94;
+  --tr-hint: #f6e27a;
+  --tr-flag: #ff6b5e;
   color-scheme: dark;
 }
 
@@ -172,6 +182,11 @@
   --tr-gold-edge: #5e3f0c;
   --tr-mine: #262b33;
   --tr-mine-hi: #d3d8e0;
+  --tr-land-dark: #34502b;
+  --on-tr-land: #ffffff;
+  --tr-frame: #8a1007;
+  --tr-hint: #ffe14d;
+  --tr-flag: #c0392b;
   color-scheme: light;
 }
 
@@ -1389,6 +1404,140 @@ button.chip.picked {
   text-align: center;
 }
 
+/* Долгий тап по карте — меню пометок: без выделения текста и меню телефона (Р-22) */
+.tr-map {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Карта шире 9 клеток (до 12 на 320 px): щель 1 px, поля экрана у игры уже — клетка не меньше 24 px */
+.tr-map.wide {
+  gap: 1px;
+}
+
+.screen:has(.tr-map) {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+/* «Помощник»: клада нет — суша темнее; может быть мина — красная пунктирная рамка */
+.tr-cell.land.dark {
+  background: var(--tr-land-dark);
+}
+
+.tr-cell.land.frame {
+  outline: 2px dashed var(--tr-frame);
+  outline-offset: -3px;
+}
+
+/* «Подсказка» — клетка обведена светлым */
+.tr-cell.land.hinted {
+  outline: 3px solid var(--tr-hint);
+  outline-offset: -3px;
+}
+
+/* Пометки: «Тут нет» — крестик, «Возможно тут» — вопрос, «Мина» — флажок */
+.tr-flag {
+  width: 64%;
+  height: 64%;
+  fill: none;
+  stroke: var(--on-tr-land);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tr-flag-maybe circle {
+  fill: var(--on-tr-land);
+  stroke: none;
+}
+
+.tr-flag-cloth {
+  fill: var(--tr-flag);
+  stroke: var(--tr-flag);
+}
+
+/* В меню пометок значок — у надписи, цветом текста */
+.tr-menu .tr-flag {
+  width: 1.2em;
+  height: 1.2em;
+  vertical-align: -0.2em;
+  stroke: var(--text);
+}
+
+.tr-menu .tr-flag-maybe circle {
+  fill: var(--text);
+}
+
+/* Меню пометок поверх экрана */
+.tr-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--tip-bg);
+}
+
+.tr-menu {
+  width: min(100%, 24rem);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  margin: 0;
+}
+
+.tr-menu h2 {
+  margin-top: 0;
+}
+
+.tr-confirm {
+  margin-top: 12px;
+}
+
+/* Панель выбора перед картой */
+.tr-group h2 {
+  font-size: 1rem;
+  margin: 16px 0 0;
+}
+
+.tr-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin-top: 16px;
+}
+
+/* «Ширина − 9 +»: подпись, кнопки не уже 44 px, число между ними */
+.tr-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tr-step-label {
+  font-weight: 600;
+  min-width: 4.5rem;
+}
+
+.tr-step > button {
+  min-width: 44px;
+  font-size: 1.3rem;
+  font-weight: 700;
+}
+
+.tr-step-value {
+  min-width: 2ch;
+  text-align: center;
+  font-size: 1.2rem;
+}
+
+.tr-small {
+  margin: 6px 0 0;
+}
+
 .tr-icon {
   display: inline-block;
   width: 1.6rem;
@@ -1403,6 +1552,15 @@ button.chip.picked {
 @media (min-width: 600px) {
   .tr-map {
     gap: 3px;
+  }
+
+  .tr-map.wide {
+    gap: 2px;
+  }
+
+  .screen:has(.tr-map) {
+    padding-left: 16px;
+    padding-right: 16px;
   }
 
   .tr-num {

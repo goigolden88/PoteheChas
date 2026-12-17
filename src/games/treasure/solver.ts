@@ -103,6 +103,35 @@ function before(a: number[], b: number[]): boolean {
   return false
 }
 
+// «Помощник» (Р-22) — то же знание, что у решателя, на карте игрока:
+// - dark: нераскопанная суша, где клада быть не может по всем раскопкам;
+// - frame: клетки, где мина возможна по красному числу — на расстоянии ровно красного числа от раскопки
+//   и не исключённые другими раскопками
+export type HelperView = { dark: boolean[]; frame: boolean[] }
+
+export function helperView(round: Round, known: Knowledge = knowledge(round)): HelperView {
+  const { board, digs } = round
+  const { cols, land } = board
+  const dug = new Set(digs)
+  const exploded = blasts(round)
+  const reds = digs.filter((c) => !exploded.includes(c)).flatMap((c) => {
+    const red = redAt(board, c)
+    return red === null ? [] : [{ cell: c, red }]
+  })
+  const open = (c: number) => land[c] && !dug.has(c)
+  return {
+    dark: land.map((_, c) => open(c) && !known.treasure[c]),
+    frame: land.map((_, c) => open(c) && known.mine[c] && reds.some((p) => distance(p.cell, c, cols) === p.red)),
+  }
+}
+
+// «Подсказка» (Р-22): клетка, которую выбрал бы решатель из текущего положения, и подсказок с ценой.
+// Безопасной клетки нет — cell null, подсказка без цены; партия окончена — тоже null без цены
+export function takeHint(round: Round, hints: number): { cell: number | null; hints: number } {
+  const cell = status(round) === 'play' ? pickMove(round) : null
+  return { cell, hints: cell === null ? hints : hints + 1 }
+}
+
 export type Solution = {
   ok: boolean // нашёл все клады, ни разу не копнув клетку с возможной миной
   digs: number[] // раскопки решателя по порядку, первая — данная

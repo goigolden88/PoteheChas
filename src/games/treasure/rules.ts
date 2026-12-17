@@ -4,7 +4,20 @@
 // Рядом с миной (1…TREASURE_MINE_NEAR) — второе, красное число «до мины»; дальше — молчит.
 // Подрыв — минус жизнь и штраф ходов; жизни кончились — партия проиграна. Все клады найдены — победа.
 // Карту (сушу, клады, мины) строит src/games/treasure/island.ts, здесь она дана.
-import { TREASURE_BLAST_PENALTY, TREASURE_LIVES, TREASURE_MINE_NEAR } from './config'
+// Р-22: выбор карты (режим, размер, клады, мины, «Помощник»), счёт «на время», цена подсказки, пометки.
+import {
+  TREASURE_BLAST_PENALTY,
+  TREASURE_BLAST_SECONDS,
+  TREASURE_COUNT_MAX,
+  TREASURE_COUNT_MIN,
+  TREASURE_HINT_MOVES,
+  TREASURE_HINT_SECONDS,
+  TREASURE_LAND_MIN,
+  TREASURE_LIVES,
+  TREASURE_MINE_NEAR,
+  TREASURE_MINES,
+  TREASURE_PER_LAND,
+} from './config'
 
 export type Board = {
   cols: number
@@ -109,8 +122,78 @@ export function plural(n: number, one: string, few: string, many: string): strin
   return many
 }
 
-// Вариант рекорда (Р-10): режим, размер, клады, мины — «на ходы · 9×9 · 3 клада · мины мало».
-// Пока один режим и одни мины; выбор — следующей задачей
-export function variant(cols: number, rows: number, treasures: number): string {
-  return `на ходы · ${cols}×${rows} · ${treasures} ${plural(treasures, 'клад', 'клада', 'кладов')} · мины мало`
+// ─── Выбор карты, режим «на время», пометки (Р-22) ───────────────────────────────────────────────
+
+export type Mode = 'moves' | 'time' // «На ходы» / «На время»
+export type Mines = keyof typeof TREASURE_MINES // «Нет» / «Мало» / «Много»
+
+// Что выбрано перед картой: режим, размер, кладов, мины, «Помощник»
+export type Setup = { mode: Mode; cols: number; rows: number; treasures: number; mines: Mines; helper: boolean }
+
+const MINES_WORD: Record<Mines, string> = { none: 'без мин', few: 'мины мало', many: 'мины много' }
+
+// Начало варианта «на время»: рекорд в нём — секунды («Статистика» показывает часами)
+export const TIME_VARIANT = 'на время'
+
+// Вариант рекорда (Р-10, Р-22): «режим · размер · кладов · мины · помощник» — «на ходы · 9×9 · 3 клада · мины мало»;
+// с «Помощником» — ещё « · с помощником» (без него хвоста нет — вариант тот же, что до выбора, Р-21)
+export function variant(setup: Setup): string {
+  const { mode, cols, rows, treasures, mines, helper } = setup
+  const parts = [mode === 'time' ? TIME_VARIANT : 'на ходы', `${cols}×${rows}`, `${treasures} ${plural(treasures, 'клад', 'клада', 'кладов')}`, MINES_WORD[mines]]
+  if (helper) parts.push('с помощником')
+  return parts.join(' · ')
+}
+
+// Наибольшее число кладов на карте cols × rows: суша — не меньше TREASURE_LAND_MIN клеток, кладов —
+// не больше её доли TREASURE_PER_LAND, от TREASURE_COUNT_MIN до TREASURE_COUNT_MAX
+export function maxTreasures(cols: number, rows: number): number {
+  const land = Math.ceil(TREASURE_LAND_MIN * cols * rows)
+  return Math.min(TREASURE_COUNT_MAX, Math.max(TREASURE_COUNT_MIN, Math.floor(land * TREASURE_PER_LAND)))
+}
+
+// Счёт «на ходы»: ходы (раскопки и подрывы) и цена подсказок
+export function movesTotal(round: Round, hints: number): number {
+  return moves(round) + TREASURE_HINT_MOVES * hints
+}
+
+// Счёт «на время», секунд: секундомер (ms — сколько он шёл) и штрафы за подрывы и подсказки
+export function secondsTotal(round: Round, hints: number, ms: number): number {
+  return Math.floor(ms / 1000) + TREASURE_BLAST_SECONDS * blasts(round).length + TREASURE_HINT_SECONDS * hints
+}
+
+// Счёт партии в её режиме — для рекорда (меньше лучше)
+export function score(mode: Mode, round: Round, hints: number, ms: number): number {
+  return mode === 'time' ? secondsTotal(round, hints, ms) : movesTotal(round, hints)
+}
+
+// Секунды часами: 135 — «2:15», 4000 — «66:40»
+export function formatClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+// Пометки долгим тапом: «Тут нет», «Возможно тут», «Мина» — по номеру клетки; бесплатны
+export type Mark = 'no' | 'maybe' | 'mine'
+export type Marks = Record<number, Mark>
+
+export const MARKS: readonly Mark[] = ['no', 'maybe', 'mine']
+
+// Поставить пометку (null — «Снять»)
+export function setMark(marks: Marks, cell: number, mark: Mark | null): Marks {
+  const next = { ...marks }
+  if (mark) next[cell] = mark
+  else delete next[cell]
+  return next
+}
+
+// Касание клетки: под пометкой «Мина» не копается (сначала «Снять»); иначе — как dig
+export function tapDig(round: Round, marks: Marks, cell: number): Round | null {
+  return marks[cell] === 'mine' ? null : dig(round, cell)
+}
+
+// Пометки после раскопки: у раскопанных клеток их нет
+export function marksLeft(marks: Marks, round: Round): Marks {
+  const next = { ...marks }
+  for (const c of round.digs) delete next[c]
+  return next
 }

@@ -1,16 +1,30 @@
 import { describe, expect, it } from 'vitest'
-import { TREASURE_LOSS, TREASURE_PAR_BONUS, TREASURE_WIN, treasureReward } from './rewards'
+import { TREASURE_LOSS, TREASURE_WIN, TREASURE_WIN_LARGE, TREASURE_WIN_SMALL, treasureReward, treasureWin } from './rewards'
 
-describe('награда «Кладоискателя»', () => {
-  it('по умолчанию: победа 50, не хуже нормы — ещё 50, проигрыш 0', () => {
-    expect([TREASURE_WIN, TREASURE_PAR_BONUS, TREASURE_LOSS]).toEqual([50, 50, 0])
-    expect(treasureReward(true, 9, 11)).toBe(100)
-    expect(treasureReward(true, 11, 11)).toBe(100)
-    expect(treasureReward(true, 12, 11)).toBe(50)
-    expect(treasureReward(false, 5, 11)).toBe(0)
+describe('награда «Кладоискателя» (Р-22)', () => {
+  it('по размеру карты: малая 30, средняя 50, большая 100; проигрыш 0', () => {
+    expect([TREASURE_WIN_SMALL, TREASURE_WIN, TREASURE_WIN_LARGE, TREASURE_LOSS]).toEqual([30, 50, 100, 0])
+    expect(treasureWin(6, 6)).toBe(30)
+    expect(treasureWin(9, 9)).toBe(50)
+    expect(treasureWin(12, 16)).toBe(100)
+  })
+
+  it('своя — по площади к средней, кратно 10', () => {
+    expect(treasureWin(4, 4)).toBe(10) // 16 клеток — 9,9
+    expect(treasureWin(12, 20)).toBe(150) // 240 — 148
+    expect(treasureWin(10, 10)).toBe(60) // 100 — 61,7
+    expect(treasureWin(8, 8)).toBe(40) // 64 — 39,5
+    for (let c = 4; c <= 12; c++) for (let r = 4; r <= 20; r++) expect(treasureWin(c, r) % 10).toBe(0)
+  })
+
+  it('«не хуже нормы» — ещё столько же; проигрыш — 0', () => {
+    expect(treasureReward(true, 50, true)).toBe(100)
+    expect(treasureReward(true, 50, false)).toBe(50)
+    expect(treasureReward(true, 100, true)).toBe(200)
+    expect(treasureReward(false, 100, true)).toBe(0)
   })
 
   it('целые фишки', () => {
-    for (const won of [true, false]) for (const moves of [1, 10, 40]) expect(Number.isInteger(treasureReward(won, moves, 10))).toBe(true)
+    for (const won of [true, false]) for (const win of [10, 30, 150]) expect(Number.isInteger(treasureReward(won, win, true))).toBe(true)
   })
 })

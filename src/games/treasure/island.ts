@@ -3,32 +3,40 @@
 // не в ней, не в восьми соседних, не в кладе. Карту проверяет решатель (solver.ts): не прошёл — мины заново
 // со следующим зерном; TREASURE_MINE_TRIES попыток не хватило — одной миной меньше (без мин решатель
 // проходит любую карту — генерация конечна). «Норма» — ходы решателя от той же первой раскопки.
-// Здесь же — запись незаконченной партии 'game:treasure' ({ seed, first, digs, lives }) и её проверка.
+// Здесь же — запись незаконченной партии 'game:treasure' ({ seed, first, digs, lives } и выбор карты, пометки,
+// подсказки, секундомер — Р-22) и её проверка.
 import { randomBelow, shuffle, seeded, type RandomBytes } from '../../random'
 import {
   TREASURE_COLS,
+  TREASURE_COLS_MAX,
+  TREASURE_COLS_MIN,
   TREASURE_COUNT,
   TREASURE_EDGE_LAND,
   TREASURE_LAND_MAX,
   TREASURE_LAND_MIN,
   TREASURE_LIVES,
   TREASURE_MINE_TRIES,
-  TREASURE_MINES_FEW,
+  TREASURE_MINES,
+  TREASURE_MINES_FEW_V1,
   TREASURE_ROWS,
+  TREASURE_ROWS_MAX,
+  TREASURE_ROWS_MIN,
 } from './config'
-import { canDig, lives, status, type Board, type Round } from './rules'
+import { canDig, lives, marksLeft, MARKS, maxTreasures, status, type Board, type Mark, type Marks, type Mines, type Mode, type Round, type Setup } from './rules'
 import { firstZone, solve } from './solver'
 
-// Что задаёт карту (размер и клады — пока одни, выбор — следующей задачей)
+// Что задаёт карту: размер, кладов, доля мин от суши, попыток разложить мины
 export type MapSpec = { cols: number; rows: number; treasures: number; mineShare: number; tries: number }
 
-export const DEFAULT_SPEC: MapSpec = {
-  cols: TREASURE_COLS,
-  rows: TREASURE_ROWS,
-  treasures: TREASURE_COUNT,
-  mineShare: TREASURE_MINES_FEW,
-  tries: TREASURE_MINE_TRIES,
+// Выбор по умолчанию: «на ходы», «средняя» 9×9, 3 клада, мины «мало», без «Помощника»
+export const DEFAULT_SETUP: Setup = { mode: 'moves', cols: TREASURE_COLS, rows: TREASURE_ROWS, treasures: TREASURE_COUNT, mines: 'few', helper: false }
+
+// Карта по выбору; доля мин — по выбору мин (share — доля из записи партии, если она другая)
+export function specOf(setup: Setup, share: number = TREASURE_MINES[setup.mines]): MapSpec {
+  return { cols: setup.cols, rows: setup.rows, treasures: setup.treasures, mineShare: share, tries: TREASURE_MINE_TRIES }
 }
+
+export const DEFAULT_SPEC: MapSpec = specOf(DEFAULT_SETUP)
 
 // Остров до первой раскопки: суша и клады, мин ещё нет
 export type Island = Omit<Board, 'mines'>
@@ -125,26 +133,89 @@ export function makeBoard(seed: number, first: number, spec: MapSpec = DEFAULT_S
   return placeMines(makeIsland(seed, spec), seed, first, spec)
 }
 
-// Запись незаконченной партии: зерно, первая раскопка, раскопки по порядку, жизни
-export type SavedTreasure = { seed: number; first: number; digs: number[]; lives: number }
+// Партия сверх раскопок (Р-22): выбор карты, доля мин, пометки, подсказок взято, сколько шёл секундомер (мс)
+export type Extra = { setup: Setup; share: number; marks: Marks; hints: number; ms: number }
 
-export function toSaved(seed: number, round: Round): SavedTreasure {
-  return { seed, first: round.digs[0], digs: [...round.digs], lives: lives(round) }
+// Запись незаконченной партии: зерно, первая раскопка, раскопки по порядку, жизни (Р-21); выбор карты —
+// режим, размер, кладов, мины и их доля, «Помощник»; пометки { клетка: 'no' | 'maybe' | 'mine' }, подсказки,
+// секундомер в мс (Р-22)
+export type SavedTreasure = {
+  seed: number
+  first: number
+  digs: number[]
+  lives: number
+  mode: Mode
+  cols: number
+  rows: number
+  treasures: number
+  mines: Mines
+  share: number
+  helper: boolean
+  marks: Record<string, Mark>
+  hints: number
+  ms: number
 }
 
-// Восстановленная партия: та же карта, те же раскопки и норма
-export type Restored = { seed: number; round: Round; par: number }
+export function toSaved(seed: number, round: Round, extra: Extra): SavedTreasure {
+  const { setup, share, marks, hints, ms } = extra
+  return {
+    seed,
+    first: round.digs[0],
+    digs: [...round.digs],
+    lives: lives(round),
+    ...setup,
+    share,
+    marks: { ...marksLeft(marks, round) },
+    hints,
+    ms: Math.max(0, Math.round(ms)),
+  }
+}
+
+// Восстановленная партия: та же карта, те же раскопки и норма; выбор, пометки, подсказки и секундомер
+export type Restored = { seed: number; round: Round; par: number } & Extra
 
 const isInt = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x)
+const within = (x: unknown, min: number, max: number): x is number => isInt(x) && x >= min && x <= max
+
+// Выбор карты из записи. Запись до Р-22 (нет размера) — «на ходы», 9×9, 3 клада, мины «мало» прежней доли
+// TREASURE_MINES_FEW_V1, без «Помощника». Размер, клады или доля испорчены — карты не построить (null);
+// режим, мины словом и «Помощник» испорчены — по умолчанию
+function parseSetup(v: Partial<Record<keyof SavedTreasure, unknown>>): { setup: Setup; share: number } | null {
+  const mode: Mode = v.mode === 'time' ? 'time' : 'moves'
+  const mines: Mines = v.mines === 'none' || v.mines === 'many' ? v.mines : 'few'
+  const helper = v.helper === true
+  if (v.cols === undefined) return { setup: { ...DEFAULT_SETUP, mode, mines, helper }, share: TREASURE_MINES_FEW_V1 }
+  const { cols, rows, treasures, share } = v
+  if (!within(cols, TREASURE_COLS_MIN, TREASURE_COLS_MAX) || !within(rows, TREASURE_ROWS_MIN, TREASURE_ROWS_MAX)) return null
+  if (!within(treasures, 1, maxTreasures(cols, rows))) return null
+  if (typeof share !== 'number' || !(share >= 0 && share < 1)) return null
+  return { setup: { mode, cols, rows, treasures, mines, helper }, share }
+}
+
+// Пометки из записи: только на нераскопанной суше и знакомые; прочие отбрасываются
+function parseMarks(value: unknown, round: Round): Marks {
+  const marks: Marks = {}
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return marks
+  for (const [key, mark] of Object.entries(value)) {
+    const cell = Number(key)
+    if (isInt(cell) && canDig(round, cell) && MARKS.includes(mark as Mark)) marks[cell] = mark as Mark
+  }
+  return marks
+}
 
 // Проверка записи: зерно — 32 бита, раскопки — по порядку копаемые клетки этой карты, первая — first,
-// жизни сходятся с подрывами, партия не окончена. Иное — партии нет (null)
-export function parseTreasure(value: unknown, spec: MapSpec = DEFAULT_SPEC): Restored | null {
+// жизни сходятся с подрывами, партия не окончена, размер и клады — в пределах выбора. Иное — партии нет (null).
+// Подсказки и секундомер испорчены — 0; пометки — только годные
+export function parseTreasure(value: unknown): Restored | null {
   if (typeof value !== 'object' || value === null) return null
-  const { seed, first, digs, lives: saved } = value as Partial<Record<keyof SavedTreasure, unknown>>
+  const v = value as Partial<Record<keyof SavedTreasure, unknown>>
+  const { seed, first, digs, lives: saved } = v
   if (!isInt(seed) || seed < 0 || seed > 0xffff_ffff) return null
   if (!Array.isArray(digs) || !digs.length || !digs.every(isInt) || digs[0] !== first) return null
   if (!isInt(saved) || saved < 1 || saved > TREASURE_LIVES) return null
+  const chosen = parseSetup(v)
+  if (!chosen) return null
+  const spec = specOf(chosen.setup, chosen.share)
   const island = makeIsland(seed, spec)
   if (!isInt(first) || first < 0 || first >= island.land.length || !island.land[first]) return null
   const { board, par } = placeMines(island, seed, first, spec)
@@ -154,5 +225,13 @@ export function parseTreasure(value: unknown, spec: MapSpec = DEFAULT_SPEC): Res
     round = { board, digs: [...round.digs, cell] }
   }
   if (status(round) !== 'play' || lives(round) !== saved) return null
-  return { seed, round, par }
+  return {
+    seed,
+    round,
+    par,
+    ...chosen,
+    marks: parseMarks(v.marks, round),
+    hints: isInt(v.hints) && v.hints >= 0 ? v.hints : 0,
+    ms: isInt(v.ms) && v.ms >= 0 ? v.ms : 0,
+  }
 }
