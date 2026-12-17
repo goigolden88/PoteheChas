@@ -197,6 +197,12 @@ class Device {
     await sleep(300)
   }
 
+  // Системное «Уменьшить движение» телефона: включить или снова как обычно
+  async reducedMotion(on: boolean): Promise<void> {
+    const value = on ? 'reduce' : 'no-preference'
+    await this.cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] }, this.session)
+  }
+
   // Перезагрузить страницу, как при новом открытии приложения
   async reload(): Promise<void> {
     await this.cdp.send('Page.reload', {}, this.session)
@@ -373,7 +379,11 @@ async function stats(cdp: Cdp, size: Size): Promise<void> {
   }
 }
 
-// «Настройки»: гамма действует сразу, остаётся после перезапуска; «Назад» телефона — на главную
+// Галочка «Анимации» в «Настройках» стоит
+const MOTION_BOX = `[...document.querySelectorAll('label')].find((l) => l.innerText.trim() === 'Анимации').querySelector('input').checked`
+
+// «Настройки»: гамма действует сразу, остаётся после перезапуска; галочка «Анимации» снимается и остаётся
+// снятой после перезапуска; «Назад» телефона — на главную
 async function settings(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Настройки', size, async () => {
@@ -382,6 +392,11 @@ async function settings(cdp: Cdp, size: Size): Promise<void> {
     await d.click('Настройки')
     await d.waitText('Оформление')
     await d.waitText('Настройки игр — внутри каждой игры')
+    // «Анимации»: не выбирали — по системе (у Chrome без окна движение не уменьшено) — включены; касание снимает
+    await d.waitText('Анимации')
+    if (!(await d.eval<boolean>(MOTION_BOX))) throw new Error('галочка «Анимации» снята до касания')
+    await d.click('Анимации')
+    await waitTrue(d, `!${MOTION_BOX}`, 'галочка «Анимации» снята')
     await d.measure()
     for (const [id, label] of THEMES) {
       // «Ночь» — гамма без отметки на странице (src/screens/theme.ts): уже стоит, касаться нечего
@@ -399,6 +414,8 @@ async function settings(cdp: Cdp, size: Size): Promise<void> {
     await d.waitFor('button[aria-pressed="true"]')
     const pressed = await d.eval<string>(`document.querySelector('button[aria-pressed="true"]').innerText.trim()`)
     if (pressed !== 'День') throw new Error(`после перезапуска выбрана «${pressed}», а не «День»`)
+    await d.waitText('Анимации')
+    if (await d.eval<boolean>(MOTION_BOX)) throw new Error('после перезапуска галочка «Анимации» снова стоит')
   })
   await screen('Настройки — «Назад» телефона', size, async () => {
     await d.eval('history.back()')
@@ -452,6 +469,9 @@ async function coin(cdp: Cdp, size: Size): Promise<void> {
 // Карты на столе блэкджека по порядку: лицом — «10♥», рубашкой — «рубашка»
 const TABLE_CARDS = `[...document.querySelectorAll('.bj-table .playing-card')].map((e) => e.innerText.trim() || 'рубашка').join(' ')`
 
+// У карт стола идёт анимация
+const CARDS_MOVE = `[...document.querySelectorAll('.bj-table .playing-card')].some((c) => c.getAnimations().some((a) => a.playState === 'running'))`
+
 // Ждать, что на экране видна одна из кнопок; какая — ответ
 async function waitButton(d: Device, labels: string[]): Promise<string> {
   const started = Date.now()
@@ -495,8 +515,82 @@ async function putRecord(d: Device, key: string, value: unknown): Promise<void> 
   })`)
 }
 
-// Блэкджек: ставка фишками → «Сдать» → перезагрузка посреди раздачи (те же карты) → «Хватит» → итог;
-// затем раздача после разделения — две руки по пять карт на узком экране
+// Анимации модуля (кадры anim-…, src/styles.css) кончились: карты легли — можно снимать и мерить
+async function landed(d: Device): Promise<void> {
+  await waitTrue(
+    d,
+    `document.getAnimations().every((a) => !String(a.animationName || '').startsWith('anim-') || a.playState !== 'running')`,
+    'карты и фишки легли (анимации кончились)',
+  )
+}
+
+// Два касания кнопки подряд одним вызовом — быстрый двойной тап. Ждём новую раздачу на столе (четыре карты, другие,
+// чем были) и сразу отвечаем, идёт ли у её карт анимация
+async function doubleTapDeal(d: Device, label: string): Promise<boolean> {
+  const animated = await d.eval<boolean | string>(`new Promise((resolve) => {
+    const table = () => [...document.querySelectorAll('.bj-table .playing-card')]
+    const text = () => table().map((e) => e.innerText.trim() || 'рубашка').join(' ')
+    const before = text()
+    const b = [...document.querySelectorAll('button')].find((e) => e.offsetParent !== null && !e.disabled && e.innerText.trim() === ${JSON.stringify(label)})
+    if (!b) return resolve('нет кнопки')
+    b.click()
+    b.click()
+    const started = performance.now()
+    const look = () => {
+      const cards = table()
+      if (cards.length === 4 && text() !== before) {
+        return resolve(cards.some((c) => c.getAnimations().some((a) => a.playState === 'running')))
+      }
+      if (performance.now() - started > 10000) return resolve('не дождался новой раздачи, на столе: ' + text())
+      requestAnimationFrame(look)
+    }
+    look()
+  })`)
+  if (typeof animated === 'string') throw new Error(`двойное касание «${label}»: ${animated}`)
+  return animated
+}
+
+// После двойного касания ушла ровно одна ставка: идёт раздача — кошелёк меньше на ставку, в записи партии ставка
+// одна, на столе четыре карты; блэкджек сразу (раздача кончена) — кошелёк: минус ставка плюс выплата, партий +1.
+// Ответ — идёт ли раздача (видна «Хватит»)
+async function oneStake(d: Device, before: { balance: number; played: number }, stake: number): Promise<boolean> {
+  const playing = (await waitButton(d, ['Хватит', 'Повторить ставку'])) === 'Хватит'
+  const wallet = await getRecord<{ balance: number }>(d, 'wallet')
+  const cards = (await d.eval<string>(TABLE_CARDS)).split(' ').length
+  if (cards !== 4) throw new Error(`на столе ${cards} карт, а не четыре`)
+  if (playing) {
+    const game = await getRecord<{ stake: number } | null>(d, 'game:blackjack')
+    if (wallet.balance !== before.balance - stake) throw new Error(`фишек ${wallet.balance}, а должно ${before.balance - stake}: ставка снята не один раз`)
+    if (game?.stake !== stake) throw new Error(`в записи партии ставка ${game?.stake}, а не ${stake}`)
+    return true
+  }
+  const result = await d.eval<string>(`document.querySelector('.bj-hand .lead').innerText`)
+  const won = /\+([\d ]+)/.exec(result)
+  const payout = won ? Number(won[1].replace(/ /g, '')) : result.includes('Ничья') ? stake : 0
+  const stats = await getRecord<{ played: number } | null>(d, 'stats:blackjack')
+  if (wallet.balance !== before.balance - stake + payout) throw new Error(`фишек ${wallet.balance}, а должно ${before.balance - stake + payout}`)
+  if (stats?.played !== before.played + 1) throw new Error(`партий ${stats?.played}, а должно ${before.played + 1}: раздача сдана не один раз`)
+  return false
+}
+
+// Кошелёк и число партий блэкджека сейчас — до двойного касания
+async function walletNow(d: Device): Promise<{ balance: number; played: number }> {
+  const wallet = await getRecord<{ balance: number } | null>(d, 'wallet')
+  const stats = await getRecord<{ played: number } | null>(d, 'stats:blackjack')
+  return { balance: wallet?.balance ?? 1000, played: stats?.played ?? 0 }
+}
+
+// Доиграть раздачу до итога: идёт — «Хватит»
+async function finishRound(d: Device, playing: boolean): Promise<void> {
+  if (playing) await d.click('Хватит')
+  await d.waitText('Новая ставка')
+  await landed(d)
+}
+
+// Блэкджек: ставка фишками (фишка летит к «Ставка: N») → «Сдать» двойным касанием (одна ставка, карты летят) →
+// перезагрузка посреди раздачи (те же карты) → «Хватит» → итог; «Повторить ставку» двойным касанием при
+// «Уменьшить движение» — одна ставка, карты не летят; галочка «Анимации» снята — тоже не летят; затем раздача
+// после разделения — две руки по пять карт на узком экране
 async function blackjack(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Блэкджек — ставка', size, async () => {
@@ -517,16 +611,28 @@ async function blackjack(cdp: Cdp, size: Size): Promise<void> {
     await d.waitText('Ставка: 100')
     await d.click('Сбросить')
     await d.waitText('Ставка: 0')
-    await d.click('100')
+    // Фишка 100 летит из ряда к «Ставка: N»
+    const chipFlies = await d.eval<boolean>(`new Promise((resolve) => {
+      document.querySelector('button[aria-label="Прибавить 100"]').click()
+      requestAnimationFrame(() => {
+        const mark = document.querySelector('.stake-chip')
+        resolve(!!mark && mark.getAnimations().some((a) => a.playState === 'running'))
+      })
+    })`)
+    if (!chipFlies) throw new Error('фишка не летит к «Ставка: N»')
     await d.waitText('Ставка: 100')
+    await landed(d)
     await d.measure()
     await d.shot('night-09-blackjack-stavka')
   })
   let playing = false
-  await screen('Блэкджек — раздача', size, async () => {
-    await d.click('Сдать')
+  await screen('Блэкджек — раздача двойным касанием', size, async () => {
+    const before = await walletNow(d)
+    // Сразу после «Сдать» карты летят; два касания — одна ставка
+    if (!(await doubleTapDeal(d, 'Сдать'))) throw new Error('сразу после «Сдать» у карт нет анимации')
     // Блэкджек у кого-то из двоих — раздача кончена сразу, иначе ход игрока
-    playing = (await waitButton(d, ['Хватит', 'Новая ставка'])) === 'Хватит'
+    playing = await oneStake(d, before, 100)
+    await landed(d)
     if (!playing) return
     await d.waitText('Фишки: 900')
     await d.waitText('Дилер:')
@@ -545,16 +651,49 @@ async function blackjack(cdp: Cdp, size: Size): Promise<void> {
       await d.waitText('Фишки: 900')
       const after = await d.eval<string>(TABLE_CARDS)
       if (after !== before) throw new Error(`после перезагрузки другие карты: «${before}» → «${after}»`)
+      // Восстановленная раздача: карты уже лежат, ничего не летит
+      if (await d.eval<boolean>(CARDS_MOVE)) throw new Error('после перезагрузки карты летят заново')
       await d.click('Хватит')
     })
   }
   await screen('Блэкджек — итог', size, async () => {
     await d.waitText('Новая ставка')
     await d.waitText('Повторить ставку 100')
+    await landed(d)
     const result = await d.eval<boolean>(`/Перебор|Ставка проиграна|Ничья — ставка вернулась|\\+\\d/.test(document.querySelector('.bj-table').innerText)`)
     if (!result) throw new Error('нет итога руки')
     await d.measure()
     await d.shot('night-11-blackjack-itog')
+  })
+  await screen('Блэкджек — «Повторить ставку» двойным касанием при «Уменьшить движение»', size, async () => {
+    await d.reducedMotion(true)
+    const before = await walletNow(d)
+    if (await doubleTapDeal(d, 'Повторить ставку 100')) throw new Error('при «Уменьшить движение» карты летят')
+    await finishRound(d, await oneStake(d, before, 100))
+    await d.reducedMotion(false)
+  })
+  await screen('Блэкджек — галочка «Анимации» снята', size, async () => {
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+    await d.click('Настройки')
+    await d.waitText('Анимации')
+    await d.click('Анимации')
+    await waitTrue(d, `!${MOTION_BOX}`, 'галочка «Анимации» снята')
+    await d.click('← Главная')
+    await d.waitText('Кладоискатель')
+    await openTile(d, 'Блэкджек')
+    await d.waitText('Ставка: 0')
+    await d.click('100')
+    await d.waitText('Ставка: 100')
+    if (await d.eval<boolean>(`document.querySelector('.stake-chip').getAnimations().length > 0`)) {
+      throw new Error('с выключенными анимациями фишка летит')
+    }
+    const before = await walletNow(d)
+    if (await doubleTapDeal(d, 'Сдать')) throw new Error('с выключенными анимациями карты летят')
+    await finishRound(d, await oneStake(d, before, 100))
+    if (await d.eval<boolean>(`!!document.querySelector('.anim-flash, .anim-glow, .anim-appear')`)) {
+      throw new Error('с выключенными анимациями итог вспыхивает')
+    }
   })
   await screen('Блэкджек — две руки после разделения', size, async () => {
     await putRecord(d, 'game:blackjack', SPLIT_ROUND)
@@ -790,14 +929,19 @@ type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Pr
 const SCENARIOS: Scenario[] = [
   { name: 'home', about: 'главная в трёх гаммах (гамма — через «Настройки»)', run: home },
   { name: 'coin', about: '«Монетка»: ставка, перезагрузка, «Назад», бросок', run: coin },
-  { name: 'blackjack', about: 'блэкджек: ставка, «Сдать», перезагрузка, «Хватит», итог, две руки после разделения', run: blackjack },
+  {
+    name: 'blackjack',
+    about:
+      'блэкджек: ставка (фишка летит), «Сдать» двойным касанием (карты летят), перезагрузка, «Хватит», итог, «Повторить ставку» при «Уменьшить движение», без «Анимаций», две руки после разделения',
+    run: blackjack,
+  },
   {
     name: 'roulette',
     about: 'рулетка: ставки, окно «Ваши ставки», колесо, итог, «Настройки стола», перезагрузка во время вращения',
     run: roulette,
   },
   { name: 'stats', about: '«Статистика»: пустая, «Назад», после партии «Монетки» в трёх гаммах', run: stats },
-  { name: 'settings', about: '«Настройки»: три гаммы, перезапуск, «Назад»', run: settings },
+  { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
 ]
 
 // Имена из командной строки; неизвестное — ошибка со списком, до сборки

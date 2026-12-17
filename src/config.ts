@@ -16,6 +16,16 @@ export const BLACKJACK_DEALER_STANDS = 17 // дилер берёт, пока м�
 export const BLACKJACK_BONUS = [3, 2] // блэкджек 3:2 — ставка + ⌊ставка · 3 / 2⌋
 export const BLACKJACK_DEALER_PAUSE = 500 // мс между картами дилера на экране
 
+// Анимации (Р-17, src/anim/): мс. Раздача — карты вылетают через шаг; не влезает в предел — шаг короче.
+// Полёт карты дилера короче паузы между его картами (BLACKJACK_DEALER_PAUSE)
+export const ANIM_CARD_FLY = 360 // полёт карты из башмака
+export const ANIM_CARD_STEP = 200 // между вылетами карт одной раздачи
+export const ANIM_DEAL_MAX = 1200 // вся раздача — до посадки последней карты
+export const ANIM_CARD_TURN = 300 // переворот карты из ребра
+export const ANIM_CHIP_FLY = 320 // полёт фишки на ставку
+export const ANIM_WIN_FLASH = 700 // вспышка выигрыша
+export const ANIM_APPEAR = 250 // надпись итога проявляется, когда карты легли
+
 // Рулетка (Р-07, Р-16): номиналы фишек — те же, что у блэкджека; вращение колеса; сколько выпавших чисел видно.
 // Выплаты — правила игры, таблицей в src/games/roulette/rules.ts
 export const ROULETTE_CHIPS = BLACKJACK_CHIPS
