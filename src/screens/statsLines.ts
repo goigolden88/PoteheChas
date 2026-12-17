@@ -1,6 +1,7 @@
 // Строки экрана «Статистика» для одной игры — из записи 'stats:<id>' как она лежит в хранилище.
 // Чистая функция: испорченная запись (не объект, нет полей) — «ещё не играли», без падения
 import { parseStats, PLAIN_VARIANT } from '../games/stats'
+import { formatClock, TIME_VARIANT } from '../games/treasure/rules'
 import type { GameKind } from '../games/types'
 import { formatChips } from '../wallet'
 
@@ -38,9 +39,13 @@ export function gameStatsLines(game: { kind: GameKind }, record: unknown): Line[
       ],
     ]
   }
+  // «Кладоискатель» «на время» (Р-22): рекорд — секунды, на экране часами «2:15»
   const records = Object.entries(stats.best ?? {})
     .sort(([a], [b]) => a.localeCompare(b, 'ru'))
-    .map(([variant, score]): Line => [{ text: `${variant === PLAIN_VARIANT ? 'рекорд' : variant} — ${formatScore(score)}` }])
+    .map(([variant, score]): Line => {
+      const shown = variant.startsWith(TIME_VARIANT) ? formatClock(score) : formatScore(score)
+      return [{ text: `${variant === PLAIN_VARIANT ? 'рекорд' : variant} — ${shown}` }]
+    })
   return [[{ text: played }], ...records]
 }
 

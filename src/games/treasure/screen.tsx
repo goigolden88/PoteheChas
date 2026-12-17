@@ -1,84 +1,304 @@
-// Экран «Кладоискателя» (Р-10, Р-21), режим «на ходы»: шапка «Ходов: N · норма M», жизни, «Клады: k из n»;
-// карта по ширине экрана; касание клетки суши — раскопка. Первая раскопка раскладывает мины (island.ts) и даёт
-// норму; после каждой раскопки партия пишется (save: зерно, первая клетка, раскопки, жизни) — закрыли и
-// открыли, та же карта. Последняя раскопка (все клады или третий подрыв) — сразу итог (finish): фишки
-// по src/games/rewards.ts, рекорд — меньше ходов. Не сохранилось — раскопки не было, можно коснуться снова.
-import { useRef, useState, type CSSProperties } from 'react'
+// Экран «Кладоискателя» (Р-10, Р-21, Р-22). Перед картой — панель выбора: режим «На ходы» / «На время», размер,
+// кладов, мины, «Помощник»; последний выбор — в записи 'settings' (settings.ts), пишется по «Начать».
+// Карта по ширине экрана; касание клетки суши — раскопка, долгий тап (или правая кнопка мыши) — меню пометок.
+// Шапка: «Ходов: N · норма M» или «Время: 1:23», жизни, «Клады: k из n». Первая раскопка раскладывает мины
+// (island.ts) и даёт норму; после каждой раскопки, подсказки и при сворачивании партия пишется (save: зерно,
+// раскопки, выбор, пометки, подсказки, секундомер) — закрыли и открыли, та же карта. Секундомер «на время» идёт
+// с первой раскопки, пока экран открыт и приложение не свёрнуто. Последняя раскопка — сразу итог (finish): фишки
+// по src/games/rewards.ts, рекорд — меньше ходов или секунд. «Новая карта» посреди партии — с подтверждением,
+// партия проиграна. Не сохранилось — хода не было, можно коснуться снова.
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
 import { cryptoRandom } from '../../random'
 import { formatChips } from '../../wallet'
-import { treasureReward } from '../rewards'
+import { treasureReward, treasureWin } from '../rewards'
 import type { GameResult, GameScreenProps } from '../types'
-import { TREASURE_BLAST_PENALTY, TREASURE_LIVES } from './config'
-import { makeBoard, makeIsland, newSeed, parseTreasure, toSaved, type Island } from './island'
-import { blasts, changed, dig, found, lives, moves, numberAt, plural, redAt, status, variant, type Round } from './rules'
+import {
+  TREASURE_BLAST_PENALTY,
+  TREASURE_BLAST_SECONDS,
+  TREASURE_COLS_MAX,
+  TREASURE_COLS_MIN,
+  TREASURE_HINT_MOVES,
+  TREASURE_HINT_SECONDS,
+  TREASURE_LIVES,
+  TREASURE_LONG_TAP,
+  TREASURE_MINES,
+  TREASURE_ROWS_MAX,
+  TREASURE_ROWS_MIN,
+  TREASURE_SIZES,
+} from './config'
+import { makeBoard, makeIsland, newSeed, parseTreasure, specOf, toSaved, type Island } from './island'
+import {
+  blasts,
+  changed,
+  formatClock,
+  found,
+  lives,
+  marksLeft,
+  maxTreasures,
+  movesTotal,
+  numberAt,
+  plural,
+  redAt,
+  score,
+  secondsTotal,
+  setMark,
+  status,
+  tapDig,
+  variant,
+  type Mark,
+  type Marks,
+  type Mines,
+  type Mode,
+  type Round,
+  type Setup,
+} from './rules'
+import {
+  clampTreasures,
+  loadTreasureSettings,
+  saveTreasureSettings,
+  setupOf,
+  sizeOf,
+  TREASURE_DEFAULTS,
+  type Size,
+  type TreasureSettings,
+} from './settings'
+import { helperView, takeHint, type HelperView } from './solver'
 
-// Карта на экране: зерно, остров; партия и норма — после первой раскопки
-type Play = { seed: number; island: Island; round: Round | null; par: number | null }
+// Карта на экране: зерно, выбор, остров; партия и норма — после первой раскопки; пометки, подсказки, секундомер
+type Play = {
+  seed: number
+  setup: Setup
+  share: number // доля мин этой партии
+  island: Island
+  round: Round | null
+  par: number | null
+  marks: Marks
+  hints: number
+  ms: number // сколько шёл секундомер до последней записи
+}
 
-function freshPlay(): Play {
+function freshPlay(setup: Setup): Play {
   const seed = newSeed(cryptoRandom)
-  return { seed, island: makeIsland(seed), round: null, par: null }
+  const share = TREASURE_MINES[setup.mines]
+  return { seed, setup, share, island: makeIsland(seed, specOf(setup, share)), round: null, par: null, marks: {}, hints: 0, ms: 0 }
 }
 
-function restore(saved: unknown): Play {
-  const restored = parseTreasure(saved)
-  if (!restored) return freshPlay()
-  const { board, digs } = restored.round
+function restore(saved: unknown): Play | null {
+  const r = parseTreasure(saved)
+  if (!r) return null
+  const { board } = r.round
   const island: Island = { cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures }
-  return { seed: restored.seed, island, round: { board, digs }, par: restored.par }
+  return { seed: r.seed, setup: r.setup, share: r.share, island, round: r.round, par: r.par, marks: r.marks, hints: r.hints, ms: r.ms }
 }
 
-// Итог партии для finish: фишки, рекорд (ходов — только у победы) и вариант рекорда
-function resultOf(round: Round, par: number): GameResult {
+// Итог партии для finish: фишки, рекорд (только у победы) и вариант рекорда
+function resultOf(play: Play, round: Round, par: number, ms: number): GameResult {
   const won = status(round) === 'won'
-  const { cols, rows, treasures } = round.board
+  const { setup, hints } = play
+  const atPar = setup.mode === 'moves' && movesTotal(round, hints) <= par
   return {
-    walletDelta: treasureReward(won, moves(round), par),
-    ...(won ? { score: moves(round) } : {}),
-    variant: variant(cols, rows, treasures.length),
+    walletDelta: treasureReward(won, treasureWin(setup.cols, setup.rows), atPar),
+    ...(won ? { score: score(setup.mode, round, hints, ms) } : {}),
+    variant: variant(setup),
   }
 }
+
+// Секундомер «на время»: base — мс до паузы, since — когда пошёл (null — стоит)
+type Clock = { base: number; since: number | null }
+const clockNow = (c: Clock) => c.base + (c.since === null ? 0 : performance.now() - c.since)
+
+const isRunning = (p: Play | null) => !!p && p.setup.mode === 'time' && !!p.round && status(p.round) === 'play'
 
 export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
-  const [play, setPlay] = useState<Play>(() => restore(saved))
+  const [play, setPlay] = useState<Play | null>(() => restore(saved))
+  const [choice, setChoice] = useState<TreasureSettings>(TREASURE_DEFAULTS)
   const [busy, setBusy] = useState(false)
+  const [menu, setMenu] = useState<number | null>(null) // клетка, для которой открыто меню пометок
+  const [hint, setHint] = useState<number | null>(null) // клетка «Подсказки» до следующей раскопки
+  const [noHint, setNoHint] = useState(false) // «Безопасной клетки нет»
+  const [confirming, setConfirming] = useState(false) // «Новая карта» посреди партии — подтверждение
+  const [, setTick] = useState(0)
   const lock = useRef(false)
+  const clock = useRef<Clock>({ base: play?.ms ?? 0, since: isRunning(play) && !document.hidden ? performance.now() : null })
+  const latest = useRef(play)
+  latest.current = play
 
-  const { island, round, par } = play
-  const state = round ? status(round) : 'play'
-  const over = state !== 'play'
+  // Выбор перед картой — из записи 'settings'; не прочиталось — по умолчанию
+  useEffect(() => {
+    let alive = true
+    loadTreasureSettings().then(
+      (s) => alive && setChoice(s),
+      () => undefined,
+    )
+    return () => {
+      alive = false
+    }
+  }, [])
 
-  // Касание клетки: первая раскопка раскладывает мины; ход пишется (save), последний — итог (finish)
-  async function tap(cell: number) {
-    if (lock.current || over) return
-    const ready = round && par !== null ? { board: round.board, par } : island.land[cell] ? makeBoard(play.seed, cell) : null
-    const next = ready && dig(round ?? { board: ready.board, digs: [] }, cell)
-    if (!ready || !next) return
-    lock.current = true
-    setBusy(true)
-    const ok = status(next) === 'play' ? await save(toSaved(play.seed, next)) : await finish(resultOf(next, ready.par))
-    if (ok) setPlay({ ...play, round: next, par: ready.par })
-    lock.current = false
-    setBusy(false)
+  // Записать партию с секундомером «сейчас» (свернули, ушли с экрана); идёт запись хода — не мешать ей
+  function saveNow() {
+    const p = latest.current
+    if (!p?.round || status(p.round) !== 'play' || lock.current) return
+    void save(toSaved(p.seed, p.round, { ...p, ms: clockNow(clock.current) }))
   }
 
-  function again() {
+  // Свернули — секундомер стоит и партия пишется; вернулись — идёт дальше. Ушли с экрана — то же
+  useEffect(() => {
+    const onVisibility = () => {
+      const c = clock.current
+      if (document.hidden) {
+        if (c.since !== null) {
+          clock.current = { base: clockNow(c), since: null }
+          saveNow()
+        }
+      } else if (isRunning(latest.current) && c.since === null) {
+        clock.current = { base: c.base, since: performance.now() }
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (clock.current.since !== null) saveNow()
+    }
+    // save — от главной, один на экран; слушатель — на всё время экрана
+  }, [])
+
+  // Секундомер на экране — раз в полсекунды, пока идёт
+  const running = isRunning(play)
+  useEffect(() => {
+    if (!running) return
+    const id = setInterval(() => setTick((t) => t + 1), 500)
+    return () => clearInterval(id)
+  }, [running])
+
+  if (!play) {
+    return (
+      <SetupPanel
+        value={choice}
+        onChange={(s) => setChoice(clampTreasures(s))}
+        onStart={() => {
+          void saveTreasureSettings(choice).catch(() => undefined)
+          clock.current = { base: 0, since: null }
+          setPlay(freshPlay(setupOf(choice)))
+          setHint(null)
+          setNoHint(false)
+          setConfirming(false)
+        }}
+      />
+    )
+  }
+
+  const { island, round, par, setup, marks, hints } = play
+  const state = round ? status(round) : 'play'
+  const over = state !== 'play'
+  const ms = clockNow(clock.current)
+
+  async function withLock(run: () => Promise<void>) {
     if (lock.current) return
-    setPlay(freshPlay())
+    lock.current = true
+    setBusy(true)
+    try {
+      await run()
+    } finally {
+      lock.current = false
+      setBusy(false)
+    }
+  }
+
+  // Касание клетки: первая раскопка раскладывает мины и пускает секундомер; ход пишется (save), последний — итог
+  function tap(cell: number) {
+    if (lock.current || over || !play) return
+    const p = play
+    void withLock(async () => {
+      const ready = p.round && p.par !== null ? { board: p.round.board, par: p.par } : p.island.land[cell] && p.marks[cell] !== 'mine' ? makeBoard(p.seed, cell, specOf(p.setup, p.share)) : null
+      const next = ready && tapDig(p.round ?? { board: ready.board, digs: [] }, p.marks, cell)
+      if (!ready || !next) return
+      const first = !p.round
+      const at = first ? 0 : clockNow(clock.current)
+      const nextPlay: Play = { ...p, round: next, par: ready.par, marks: marksLeft(p.marks, next), ms: at }
+      const ok = status(next) === 'play' ? await save(toSaved(p.seed, next, nextPlay)) : await finish(resultOf(p, next, ready.par, at))
+      if (!ok) return
+      if (status(next) !== 'play') clock.current = { base: at, since: null }
+      else if (first && p.setup.mode === 'time') clock.current = { base: 0, since: document.hidden ? null : performance.now() }
+      setPlay(nextPlay)
+      setHint(null)
+      setNoHint(false)
+    })
+  }
+
+  // Пометка из меню; до первой раскопки — только в памяти, дальше — с партией
+  function mark(cell: number, m: Mark | null) {
+    setMenu(null)
+    if (!play) return
+    const p = play
+    const nextPlay = { ...p, marks: setMark(p.marks, cell, m) }
+    if (!p.round) {
+      setPlay(nextPlay)
+      return
+    }
+    const round = p.round
+    void withLock(async () => {
+      if (await save(toSaved(p.seed, round, { ...nextPlay, ms: clockNow(clock.current) }))) setPlay(nextPlay)
+    })
+  }
+
+  // «Подсказка»: клетка решателя, цена — в момент показа (записью); безопасной нет — без цены
+  function askHint() {
+    if (!play?.round) return
+    const p = play
+    const round = p.round!
+    const h = takeHint(round, p.hints)
+    if (h.cell === null) {
+      setNoHint(true)
+      setHint(null)
+      return
+    }
+    const nextPlay = { ...p, hints: h.hints }
+    void withLock(async () => {
+      if (!(await save(toSaved(p.seed, round, { ...nextPlay, ms: clockNow(clock.current) })))) return
+      setPlay(nextPlay)
+      setHint(h.cell)
+      setNoHint(false)
+    })
+  }
+
+  // К панели выбора: после итога — сразу; посреди партии — партия проиграна (finish без награды)
+  function toPanel() {
+    if (!play) return
+    const p = play
+    if (!p.round || over) {
+      setPlay(null)
+      setConfirming(false)
+      return
+    }
+    void withLock(async () => {
+      const lost: GameResult = { walletDelta: 0, variant: variant(p.setup) }
+      if (!(await finish(lost))) return
+      clock.current = { base: 0, since: null }
+      setPlay(null)
+      setConfirming(false)
+    })
   }
 
   const total = island.treasures.length
   const got = round ? found(round).length : 0
   const lifeCount = round ? lives(round) : TREASURE_LIVES
-  const moveCount = round ? moves(round) : 0
   const lit = new Set(round ? changed(round) : [])
+  const helped: HelperView | null = setup.helper && round && !over ? helperView(round) : null
+  const timeMode = setup.mode === 'time'
 
   return (
     <section className="tr-game">
       <div className="tr-bar">
-        <span>
-          Ходов: <b>{formatChips(moveCount)}</b> · норма {par === null ? '—' : formatChips(par)}
-        </span>
+        {timeMode ? (
+          <span>
+            Время: <b>{formatClock(round ? secondsTotal(round, hints, ms) : 0)}</b>
+          </span>
+        ) : (
+          <span>
+            Ходов: <b>{formatChips(round ? movesTotal(round, hints) : 0)}</b> · норма {par === null ? '—' : formatChips(par)}
+          </span>
+        )}
         <span className="tr-lives" role="img" aria-label={`Жизни: ${lifeCount} из ${TREASURE_LIVES}`}>
           {Array.from({ length: TREASURE_LIVES }, (_, i) => (
             <Heart key={i} full={i < lifeCount} />
@@ -89,26 +309,252 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
         </span>
       </div>
 
-      <div className="tr-map" style={{ '--cols': island.cols } as CSSProperties} aria-label="Карта острова">
-        {island.land.map((isLand, cell) =>
-          isLand ? (
-            <Cell key={cell} cell={cell} round={round} over={over} lit={lit.has(cell)} busy={busy} onTap={tap} island={island} />
-          ) : (
-            <span key={cell} className="tr-cell sea" />
-          ),
-        )}
-      </div>
+      <Board
+        island={island}
+        round={round}
+        over={over}
+        busy={busy}
+        lit={lit}
+        marks={marks}
+        helped={helped}
+        hint={hint}
+        onTap={tap}
+        onMenu={(cell) => !over && setMenu(cell)}
+      />
 
-      <Message round={round} par={par} />
+      <Message play={play} ms={ms} noHint={noHint} />
 
-      {over && (
+      {helped && <p className="muted tr-note">«Помощник»: тёмные клетки — клада нет; красная пунктирная рамка — может быть мина.</p>}
+
+      {over ? (
         <div className="choices">
-          <button type="button" className="big primary" disabled={busy} onClick={again}>
+          <button type="button" className="big primary" disabled={busy} onClick={toPanel}>
             Ещё карта
           </button>
         </div>
+      ) : confirming ? (
+        <div className="card tr-confirm" role="alertdialog" aria-labelledby="tr-confirm-title">
+          <p id="tr-confirm-title" className="tr-note">
+            Бросить карту? Партия будет засчитана проигранной.
+          </p>
+          <div className="choices">
+            <button type="button" className="big" disabled={busy} onClick={toPanel}>
+              Бросить
+            </button>
+            <button type="button" className="big primary" onClick={() => setConfirming(false)}>
+              Играть дальше
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="choices">
+          <button type="button" className="big" disabled={busy || !round || got === total} onClick={askHint}>
+            Подсказка ({timeMode ? `+${TREASURE_HINT_SECONDS} с` : `+${TREASURE_HINT_MOVES}`})
+          </button>
+          <button type="button" className="big" disabled={busy} onClick={() => (round ? setConfirming(true) : toPanel())}>
+            Новая карта
+          </button>
+        </div>
       )}
+
+      {menu !== null && <MarkMenu cell={menu} cols={island.cols} mark={marks[menu]} onPick={(m) => mark(menu, m)} onClose={() => setMenu(null)} />}
     </section>
+  )
+}
+
+// ─── Панель выбора перед картой ──────────────────────────────────────────────────────────────────
+
+const SIZE_LABELS: [Size, string][] = [
+  ['small', `Малая ${TREASURE_SIZES.small.cols}×${TREASURE_SIZES.small.rows}`],
+  ['medium', `Средняя ${TREASURE_SIZES.medium.cols}×${TREASURE_SIZES.medium.rows}`],
+  ['large', `Большая ${TREASURE_SIZES.large.cols}×${TREASURE_SIZES.large.rows}`],
+  ['custom', 'Своя'],
+]
+const MODE_LABELS: [Mode, string][] = [
+  ['moves', 'На ходы'],
+  ['time', 'На время'],
+]
+const MINES_LABELS: [Mines, string][] = [
+  ['none', 'Нет'],
+  ['few', 'Мало'],
+  ['many', 'Много'],
+]
+
+function SetupPanel({ value, onChange, onStart }: { value: TreasureSettings; onChange: (s: TreasureSettings) => void; onStart: () => void }) {
+  const { cols, rows } = sizeOf(value)
+  const most = maxTreasures(cols, rows)
+  const set = (part: Partial<TreasureSettings>) => onChange({ ...value, ...part })
+  return (
+    <section className="tr-setup" aria-label="Настройки карты">
+      <Group title="Режим">
+        {MODE_LABELS.map(([id, label]) => (
+          <Pick key={id} on={value.mode === id} onClick={() => set({ mode: id })}>
+            {label}
+          </Pick>
+        ))}
+      </Group>
+      <Group title="Размер">
+        {SIZE_LABELS.map(([id, label]) => (
+          <Pick key={id} on={value.size === id} onClick={() => set({ size: id })}>
+            {label}
+          </Pick>
+        ))}
+      </Group>
+      {value.size === 'custom' && (
+        <div className="tr-steps">
+          <Step label="Ширина" value={value.cols} min={TREASURE_COLS_MIN} max={TREASURE_COLS_MAX} onSet={(n) => set({ cols: n })} />
+          <Step label="Высота" value={value.rows} min={TREASURE_ROWS_MIN} max={TREASURE_ROWS_MAX} onSet={(n) => set({ rows: n })} />
+        </div>
+      )}
+      <div className="tr-steps">
+        <Step label="Кладов" value={value.treasures} min={1} max={most} onSet={(n) => set({ treasures: n })} />
+      </div>
+      <p className="muted tr-small">
+        На карте {cols}×{rows} — не больше {most} {plural(most, 'клада', 'кладов', 'кладов')}.
+      </p>
+      <Group title="Мины">
+        {MINES_LABELS.map(([id, label]) => (
+          <Pick key={id} on={value.mines === id} onClick={() => set({ mines: id })}>
+            {label}
+          </Pick>
+        ))}
+      </Group>
+      <label className="check-line">
+        <input type="checkbox" checked={value.helper} onChange={(e) => set({ helper: e.target.checked })} />
+        Помощник
+      </label>
+      <p className="muted tr-small">Затемняет клетки, где клада нет, и обводит, где может быть мина. Рекорды с ним — отдельно.</p>
+      <div className="choices">
+        <button type="button" className="big primary" onClick={onStart}>
+          Начать
+        </button>
+      </div>
+    </section>
+  )
+}
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div className="tr-group" role="group" aria-label={title}>
+      <h2>{title}</h2>
+      <div className="choices">{children}</div>
+    </div>
+  )
+}
+
+function Pick({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className={on ? 'picked' : undefined} aria-pressed={on} onClick={onClick}>
+      {children}
+    </button>
+  )
+}
+
+// Число кнопками «−» / «+» в пределах
+function Step({ label, value, min, max, onSet }: { label: string; value: number; min: number; max: number; onSet: (n: number) => void }) {
+  return (
+    <div className="tr-step" role="group" aria-label={label}>
+      <span className="tr-step-label">{label}</span>
+      <button type="button" aria-label={`${label}: меньше`} disabled={value <= min} onClick={() => onSet(Math.max(min, value - 1))}>
+        −
+      </button>
+      <b className="tr-step-value" aria-live="polite">
+        {value}
+      </b>
+      <button type="button" aria-label={`${label}: больше`} disabled={value >= max} onClick={() => onSet(Math.min(max, value + 1))}>
+        +
+      </button>
+    </div>
+  )
+}
+
+// ─── Карта ───────────────────────────────────────────────────────────────────────────────────────
+
+type BoardProps = {
+  island: Island
+  round: Round | null
+  over: boolean
+  busy: boolean
+  lit: Set<number>
+  marks: Marks
+  helped: HelperView | null
+  hint: number | null
+  onTap: (cell: number) => void
+  onMenu: (cell: number) => void
+}
+
+// Обработчики касания клетки суши
+type CellHandlers = {
+  onPointerDown: (e: PointerEvent) => void
+  onPointerUp: () => void
+  onPointerLeave: () => void
+  onPointerCancel: () => void
+  onContextMenu: (e: MouseEvent) => void
+  onClick: () => void
+}
+
+// Карта: касание — раскопка; долгий тап (≈ 0,5 с) или правая кнопка — меню пометок, без раскопки
+function Board({ island, round, over, busy, lit, marks, helped, hint, onTap, onMenu }: BoardProps) {
+  const press = useRef<{ timer: number; fired: boolean } | null>(null)
+
+  const stop = () => {
+    if (press.current) clearTimeout(press.current.timer)
+  }
+  const handlers = (cell: number): CellHandlers => ({
+    onPointerDown: (e) => {
+      if (e.button !== 0) return
+      stop()
+      const p = { timer: 0, fired: false }
+      p.timer = window.setTimeout(() => {
+        p.fired = true
+        onMenu(cell)
+      }, TREASURE_LONG_TAP)
+      press.current = p
+    },
+    onPointerUp: stop,
+    onPointerLeave: stop,
+    onPointerCancel: stop,
+    onContextMenu: (e) => {
+      e.preventDefault()
+      stop()
+      if (press.current) press.current.fired = true
+      onMenu(cell)
+    },
+    onClick: () => {
+      const p = press.current
+      press.current = null
+      if (p?.fired) return // долгий тап не копает
+      onTap(cell)
+    },
+  })
+
+  return (
+    <div
+      className={'tr-map' + (island.cols > 9 ? ' wide' : '')}
+      style={{ '--cols': island.cols } as CSSProperties}
+      aria-label="Карта острова"
+    >
+      {island.land.map((isLand, cell) =>
+        isLand ? (
+          <Cell
+            key={cell}
+            cell={cell}
+            island={island}
+            round={round}
+            over={over}
+            busy={busy}
+            lit={lit.has(cell)}
+            mark={marks[cell]}
+            dark={!!helped?.dark[cell]}
+            frame={!!helped?.frame[cell]}
+            hinted={hint === cell}
+            handlers={handlers(cell)}
+          />
+        ) : (
+          <span key={cell} className="tr-cell sea" />
+        ),
+      )}
+    </div>
   )
 }
 
@@ -117,14 +563,20 @@ type CellProps = {
   island: Island
   round: Round | null
   over: boolean
-  lit: boolean
   busy: boolean
-  onTap: (cell: number) => void
+  lit: boolean
+  mark: Mark | undefined
+  dark: boolean
+  frame: boolean
+  hinted: boolean
+  handlers: CellHandlers
 }
 
-// Клетка суши: не раскопана — кнопка; раскопана — число, красное число в углу, клад или мина значком.
-// Партия проиграна — видны все клады и мины
-function Cell({ cell, island, round, over, lit, busy, onTap }: CellProps) {
+const MARK_WORD: Record<Mark, string> = { no: 'тут нет', maybe: 'возможно тут', mine: 'мина' }
+
+// Клетка суши: не раскопана — кнопка (пометка значком, «Помощник» — затемнение и рамка, «Подсказка» — свечение);
+// раскопана — число, красное число в углу, клад или мина значком. Партия проиграна — видны все клады и мины
+function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted, handlers }: CellProps) {
   const x = (cell % island.cols) + 1
   const y = Math.floor(cell / island.cols) + 1
   const dug = !!round?.digs.includes(cell)
@@ -137,16 +589,20 @@ function Cell({ cell, island, round, over, lit, busy, onTap }: CellProps) {
     const showTreasure = lost && isTreasure
     const showMine = lost && isMine
     const what = showTreasure ? ', клад' : showMine ? ', мина' : ''
+    const notes = [mark ? `пометка «${MARK_WORD[mark]}»` : '', dark ? 'клада нет' : '', frame ? 'может быть мина' : '', hinted ? 'подсказка' : ''].filter(Boolean)
+    const cls = ['tr-cell', 'land', showTreasure || showMine ? 'shown' : '', dark ? 'dark' : '', frame ? 'frame' : '', hinted ? 'hinted' : '', mark ? 'marked' : '']
     return (
       <button
         type="button"
-        className={'tr-cell land' + (showTreasure || showMine ? ' shown' : '')}
-        aria-label={`Клетка ${x}, ${y}${what}`}
-        aria-disabled={over || busy}
-        onClick={() => onTap(cell)}
+        className={cls.filter(Boolean).join(' ')}
+        aria-label={`Клетка ${x}, ${y}${what}${notes.length ? ': ' + notes.join(', ') : ''}`}
+        aria-disabled={over || busy || mark === 'mine'}
+        data-mark={mark}
+        {...handlers}
       >
         {showTreasure && <TreasureMark />}
         {showMine && <MineMark />}
+        {!showTreasure && !showMine && mark && <MarkIcon mark={mark} />}
       </button>
     )
   }
@@ -174,28 +630,76 @@ function Cell({ cell, island, round, over, lit, busy, onTap }: CellProps) {
   )
 }
 
+// Меню пометок поверх экрана: «Тут нет» · «Возможно тут» · «Мина» · «Снять»; касание мимо или «Отмена» — закрыть
+function MarkMenu({ cell, cols, mark, onPick, onClose }: { cell: number; cols: number; mark: Mark | undefined; onPick: (m: Mark | null) => void; onClose: () => void }) {
+  const x = (cell % cols) + 1
+  const y = Math.floor(cell / cols) + 1
+  const items: [Mark, string][] = [
+    ['no', 'Тут нет'],
+    ['maybe', 'Возможно тут'],
+    ['mine', 'Мина'],
+  ]
+  return (
+    <div className="tr-modal" role="dialog" aria-modal="true" aria-labelledby="tr-menu-title" onClick={onClose}>
+      <section className="card tr-menu" onClick={(e) => e.stopPropagation()}>
+        <h2 id="tr-menu-title">
+          Пометка · клетка {x}, {y}
+        </h2>
+        <div className="choices">
+          {items.map(([id, label]) => (
+            <button key={id} type="button" className={mark === id ? 'picked' : undefined} aria-pressed={mark === id} onClick={() => onPick(id)}>
+              <MarkIcon mark={id} /> {label}
+            </button>
+          ))}
+          <button type="button" onClick={() => onPick(null)}>
+            Снять
+          </button>
+        </div>
+        <div className="choices">
+          <button type="button" className="tr-menu-cancel" onClick={onClose}>
+            Отмена
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 // Строка под картой: до первой раскопки — подсказка; после — что принесла раскопка; в конце — итог и фишки
-function Message({ round, par }: { round: Round | null; par: number | null }) {
-  if (!round || par === null) return <p className="muted tr-note">Копните любую клетку суши — первая раскопка безопасна.</p>
+function Message({ play, ms, noHint }: { play: Play; ms: number; noHint: boolean }) {
+  const { round, par, setup, hints } = play
+  const timeMode = setup.mode === 'time'
+  if (!round || par === null) {
+    return (
+      <p className="muted tr-note">
+        Копните любую клетку суши — первая раскопка безопасна.{timeMode ? ' Секундомер пойдёт с неё.' : ''} Долгое касание — пометка.
+      </p>
+    )
+  }
   const state = status(round)
-  const count = moves(round)
   if (state === 'won') {
-    const chips = treasureReward(true, count, par)
+    const count = movesTotal(round, hints)
+    const atPar = !timeMode && count <= par
+    const chips = treasureReward(true, treasureWin(setup.cols, setup.rows), atPar)
     return (
       <>
         <p className="lead win tr-note">
-          Все клады найдены за {formatChips(count)} {plural(count, 'ход', 'хода', 'ходов')} (норма {formatChips(par)})
+          {timeMode
+            ? `Все клады за ${formatClock(secondsTotal(round, hints, ms))}`
+            : `Все клады найдены за ${formatChips(count)} ${plural(count, 'ход', 'хода', 'ходов')} (норма ${formatChips(par)})`}
         </p>
         <p className="tr-note">Фишки: +{formatChips(chips)}</p>
       </>
     )
   }
   if (state === 'lost') return <p className="lead loss tr-note">Три подрыва — партия проиграна</p>
+  if (noHint) return <p className="lead loss tr-note">Безопасной клетки нет</p>
   const last = round.digs[round.digs.length - 1]
   if (blasts(round).includes(last)) {
     return (
       <p className="lead loss tr-note">
-        Подрыв! Минус жизнь и +{TREASURE_BLAST_PENALTY} {plural(TREASURE_BLAST_PENALTY, 'ход', 'хода', 'ходов')}
+        Подрыв! Минус жизнь и{' '}
+        {timeMode ? `+${TREASURE_BLAST_SECONDS} с` : `+${TREASURE_BLAST_PENALTY} ${plural(TREASURE_BLAST_PENALTY, 'ход', 'хода', 'ходов')}`}
       </p>
     )
   }
@@ -205,7 +709,7 @@ function Message({ round, par }: { round: Round | null; par: number | null }) {
   return <p className="muted tr-note">Число — шагов до ближайшего клада; красное — до мины (1–2 шага).</p>
 }
 
-// Значки рисуются кодом (Р-13): сундук, мина, сердце
+// Значки рисуются кодом (Р-13): сундук, мина, сердце, пометки
 function TreasureMark() {
   return (
     <svg className="tr-mark" viewBox="0 0 24 24" aria-hidden="true">
@@ -222,6 +726,27 @@ function MineMark() {
       <path className="tr-mine-spikes" d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" />
       <circle className="tr-mine" cx="12" cy="12" r="6" />
       <circle className="tr-mine-hi" cx="10" cy="10" r="1.6" />
+    </svg>
+  )
+}
+
+// Пометки: «Тут нет» — крестик, «Возможно тут» — вопрос, «Мина» — флажок
+function MarkIcon({ mark }: { mark: Mark }) {
+  return (
+    <svg className={`tr-flag tr-flag-${mark}`} viewBox="0 0 24 24" aria-hidden="true">
+      {mark === 'no' && <path d="M7 7l10 10M17 7 7 17" />}
+      {mark === 'maybe' && (
+        <>
+          <path d="M8.5 9a3.5 3.5 0 1 1 5.2 3c-1.2.7-1.7 1.4-1.7 2.6" />
+          <circle cx="12" cy="18.5" r="1.2" />
+        </>
+      )}
+      {mark === 'mine' && (
+        <>
+          <path className="tr-flag-pole" d="M8 4v16M5 20h8" />
+          <path className="tr-flag-cloth" d="M8 4l9 3.5L8 11z" />
+        </>
+      )}
     </svg>
   )
 }

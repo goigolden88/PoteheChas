@@ -1,6 +1,33 @@
 import { describe, expect, it } from 'vitest'
-import { TREASURE_BLAST_PENALTY, TREASURE_LIVES } from './config'
-import { blasts, canDig, changed, dig, distance, found, lives, moves, nearest, numberAt, plural, redAt, status, variant, type Board, type Round } from './rules'
+import { TREASURE_BLAST_PENALTY, TREASURE_BLAST_SECONDS, TREASURE_HINT_MOVES, TREASURE_HINT_SECONDS, TREASURE_LIVES } from './config'
+import {
+  blasts,
+  canDig,
+  changed,
+  dig,
+  distance,
+  formatClock,
+  found,
+  lives,
+  marksLeft,
+  maxTreasures,
+  moves,
+  movesTotal,
+  nearest,
+  numberAt,
+  plural,
+  redAt,
+  score,
+  secondsTotal,
+  setMark,
+  status,
+  tapDig,
+  TIME_VARIANT,
+  variant,
+  type Board,
+  type Round,
+  type Setup,
+} from './rules'
 
 // Карта 5×5 из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина
 function board(rows: string[]): Board {
@@ -140,6 +167,97 @@ describe('слова', () => {
       'ходов',
       'ходов',
     ])
-    expect(variant(9, 9, 3)).toBe('на ходы · 9×9 · 3 клада · мины мало')
+  })
+})
+
+describe('вариант рекорда (Р-22)', () => {
+  const base: Setup = { mode: 'moves', cols: 9, rows: 9, treasures: 3, mines: 'few', helper: false }
+
+  it('«режим · размер · кладов · мины · помощник»; без помощника — как до выбора (Р-21)', () => {
+    expect(variant(base)).toBe('на ходы · 9×9 · 3 клада · мины мало')
+    expect(variant({ ...base, helper: true })).toBe('на ходы · 9×9 · 3 клада · мины мало · с помощником')
+    expect(variant({ mode: 'time', cols: 12, rows: 16, treasures: 10, mines: 'many', helper: true })).toBe(
+      'на время · 12×16 · 10 кладов · мины много · с помощником',
+    )
+    expect(variant({ ...base, cols: 6, rows: 6, treasures: 1, mines: 'none' })).toBe('на ходы · 6×6 · 1 клад · без мин')
+    expect(variant({ ...base, mode: 'time' }).startsWith(TIME_VARIANT)).toBe(true)
+  })
+
+  it('варианты раздельны: режим, размер, клады, мины, помощник дают разные строки', () => {
+    const all = [
+      base,
+      { ...base, mode: 'time' as const },
+      { ...base, cols: 12, rows: 16 },
+      { ...base, treasures: 4 },
+      { ...base, mines: 'many' as const },
+      { ...base, mines: 'none' as const },
+      { ...base, helper: true },
+    ].map(variant)
+    expect(new Set(all).size).toBe(all.length)
+  })
+
+  it('кладов не больше суши / 6: суша — не меньше 55 % карты; от 1 до 10', () => {
+    expect(maxTreasures(9, 9)).toBe(7) // суша ≥ 45 клеток
+    expect(maxTreasures(6, 6)).toBe(3) // ≥ 20
+    expect(maxTreasures(12, 16)).toBe(10) // 17 — больше 10
+    expect(maxTreasures(4, 4)).toBe(1) // ≥ 9
+  })
+})
+
+describe('счёт «на ходы» и «на время», цена подсказки (Р-22)', () => {
+  const b = board(['T....', '.....', '..M..', '.....', '....T'])
+
+  it('«на ходы»: подсказка +2 хода сверх раскопок и подрывов', () => {
+    const r = digAll(b, [at(0, 1), at(2, 2)])
+    expect(movesTotal(r, 0)).toBe(2 + TREASURE_BLAST_PENALTY)
+    expect(movesTotal(r, 1)).toBe(2 + TREASURE_BLAST_PENALTY + TREASURE_HINT_MOVES)
+    expect(TREASURE_HINT_MOVES).toBe(2)
+    expect(score('moves', r, 2, 99_000)).toBe(movesTotal(r, 2))
+  })
+
+  it('«на время»: секунды секундомера, подрыв +20 с, подсказка +15 с; меньше секунды — вниз', () => {
+    expect([TREASURE_BLAST_SECONDS, TREASURE_HINT_SECONDS]).toEqual([20, 15])
+    const calm = digAll(b, [at(0, 1)])
+    expect(secondsTotal(calm, 0, 61_999)).toBe(61)
+    const blast = digAll(b, [at(0, 1), at(2, 2)])
+    expect(secondsTotal(blast, 0, 10_000)).toBe(10 + 20)
+    expect(secondsTotal(blast, 2, 10_000)).toBe(10 + 20 + 30)
+    expect(score('time', blast, 1, 10_000)).toBe(10 + 20 + 15)
+  })
+
+  it('часы: «2:15», «0:05», «66:40»', () => {
+    expect(formatClock(135)).toBe('2:15')
+    expect(formatClock(5)).toBe('0:05')
+    expect(formatClock(4000)).toBe('66:40')
+  })
+})
+
+describe('пометки (Р-22)', () => {
+  const b = board(['T....', '.....', '..M..', '.....', '....T'])
+
+  it('пометка «Мина» защищает клетку от касания; «Снять» — копается', () => {
+    const r = digAll(b, [at(0, 1)])
+    const marks = setMark({}, at(2, 2), 'mine')
+    expect(tapDig(r, marks, at(2, 2))).toBeNull()
+    const off = setMark(marks, at(2, 2), null)
+    expect(off).toEqual({})
+    expect(tapDig(r, off, at(2, 2))?.digs).toEqual([at(0, 1), at(2, 2)])
+  })
+
+  it('«Тут нет» и «Возможно тут» не мешают копать', () => {
+    const r = digAll(b, [at(0, 1)])
+    const marks = setMark(setMark({}, at(1, 1), 'no'), at(3, 3), 'maybe')
+    expect(tapDig(r, marks, at(1, 1))).not.toBeNull()
+    expect(tapDig(r, marks, at(3, 3))).not.toBeNull()
+  })
+
+  it('пометки бесплатны: ходы и секунды не меняются; у раскопанной клетки пометки нет', () => {
+    const r = digAll(b, [at(0, 1)])
+    const marks = setMark(setMark(setMark({}, at(1, 1), 'no'), at(3, 3), 'maybe'), at(2, 2), 'mine')
+    expect(movesTotal(r, 0)).toBe(1)
+    expect(secondsTotal(r, 0, 5000)).toBe(5)
+    const next = tapDig(r, marks, at(1, 1))!
+    expect(marksLeft(marks, next)).toEqual({ [at(3, 3)]: 'maybe', [at(2, 2)]: 'mine' })
+    expect(movesTotal(next, 0)).toBe(2)
   })
 })
