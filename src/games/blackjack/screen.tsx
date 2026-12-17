@@ -58,17 +58,18 @@ export function BlackjackScreen({ balance, saved, bet, save, finish }: GameScree
   const lock = useRef(false)
 
   // Анимации: раздача, которую стол уже показал (восстановленная — показана: ничего не летит); null — новая
-  const [motion] = useState(motionEnabled)
   const tableEl = useRef<HTMLElement>(null)
   const shown = useRef<Round | null>(restored?.round ?? null)
   const now = table?.round ?? null
-  // Что летит, переворачивается ли закрытая карта и когда всё ляжет — раз на каждую новую раздачу «после»
+  // Что летит, переворачивается ли закрытая карта и когда всё ляжет — раз на каждую новую раздачу «после».
+  // Включены ли анимации — тоже на каждую: системное «Уменьшить движение» действует со следующего хода
   const anim = useMemo(() => {
-    if (!now || !motion) return { flights: [], turns: false, land: 0 }
+    const motion = motionEnabled()
+    if (!now || !motion) return { motion, flights: [], turns: false, land: 0 }
     const flights = planFlights(flyingCards(shown.current, now))
     const turns = holeCardTurns(shown.current, now)
-    return { flights, turns, land: Math.max(flightsEnd(flights), turns ? ANIM_CARD_TURN : 0) }
-  }, [now, motion])
+    return { motion, flights, turns, land: Math.max(flightsEnd(flights), turns ? ANIM_CARD_TURN : 0) }
+  }, [now])
   useLayoutEffect(() => {
     if (!now || shown.current === now) return
     shown.current = now
@@ -173,7 +174,7 @@ export function BlackjackScreen({ balance, saved, bet, save, finish }: GameScree
             title={round.hands.length > 1 ? `Рука ${i + 1}` : 'Вы'}
             active={round.phase === 'player' && i === round.active}
             result={round.phase === 'done' ? handOutcome(hand, round.dealer) : null}
-            motion={motion}
+            motion={anim.motion}
             land={anim.land}
           />
         ))}
