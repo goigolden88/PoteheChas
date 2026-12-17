@@ -5,27 +5,28 @@ import { cardFace, type Card } from './cards'
 //
 // Источник: Magic_Fishki, main b54cce7 — PlayingCard из src/screens/PokerRoom.tsx:1236 (вид «Крупное», колода
 // в две масти цветом); личного «Вида стола», анимации раздачи и пометок покера здесь нет (копия, Ш-219 Штаба).
+// fly — ключ полёта (data-fly): по нему карту находит модуль анимаций (src/anim/fly.ts, Р-17).
 export type CardSize = 'small' | 'mid' | 'big'
 
-export function PlayingCard(props: { card: Card | null; size?: CardSize }) {
-  const { card, size } = props
+export function PlayingCard(props: { card: Card | null; size?: CardSize; fly?: string }) {
+  const { card, size, fly } = props
   const f = card === null ? null : cardFace(card)
   const cls = ['playing-card', size, !f && 'back', f?.red && 'red'].filter(Boolean).join(' ')
-  if (!f) return <span className={cls} aria-label="карта рубашкой" />
+  if (!f) return <span className={cls} data-fly={fly} aria-label="карта рубашкой" />
   return (
-    <span className={cls}>
+    <span className={cls} data-fly={fly}>
       {f.rank}
       {f.suit}
     </span>
   )
 }
 
-// Ряд карт
-export function CardRow(props: { cards: (Card | null)[]; size?: CardSize }) {
+// Ряд карт. fly — ключи полёта карт по порядку (нет — карты не летают)
+export function CardRow(props: { cards: (Card | null)[]; size?: CardSize; fly?: (i: number) => string }) {
   return (
     <span className="card-row">
       {props.cards.map((c, i) => (
-        <PlayingCard key={i} card={c} size={props.size} />
+        <PlayingCard key={i} card={c} size={props.size} fly={props.fly?.(i)} />
       ))}
     </span>
   )
