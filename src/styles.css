@@ -45,6 +45,21 @@
   --rl-close-bg: rgba(8, 10, 14, 0.94);
   --rl-felt: #1d4a33;
   --rl-wheel-shadow: rgba(0, 0, 0, 0.75);
+  /* «Кладоискатель» (Р-21): море, суша, раскопанная клетка и текст на ней, красное число «до мины»,
+     подсветка изменившегося числа, подрыв; сундук и мина значками */
+  --tr-sea: #14324d;
+  --tr-sea-hi: #1d4566;
+  --tr-land: #3f6b35;
+  --tr-land-hi: #4d7d41;
+  --tr-dug: #d8c79f;
+  --on-tr-dug: #1d1a12;
+  --tr-red: #9c1a10;
+  --tr-changed: #f6e27a;
+  --tr-blast: #e0796d;
+  --tr-gold: #e7b84a;
+  --tr-gold-edge: #6b4a12;
+  --tr-mine: #1b1d22;
+  --tr-mine-hi: #c9ced8;
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 18px;
@@ -91,6 +106,19 @@
   --rl-close-bg: rgba(6, 12, 9, 0.94);
   --rl-felt: #1f5a3c;
   --rl-wheel-shadow: rgba(0, 0, 0, 0.75);
+  --tr-sea: #0f3a48;
+  --tr-sea-hi: #17505f;
+  --tr-land: #3c6a3a;
+  --tr-land-hi: #4b7d47;
+  --tr-dug: #e0cf9f;
+  --on-tr-dug: #1a1710;
+  --tr-red: #9c1a10;
+  --tr-changed: #f6e27a;
+  --tr-blast: #e0796d;
+  --tr-gold: #e7b84a;
+  --tr-gold-edge: #6b4a12;
+  --tr-mine: #1b1d22;
+  --tr-mine-hi: #c9ced8;
   color-scheme: dark;
 }
 
@@ -131,6 +159,19 @@
   --rl-close-bg: rgba(10, 14, 18, 0.92);
   --rl-felt: #2a6a48;
   --rl-wheel-shadow: rgba(0, 0, 0, 0.7);
+  --tr-sea: #7fb6db;
+  --tr-sea-hi: #9cc8e6;
+  --tr-land: #6fa35b;
+  --tr-land-hi: #82b46d;
+  --tr-dug: #f1e6c6;
+  --on-tr-dug: #17212b;
+  --tr-red: #a3241a;
+  --tr-changed: #ffe86b;
+  --tr-blast: #f0a097;
+  --tr-gold: #d9a53a;
+  --tr-gold-edge: #5e3f0c;
+  --tr-mine: #262b33;
+  --tr-mine-hi: #d3d8e0;
   color-scheme: light;
 }
 
@@ -1206,5 +1247,169 @@ button.chip.picked {
   }
   to {
     opacity: 0;
+  }
+}
+
+/* ─── «Кладоискатель» (Р-10, Р-21) ─────────────────────────────────────────── */
+
+/* Шапка: ходы и норма, жизни, клады — переносятся на узком */
+.tr-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 8px 0;
+  font-weight: 600;
+}
+
+.tr-lives {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.tr-heart {
+  width: 1.3rem;
+  height: 1.3rem;
+  fill: var(--red);
+  stroke: var(--red);
+  stroke-width: 1.5;
+}
+
+.tr-heart.lost {
+  fill: none;
+  stroke: var(--muted);
+}
+
+/* Карта — по ширине экрана, клетки квадратные. Клетки — исключение из правила 44 px (ТЗ: до 12 клеток
+   в ширину): при 9 клетках на 320 px — не меньше 30 px; на широком окне карта не шире 34 rem */
+.tr-map {
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  gap: 2px;
+  max-width: 34rem;
+  margin: 0 auto;
+  border-radius: 6px;
+  background: var(--tr-sea);
+}
+
+.tr-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 4px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.tr-cell.sea {
+  background: radial-gradient(circle at 30% 30%, var(--tr-sea-hi), var(--tr-sea) 70%);
+}
+
+.tr-cell.land {
+  background: linear-gradient(160deg, var(--tr-land-hi), var(--tr-land));
+  box-shadow: inset 0 -2px 0 var(--shade);
+}
+
+.tr-cell.dug {
+  background: var(--tr-dug);
+  color: var(--on-tr-dug);
+}
+
+.tr-cell.dug.changed {
+  background: var(--tr-changed);
+  box-shadow: inset 0 0 0 2px var(--tr-gold-edge);
+}
+
+.tr-cell.dug.blast {
+  background: var(--tr-blast);
+}
+
+.tr-num {
+  font-size: 1.05rem;
+}
+
+/* Красное число «до мины» — мельче, в правом верхнем углу клетки */
+.tr-red {
+  position: absolute;
+  top: 6%;
+  right: 10%;
+  font-size: 0.7rem;
+  color: var(--tr-red);
+}
+
+/* Значки: сундук, мина (Р-13 — кодом) */
+.tr-mark {
+  width: 72%;
+  height: 72%;
+}
+
+.tr-cell.land.shown .tr-mark {
+  opacity: 0.85;
+}
+
+.tr-chest {
+  fill: var(--tr-gold);
+  stroke: var(--tr-gold-edge);
+  stroke-width: 1.4;
+}
+
+.tr-chest-lid {
+  fill: var(--tr-gold);
+  stroke: var(--tr-gold-edge);
+  stroke-width: 1.4;
+}
+
+.tr-chest-band {
+  fill: none;
+  stroke: var(--tr-gold-edge);
+  stroke-width: 1.4;
+}
+
+.tr-mine {
+  fill: var(--tr-mine);
+}
+
+.tr-mine-spikes {
+  stroke: var(--tr-mine);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.tr-mine-hi {
+  fill: var(--tr-mine-hi);
+}
+
+.tr-note {
+  text-align: center;
+}
+
+.tr-icon {
+  display: inline-block;
+  width: 1.6rem;
+  height: 1.6rem;
+}
+
+.tr-icon .tr-mark {
+  width: 100%;
+  height: 100%;
+}
+
+@media (min-width: 600px) {
+  .tr-map {
+    gap: 3px;
+  }
+
+  .tr-num {
+    font-size: 1.5rem;
+  }
+
+  .tr-red {
+    font-size: 0.95rem;
   }
 }
