@@ -1,10 +1,14 @@
 // Фишки ставки — общие для блэкджека и рулетки (номиналы 10 · 50 · 100 · 500).
 // Chips (блэкджек): касание фишки прибавляет её номинал, «Сбросить» — ноль.
 // ChipSelect (рулетка): касание выбирает номинал, которым ставят на поле.
-// Фишка, с которой ставка станет больше max (обычно — баланса), выключена
+// Фишка, с которой ставка станет больше max (обычно — баланса), выключена.
+// В Chips фишка летит из ряда к строке «Ставка: N» (модуль анимаций, Р-17): там кружок-фишка, пока ставка не ноль
+import { useLayoutEffect, useRef } from 'react'
+import { flyFrom } from '../anim/fly'
+import { ANIM_CHIP_FLY } from '../config'
 import { formatChips } from '../wallet'
 
-type ChipProps = { n: number; label: string; picked?: boolean; disabled: boolean; onClick: () => void }
+type ChipProps = { n: number; label: string; picked?: boolean; disabled: boolean; onClick: (el: HTMLButtonElement) => void }
 
 // Фишка — круг с прерывистым краем цветом гаммы
 function Chip({ n, label, picked, disabled, onClick }: ChipProps) {
@@ -15,7 +19,7 @@ function Chip({ n, label, picked, disabled, onClick }: ChipProps) {
       aria-label={label}
       aria-pressed={picked}
       disabled={disabled}
-      onClick={onClick}
+      onClick={(e) => onClick(e.currentTarget)}
     >
       {formatChips(n)}
     </button>
@@ -31,9 +35,18 @@ type Props = {
 }
 
 export function Chips({ chips, amount, max, disabled = false, onChange }: Props) {
+  const mark = useRef<HTMLSpanElement>(null) // кружок у «Ставка: N» — сюда летит фишка
+  const from = useRef<HTMLButtonElement | null>(null) // фишка, которой коснулись
+  useLayoutEffect(() => {
+    if (from.current) flyFrom(mark.current, from.current, ANIM_CHIP_FLY)
+    from.current = null
+  }, [amount])
   return (
     <div className="chips-pick">
-      <p className="lead">Ставка: {formatChips(amount)}</p>
+      <p className="lead">
+        {amount > 0 && <span ref={mark} className="stake-chip" aria-hidden="true" />}
+        Ставка: {formatChips(amount)}
+      </p>
       <div className="chip-row" role="group" aria-label="Фишки ставки">
         {chips.map((n) => (
           <Chip
@@ -41,7 +54,10 @@ export function Chips({ chips, amount, max, disabled = false, onChange }: Props)
             n={n}
             label={`Прибавить ${formatChips(n)}`}
             disabled={disabled || amount + n > max}
-            onClick={() => onChange(amount + n)}
+            onClick={(el) => {
+              from.current = el
+              onChange(amount + n)
+            }}
           />
         ))}
       </div>

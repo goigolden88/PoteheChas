@@ -14,11 +14,15 @@ const FLY = 'anim-fly'
 const TURN = 'anim-turn'
 const PREFIX = 'anim-'
 
-// Вспышка выигрыша и проявление надписи — классами (кадры в styles.css); задержка — style={animDelay(мс)}
-export const FLASH = 'anim-flash' // надпись: проявляется с увеличением, свечение псевдоэлементом
-export const GLOW = 'anim-glow' // рамка: только свечение псевдоэлементом
+// Вспышка выигрыша и проявление надписи — классами (кадры в styles.css); задержка и длительность —
+// style={animTiming(задержка, длительность)}: надпись появляется, когда карты легли, без таймера в состоянии
+export const FLASH = 'anim-flash' // надпись выигрыша: проявляется с увеличением
+export const GLOW = 'anim-glow' // выигравшая рука: свечение псевдоэлементом (opacity, не анимация тени)
 export const APPEAR = 'anim-appear' // надпись: проявляется
-export const animDelay = (ms: number) => ({ animationDelay: `${ms}ms` })
+export const animTiming = (delay: number, duration: number) => ({
+  animationDelay: `${delay}ms`,
+  animationDuration: `${duration}ms`,
+})
 
 type Point = { x: number; y: number }
 

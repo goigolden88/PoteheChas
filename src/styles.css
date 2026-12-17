@@ -200,6 +200,23 @@ button.primary {
   vertical-align: -0.2em;
 }
 
+/* Галочка «Анимации» в «Настройках» — строкой не ниже 44 px, касание по всей строке */
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  font-weight: 600;
+}
+
+.check-line > input {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
 /* Плитки игр на главной: столько в ряд, сколько влезает плиток не уже самого длинного названия
    («Кладоискатель» целиком) — на 320 px одна, на 390 две, на компьютере три */
 .tiles {
@@ -356,6 +373,18 @@ button.chip {
   font-size: 0.95rem;
 }
 
+/* Кружок-фишка у «Ставка: N»: сюда прилетает фишка из ряда (src/anim/fly.ts) */
+.stake-chip {
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  margin-right: 0.4em;
+  vertical-align: -0.15em;
+  border: 3px dashed var(--gold);
+  border-radius: 50%;
+  background: var(--gold-glow);
+}
+
 /* ─── Блэкджек ────────────────────────────────────────────────────────────────
    Дилер сверху, руки игрока под ним: рядом, если две влезают не уже 12 rem, иначе одна под другой.
    Карты в руке переносятся на следующую строку, а не вылезают за край */
@@ -367,6 +396,35 @@ button.chip {
 .bj-cards .card-row {
   flex-wrap: wrap;
   justify-content: flex-start;
+}
+
+/* Дилер слева, башмак справа — карты вылетают из него */
+.bj-dealer {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.bj-dealer-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Башмак — стопка рубашек кодом: рубашка как у карты (.playing-card.back), под ней ещё две краями.
+   Цвета карт от гаммы не зависят. Отступ справа и снизу — место краям стопки внутри карточки */
+.bj-shoe {
+  flex: none;
+  width: 2rem;
+  height: 2.75rem;
+  margin: 0 8px 8px 0;
+  border: 2px solid #f7f7f2;
+  border-radius: 0.3rem;
+  background: repeating-linear-gradient(45deg, #7a1f2b 0 4px, #a8323f 4px 8px);
+  box-shadow:
+    3px 3px 0 #7a1f2b,
+    4px 4px 0 #f7f7f2,
+    7px 7px 0 #7a1f2b,
+    8px 8px 0 #f7f7f2;
 }
 
 .bj-value {
@@ -806,4 +864,112 @@ button.chip.picked {
   height: 5.5rem;
   border-radius: 0.45rem;
   font-size: 1.6rem;
+}
+
+/* ─── Анимации (Р-17, src/anim/) ──────────────────────────────────────────────
+   Только transform и opacity — раскладку не двигают. Полёт и переворот запускает src/anim/fly.ts строкой
+   style.animation (длительность и задержка — src/config.ts); надпись итога и вспышка — классами, задержка и
+   длительность — в style элемента. Выключены анимации — классов нет, всё сразу на местах.
+   Источник: Magic_Fishki, main c036a04 — src/styles.css:2660–2671 (card-fly) и 3696–3706 (card-turn), по
+   описанию задачи #13 (сам файл исполнителю был недоступен); копия приёма, Ш-219 Штаба */
+
+/* Полёт: элемент уже на месте, сдвинут из точки вылета (--fly-x, --fly-y) и проявляется */
+@keyframes anim-fly {
+  from {
+    transform: translate(var(--fly-x, 0), var(--fly-y, 0)) scale(0.7);
+    opacity: 0;
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1);
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+/* Переворот: карта разворачивается из ребра */
+@keyframes anim-turn {
+  from {
+    transform: scaleX(0);
+    animation-timing-function: ease-out;
+  }
+  to {
+    transform: none;
+  }
+}
+
+/* Надпись итога — проявляется, когда карты легли */
+.anim-appear {
+  animation-name: anim-appear;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+}
+
+@keyframes anim-appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Вспышка выигрыша: надпись проявляется с увеличением */
+/* Шириной по надписи и от её начала: увеличенная не выходит за руку и окно */
+.anim-flash {
+  width: fit-content;
+  max-width: 100%;
+  transform-origin: 0 50%;
+  animation-name: anim-flash;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+}
+
+@keyframes anim-flash {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Свечение выигравшей руки — псевдоэлементом поверх рамки: мигает его opacity, тень не анимируется.
+   Задержку и длительность берёт у руки */
+.anim-glow {
+  position: relative;
+}
+
+.anim-glow::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    0 0 0 3px var(--gold-edge),
+    0 0 18px 4px var(--gold-glow);
+  opacity: 0;
+  pointer-events: none;
+  animation-name: anim-glow;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+  animation-delay: inherit;
+  animation-duration: inherit;
+}
+
+@keyframes anim-glow {
+  from {
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
 }

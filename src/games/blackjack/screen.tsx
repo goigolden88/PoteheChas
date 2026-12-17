@@ -1,14 +1,20 @@
 // Экран блэкджека: ставка фишками → «Сдать» → «Ещё» / «Хватит» / «Удвоить» / «Разделить» → дилер по карте → итог.
 // Ставка снимается при раздаче (bet договора), удвоение и разделение — ещё по ставке (bet), прочие ходы — save,
-// итог — finish. Башмак живёт, пока открыт экран (Р-15): вход без раздачи — новый перетасованный
-import { useEffect, useRef, useState } from 'react'
+// итог — finish. Башмак живёт, пока открыт экран (Р-15): вход без раздачи — новый перетасованный.
+// Анимации (Р-17, src/anim/) только рисуют: карты летят из башмака (порядок — deal.ts), закрытая карта дилера
+// переворачивается, выигрыш вспыхивает; ходы, запись и защита от двойного касания (lock) от них не зависят
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flightsEnd, planFlights } from '../../anim/flights'
+import { animTiming, APPEAR, FLASH, GLOW, playFlights, turn } from '../../anim/fly'
+import { motionEnabled } from '../../anim/motion'
 import { CardRow, PlayingCard } from '../../cards/PlayingCard'
 import type { Card } from '../../cards/cards'
-import { BLACKJACK_CHIPS, BLACKJACK_DEALER_PAUSE } from '../../config'
+import { ANIM_APPEAR, ANIM_CARD_TURN, ANIM_WIN_FLASH, BLACKJACK_CHIPS, BLACKJACK_DEALER_PAUSE } from '../../config'
 import { cryptoRandom } from '../../random'
 import { Chips } from '../../screens/Chips'
 import { formatChips } from '../../wallet'
 import type { GameScreenProps } from '../types'
+import { dealerKey, flyingCards, handKey, holeCardTurns } from './deal'
 import {
   canDouble,
   canSplit,
@@ -51,6 +57,25 @@ export function BlackjackScreen({ balance, saved, bet, save, finish }: GameScree
   const [busy, setBusy] = useState(false)
   const lock = useRef(false)
 
+  // Анимации: раздача, которую стол уже показал (восстановленная — показана: ничего не летит); null — новая
+  const [motion] = useState(motionEnabled)
+  const tableEl = useRef<HTMLElement>(null)
+  const shown = useRef<Round | null>(restored?.round ?? null)
+  const now = table?.round ?? null
+  // Что летит, переворачивается ли закрытая карта и когда всё ляжет — раз на каждую новую раздачу «после»
+  const anim = useMemo(() => {
+    if (!now || !motion) return { flights: [], turns: false, land: 0 }
+    const flights = planFlights(flyingCards(shown.current, now))
+    const turns = holeCardTurns(shown.current, now)
+    return { flights, turns, land: Math.max(flightsEnd(flights), turns ? ANIM_CARD_TURN : 0) }
+  }, [now, motion])
+  useLayoutEffect(() => {
+    if (!now || shown.current === now) return
+    shown.current = now
+    playFlights(tableEl.current, anim.flights)
+    if (anim.turns) turn(tableEl.current?.querySelector<HTMLElement>(`[data-fly="${dealerKey(1)}"]`) ?? null, ANIM_CARD_TURN)
+  }, [now, anim])
+
   // Записать ход: extra > 0 — ещё ставка (удвоение, разделение), иначе — сохранение раздачи
   async function apply(next: Table, extra = 0): Promise<boolean> {
     if (lock.current) return false
@@ -72,6 +97,7 @@ export function BlackjackScreen({ balance, saved, bet, save, finish }: GameScree
     setBusy(true)
     const next = deal(shoe.current ?? newShoe(cryptoRandom), stake, cryptoRandom)
     if (await bet(stake, next.round)) {
+      shown.current = null // новая раздача: все четыре карты летят
       shoe.current = next.shoe
       setTable(next)
       setSettled(false)
@@ -126,12 +152,16 @@ export function BlackjackScreen({ balance, saved, bet, save, finish }: GameScree
   const dealerValue = valueLabel(open ? round.dealer : [round.dealer[0]])
 
   return (
-    <section className="card bj-table">
+    <section className="card bj-table" ref={tableEl}>
       <div className="bj-dealer">
-        <div className="bj-cards">
-          <CardRow cards={dealerCards} size="mid" />
+        <div className="bj-dealer-main">
+          <div className="bj-cards">
+            <CardRow cards={dealerCards} size="mid" fly={dealerKey} />
+          </div>
+          <p className="bj-value">Дилер: {dealerValue}</p>
         </div>
-        <p className="bj-value">Дилер: {dealerValue}</p>
+        {/* Башмак — стопка рубашек: из него вылетают карты */}
+        <span className="bj-shoe" data-fly-origin role="img" aria-label="башмак" />
       </div>
 
       <div className="bj-hands">
@@ -139,9 +169,12 @@ export function BlackjackScreen({ balance, saved, bet, save, finish }: GameScree
           <HandView
             key={i}
             hand={hand}
+            fly={handKey(i)}
             title={round.hands.length > 1 ? `Рука ${i + 1}` : 'Вы'}
             active={round.phase === 'player' && i === round.active}
             result={round.phase === 'done' ? handOutcome(hand, round.dealer) : null}
+            motion={motion}
+            land={anim.land}
           />
         ))}
       </div>
@@ -212,12 +245,26 @@ export function BlackjackScreen({ balance, saved, bet, save, finish }: GameScree
 
 type Result = ReturnType<typeof handOutcome>
 
-// Рука игрока: карты, очки «7 / 17», ставка; кончилась раздача — итог руки
-function HandView({ hand, title, active, result }: { hand: Hand; title: string; active: boolean; result: Result | null }) {
+type HandProps = {
+  hand: Hand
+  fly: (i: number) => string // ключи полёта карт руки
+  title: string
+  active: boolean
+  result: Result | null
+  motion: boolean // анимации включены
+  land: number // мс, когда лягут карты хода: тогда появляется итог
+}
+
+// Рука игрока: карты, очки «7 / 17», ставка; кончилась раздача — итог руки (появляется, когда карты легли;
+// выигрыш — вспышкой надписи и свечением руки)
+function HandView({ hand, fly, title, active, result, motion, land }: HandProps) {
+  const won = !!result && (result.outcome === 'win' || result.outcome === 'blackjack')
+  const glow = motion && won
+  const cls = ['bj-hand', active && 'active', glow && GLOW].filter(Boolean).join(' ')
   return (
-    <div className={active ? 'bj-hand active' : 'bj-hand'}>
+    <div className={cls} style={glow ? animTiming(land, ANIM_WIN_FLASH) : undefined}>
       <div className="bj-cards">
-        <CardRow cards={hand.cards} size="mid" />
+        <CardRow cards={hand.cards} size="mid" fly={fly} />
       </div>
       <p className="bj-value">
         {title}: {valueLabel(hand.cards)}
@@ -226,7 +273,14 @@ function HandView({ hand, title, active, result }: { hand: Hand; title: string; 
         Ставка {formatChips(hand.bet)}
         {hand.doubled && ' · удвоена'}
       </p>
-      {result && <p className={resultClass(result)}>{resultText(result)}</p>}
+      {result && (
+        <p
+          className={motion ? `${resultClass(result)} ${won ? FLASH : APPEAR}` : resultClass(result)}
+          style={motion ? animTiming(land, won ? ANIM_WIN_FLASH : ANIM_APPEAR) : undefined}
+        >
+          {resultText(result)}
+        </p>
+      )}
     </div>
   )
 }

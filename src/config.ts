@@ -24,6 +24,7 @@ export const ANIM_DEAL_MAX = 1200 // вся раздача — до посадк
 export const ANIM_CARD_TURN = 300 // переворот карты из ребра
 export const ANIM_CHIP_FLY = 320 // полёт фишки на ставку
 export const ANIM_WIN_FLASH = 700 // вспышка выигрыша
+export const ANIM_APPEAR = 250 // надпись итога проявляется, когда карты легли
 
 // Рулетка (Р-07, Р-16): номиналы фишек — те же, что у блэкджека; вращение колеса; сколько выпавших чисел видно.
 // Выплаты — правила игры, таблицей в src/games/roulette/rules.ts
