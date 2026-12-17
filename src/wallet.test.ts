@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canRefill, formatChips, isValidBet, parseWallet, placeBet, refill, settle, startWallet } from './wallet'
+import { canRefill, formatChips, isValidBet, parseWallet, placeBet, refill, settle, shortChips, startWallet } from './wallet'
 
 describe('кошелёк', () => {
   it('старт — 1 000 фишек, пополнений не было', () => {
@@ -58,5 +58,26 @@ describe('кошелёк', () => {
     expect(formatChips(12500)).toBe('12 500')
     expect(formatChips(1234567)).toBe('1 234 567')
     expect(formatChips(-300)).toBe('−300')
+  })
+
+  it('коротко на фишке поля: до 1 000 как есть, дальше «1к», «2,5к», «10к»; вниз, без лишнего «,0»', () => {
+    expect(shortChips(0)).toBe('0')
+    expect(shortChips(100)).toBe('100')
+    expect(shortChips(999)).toBe('999')
+    expect(shortChips(1000)).toBe('1к')
+    expect(shortChips(1050)).toBe('1к')
+    expect(shortChips(1100)).toBe('1,1к')
+    expect(shortChips(2500)).toBe('2,5к')
+    expect(shortChips(9990)).toBe('9,9к')
+    expect(shortChips(10000)).toBe('10к')
+    expect(shortChips(12500)).toBe('12к')
+    expect(shortChips(125000)).toBe('125к')
+    expect(shortChips(1_000_000)).toBe('1м')
+    expect(shortChips(2_500_000)).toBe('2,5м')
+    expect(shortChips(-1500)).toBe('−1,5к')
+  })
+
+  it('коротко на фишке — не длиннее четырёх знаков: фишка от суммы не растёт', () => {
+    for (let n = 0; n < 1_000_000; n += 10) expect(shortChips(n).length).toBeLessThanOrEqual(4)
   })
 })
