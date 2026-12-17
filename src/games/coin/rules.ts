@@ -83,8 +83,10 @@ export function parseCoin(value: unknown): CoinState | null {
   const { bet, pot, streak, toss } = value as Partial<Record<keyof CoinState, unknown>>
   if (!isCount(bet) || bet < 1) return null
   if (pot === undefined && streak === undefined && toss === undefined) return startSeries(bet)
-  if (!isCount(streak) || streak > COIN_MAX_STREAK || pot !== potFor(bet, streak)) return null
-  const state: CoinState = { bet, pot, streak }
+  if (!isCount(streak) || streak > COIN_MAX_STREAK) return null
+  const expected = potFor(bet, streak)
+  if (expected === null || pot !== expected) return null
+  const state: CoinState = { bet, pot: expected, streak }
   if (toss === undefined) return state
   if (typeof toss !== 'object' || toss === null) return null
   const { pick, landed } = toss as Partial<Record<keyof Toss, unknown>>

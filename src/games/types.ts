@@ -8,7 +8,7 @@ export type GameKind = 'casino' | 'earn'
 export type GameModule = {
   id: string // латиницей, постоянный: ключи 'game:<id>' и 'stats:<id>'
   title: string // «Блэкджек»
-  note?: string // пометка на плитке под названием («проба»)
+  note?: string // пометка на плитке под названием (сейчас ни у одной игры)
   icon: () => ReactNode // значок плитки, рисуется кодом
   kind: GameKind
   better?: 'less' | 'more' // приносящие: что лучше в score — меньше (раскопок) или больше (банк забега)

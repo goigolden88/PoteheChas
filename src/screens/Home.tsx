@@ -40,7 +40,7 @@ export function Home({ wallet, unfinished, failed, noStore, onRefill, onOpen }: 
         {noStore && <p className="muted">Хранилище недоступно — фишки не сохранятся.</p>}
       </section>
 
-      {/* Пока не все игры сделаны, «скоро» — первыми, проба «Монетка» — последней */}
+      {/* Пока не все игры сделаны, «скоро» — первыми, «Монетка» — последней */}
       <section className="tiles" aria-label="Игры">
         {SOON.map((g) => (
           <div key={g.title} className="tile">
