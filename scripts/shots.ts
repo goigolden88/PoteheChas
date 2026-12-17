@@ -329,7 +329,8 @@ async function home(cdp: Cdp, size: Size): Promise<void> {
   })
 }
 
-// «Статистика»: пустая → «Назад» телефона → партия «Монетки» → «Партий: 1» в трёх гаммах
+// «Статистика»: пустая → «Назад» телефона → партии «Монетки» до угаданного и «Забрать» → карточка «Монетки»
+// (партии, итог цветом, «лучшая серия: 1») в трёх гаммах
 async function stats(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Статистика — пустая', size, async () => {
@@ -346,31 +347,39 @@ async function stats(cdp: Cdp, size: Size): Promise<void> {
     await d.eval('history.back()')
     await d.waitText('Кладоискатель')
   })
-  await screen('Статистика — партия «Монетки»', size, async () => {
+  // Партии «Монетки» новым путём (Р-18): ставка 50, «Орёл» одним касанием; промах — партия окончена, бросаем
+  // снова; угадал — «Забрать 100». Итог: партий — промахов + 1, итог — 50 − 50 × промахов, лучшая серия — 1
+  let losses = 0
+  await screen('Статистика — партии «Монетки»', size, async () => {
     await d.click('Монетка')
-    await d.waitText('Поставить')
+    await d.waitText('Серия: 0')
     await d.click('50')
-    await d.waitText('Поставить 50')
-    await d.click('Поставить 50')
-    await d.waitText('Ставка 50 · выберите сторону')
-    await d.click('Орёл')
-    await d.waitText('Ещё раз')
+    while (!(await coinToss(d, 'Орёл'))) {
+      losses++
+      if (losses > 30) throw new Error('30 промахов подряд у «Монетки»')
+    }
+    await d.click('Забрать 100')
+    await d.waitText('Забрали 100')
+    await d.waitText('рекорд: 1')
     await d.click('← Игры')
     await d.waitText('Кладоискатель')
   })
+  const played = losses + 1
+  const net = 50 - 50 * losses
   for (const [id, label] of THEMES) {
-    await screen(`Статистика — после партии, гамма ${label}`, size, async () => {
+    await screen(`Статистика — после партий, гамма ${label}`, size, async () => {
       if (id !== 'night') await pickTheme(d, id, label)
       await d.click('Статистика')
-      await d.waitText('Партий: 1')
+      await d.waitText(`Партий: ${played}`)
       // Карточка «Монетки» (блэкджек в этом сценарии не играли — у него «ещё не играли» на месте)
       const coinCard = await d.eval<string>(
         `([...document.querySelectorAll('section.card')].find((s) => s.querySelector('h2')?.innerText.trim() === 'Монетка') || {}).innerText || ''`,
       )
-      if (!coinCard.includes('Партий: 1') || coinCard.includes('ещё не играли')) throw new Error(`после партии у «Монетки»: ${coinCard}`)
-      // Итог партии в 50: выигрыш — «+50» зелёным, проигрыш — «−50» красным
+      if (!coinCard.includes(`Партий: ${played}`) || !coinCard.includes('лучшая серия: 1')) throw new Error(`после партий у «Монетки»: ${coinCard}`)
+      // Итог: плюс — зелёным, минус — красным, ноль — без цвета
       const total = await d.eval<string>(`(document.querySelector('.gain, .loss') || {}).className + ' ' + (document.querySelector('.gain, .loss') || {}).innerText`)
-      if (total !== 'gain +50' && total !== 'loss −50') throw new Error(`итог партии не «+50» / «−50» цветом: ${total}`)
+      const want = net > 0 ? `gain +${chips(net)}` : net < 0 ? `loss −${chips(-net)}` : 'undefined undefined'
+      if (total !== want) throw new Error(`итог «Монетки» ${total}, а должно ${want}`)
       if (id === 'night') await d.measure()
       await d.shot(`${id}-07-statistika`)
       await d.click('← Главная')
@@ -424,45 +433,148 @@ async function settings(cdp: Cdp, size: Size): Promise<void> {
   })
 }
 
-// «Монетка»: ставка → перезагрузка (партия на месте, ставка снята) → «Назад» на главную (пометка на плитке) →
-// снова в игру → бросок → итог
+// Партия «Монетки» в хранилище: серия, брошена ли монета; окончено партий; кошелёк
+type CoinRecord = { stake: number; state: { bet: number; pot?: number; streak?: number; toss?: unknown } } | null
+
+async function coinNow(d: Device): Promise<{ game: CoinRecord; streak: number; toss: boolean; played: number; balance: number }> {
+  const game = await getRecord<CoinRecord>(d, 'game:coin')
+  const stats = await getRecord<{ played: number } | null>(d, 'stats:coin')
+  const wallet = await getRecord<{ balance: number } | null>(d, 'wallet')
+  return { game, streak: game?.state.streak ?? 0, toss: !!game?.state.toss, played: stats?.played ?? 0, balance: wallet?.balance ?? 1000 }
+}
+
+// Касание стороны в «Монетке» и показ броска: угадал — серия в записи партии выросла (монеты в записи уже нет),
+// нет — партия окончена (партий +1). Ответ — угадал ли; ждём и надписи итога, и конца анимаций
+async function coinToss(d: Device, label: string): Promise<boolean> {
+  const before = await coinNow(d)
+  await d.click(label)
+  const started = Date.now()
+  while (Date.now() - started < TIMEOUT) {
+    const now = await coinNow(d)
+    const won = now.streak > before.streak && !now.toss
+    if (won || now.played > before.played) {
+      await d.waitText(won ? '— +' : 'ставка проиграна')
+      await landed(d)
+      return won
+    }
+    await sleep(200)
+  }
+  throw new Error(`после касания «${label}» бросок не показан`)
+}
+
+// «Монетка» — в один экран без прокрутки на 390 × 740 (задача #14): низ карточки игры не ниже 740 px
+async function coinOneScreen(d: Device): Promise<void> {
+  if (d.size.width !== 390) return
+  const bottom = await d.eval<number>(`Math.round(document.querySelector('.coin-table').getBoundingClientRect().bottom + scrollY)`)
+  if (bottom > 740) throw new Error(`«Монетка» не в один экран 390 × 740: низ карточки — ${bottom} px`)
+}
+
+// «Монетка» (Р-18): выбор 50 → «Орёл» одним касанием (ставка снята один раз, бросок показан) → брошенная монета
+// в записи (угадана) и перезагрузка — тот же итог без нового броска, «На кону» → «Назад» (пометка на плитке) →
+// «Рискнуть ещё» → «Забрать» (кошелёк сходится, рекорд серии) → старая запись { bet } до Р-18 открывается
 async function coin(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Монетка — ставка', size, async () => {
     await d.goto()
     await d.waitText(`Фишки: ${CHIPS_1000}`)
     await d.click('Монетка')
-    await d.waitText('Поставить')
+    await d.waitText('Серия: 0 · рекорд: 0')
     await d.click('50')
-    await d.waitText('Поставить 50')
+    await waitTrue(d, `document.querySelector('button[aria-pressed="true"]')?.innerText.trim() === '50'`, 'выбрана ставка 50')
     await d.measure()
+    await coinOneScreen(d)
     await d.shot('night-02-monetka-stavka')
-    await d.click('Поставить 50')
-    await d.waitText('Ставка 50 · выберите сторону')
   })
-  await screen('Монетка — после перезагрузки', size, async () => {
-    await d.reload()
-    await d.waitText('Ставка 50 · выберите сторону')
+  await screen('Монетка — одно касание «Орёл»', size, async () => {
+    const won = await coinToss(d, 'Орёл')
+    const now = await coinNow(d)
+    if (now.balance !== 950) throw new Error(`фишек ${now.balance}, а должно 950: ставка снята не один раз`)
+    if (won) {
+      if (now.game?.stake !== 50 || now.game.state.pot !== 100) throw new Error(`партия после угаданного: ${JSON.stringify(now.game)}`)
+      await d.waitText('Выпал орёл — +100')
+      await d.waitText('На кону: 100')
+      await d.waitText('Серия: 1')
+    } else {
+      if (now.game) throw new Error(`после промаха партия осталась: ${JSON.stringify(now.game)}`)
+      await d.waitText('Выпала решка — ставка проиграна')
+      await d.waitText('Серия: 0')
+    }
     await d.waitText('Фишки: 950')
     await d.measure()
-    await d.shot('night-03-monetka-storona')
+    await d.shot('night-03-monetka-brosok')
+  })
+  await screen('Монетка — перезагрузка с брошенной монетой', size, async () => {
+    // Угаданный бросок второй ступени лесенки — записью партии: монета брошена, ещё не показана
+    await putRecord(d, 'game:coin', { stake: 50, state: { bet: 50, pot: 100, streak: 1, toss: { pick: 'tails', landed: 'tails' } } })
+    await d.reload()
+    await d.waitText('Выпала решка — +200')
+    await d.waitText('На кону: 200')
+    await d.waitText('Серия: 2')
+    await d.waitText('Фишки: 950')
+    const now = await coinNow(d)
+    if (JSON.stringify(now.game?.state) !== JSON.stringify({ bet: 50, pot: 200, streak: 2 })) {
+      throw new Error(`после показа брошенной монеты в записи: ${JSON.stringify(now.game)}`)
+    }
+    await landed(d)
+    await d.measure()
+    await coinOneScreen(d)
+    await d.shot('night-04-monetka-kon')
   })
   await screen('Главная — партия не закончена', size, async () => {
     await d.eval('history.back()')
     await d.waitText('партия не закончена')
     await d.waitText('Фишки: 950')
-    await d.shot('night-04-glavnaya-partiya')
+    await d.shot('night-05-glavnaya-partiya')
     await d.click('Монетка')
-    await d.waitText('Ставка 50 · выберите сторону')
+    await d.waitText('На кону: 200')
   })
-  await screen('Монетка — итог', size, async () => {
-    await d.click('Орёл')
-    await d.waitText('Ещё раз')
-    const won = await d.eval<boolean>('document.body.innerText.includes("Выпал орёл — +100")')
-    if (!won) await d.waitText('Выпала решка — ставка проиграна')
-    await d.waitText(won ? 'Фишки: 1 050' : 'Фишки: 950')
+  await screen('Монетка — «Рискнуть ещё»', size, async () => {
+    const won = await coinToss(d, 'Рискнуть ещё: Орёл')
+    const now = await coinNow(d)
+    if (now.balance !== 950) throw new Error(`фишек ${now.balance}, а должно 950: «Рискнуть» трогает кошелёк`)
+    if (won) {
+      await d.waitText('Выпал орёл — +400')
+      await d.waitText('На кону: 400')
+      await d.waitText('Серия: 3')
+    } else {
+      await d.waitText('Выпала решка — ставка проиграна')
+      await d.waitText('Серия: 0 · рекорд: 2')
+    }
     await d.measure()
-    await d.shot('night-05-monetka-itog')
+    await d.shot('night-06-monetka-risk')
+  })
+  await screen('Монетка — «Забрать»', size, async () => {
+    const before = await coinNow(d)
+    await putRecord(d, 'game:coin', { stake: 50, state: { bet: 50, pot: 400, streak: 3 } })
+    await d.reload()
+    await d.waitText('На кону: 400')
+    await d.click('Забрать 400')
+    await d.waitText('Забрали 400')
+    // Число фишек на экране — с неразрывным пробелом тысяч (chips), как «Фишки: 1 050»
+    await d.waitText(`Фишки: ${chips(before.balance + 400)}`)
+    await d.waitText('Серия: 0 · рекорд: 3')
+    const now = await coinNow(d)
+    const stats = await getRecord<{ bestStreak?: number } | null>(d, 'stats:coin')
+    if (now.balance !== before.balance + 400) throw new Error(`фишек ${now.balance}, а должно ${before.balance + 400}`)
+    if (now.game) throw new Error(`после «Забрать» партия осталась: ${JSON.stringify(now.game)}`)
+    if (stats?.bestStreak !== 3) throw new Error(`рекорд серии в статистике ${stats?.bestStreak}, а не 3`)
+    await landed(d)
+    await d.measure()
+    await d.shot('night-07-monetka-zabrali')
+  })
+  await screen('Монетка — старая запись { bet }', size, async () => {
+    const before = await coinNow(d)
+    await putRecord(d, 'game:coin', { stake: 50, state: { bet: 50 } })
+    await d.reload()
+    await d.waitText('Ставка 50 · выберите сторону')
+    await d.measure()
+    await d.shot('night-08-monetka-staraya')
+    const won = await coinToss(d, 'Орёл')
+    const now = await coinNow(d)
+    if (now.balance !== before.balance) throw new Error(`фишек ${now.balance}, а должно ${before.balance}: ставка старой записи снята ещё раз`)
+    if (won && JSON.stringify(now.game?.state) !== JSON.stringify({ bet: 50, pot: 100, streak: 1 })) {
+      throw new Error(`после угаданного по старой записи: ${JSON.stringify(now.game)}`)
+    }
   })
 }
 
@@ -928,7 +1040,11 @@ type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Pr
 
 const SCENARIOS: Scenario[] = [
   { name: 'home', about: 'главная в трёх гаммах (гамма — через «Настройки»)', run: home },
-  { name: 'coin', about: '«Монетка»: ставка, перезагрузка, «Назад», бросок', run: coin },
+  {
+    name: 'coin',
+    about: '«Монетка»: «Орёл» одним касанием, перезагрузка с брошенной монетой, «Назад», «Рискнуть ещё», «Забрать», старая запись',
+    run: coin,
+  },
   {
     name: 'blackjack',
     about:
@@ -940,7 +1056,7 @@ const SCENARIOS: Scenario[] = [
     about: 'рулетка: ставки, окно «Ваши ставки», колесо, итог, «Настройки стола», перезагрузка во время вращения',
     run: roulette,
   },
-  { name: 'stats', about: '«Статистика»: пустая, «Назад», после партии «Монетки» в трёх гаммах', run: stats },
+  { name: 'stats', about: '«Статистика»: пустая, «Назад», после партий «Монетки» (лучшая серия) в трёх гаммах', run: stats },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
 ]
 
