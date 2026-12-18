@@ -37,6 +37,17 @@ export const TREASURE_LAND_MIN = 0.55
 export const TREASURE_LAND_MAX = 0.65
 export const TREASURE_EDGE_LAND = 0.25
 
+// Архипелаг (Р-23 п. 2, человек 18.12): островов по площади карты — до 36 клеток 2, до 100 — 2–3, больше — 3–4
+// (число внутри диапазона — от зерна). Острова не касаются друг друга даже углом; каждый — не меньше
+// TREASURE_ISLAND_MIN клеток. Не сложились за TREASURE_ISLAND_TRIES попыток — островов на один меньше, до одного
+export const TREASURE_ISLANDS_BY_AREA: readonly { upTo: number; min: number; max: number }[] = [
+  { upTo: 36, min: 2, max: 2 },
+  { upTo: 100, min: 2, max: 3 },
+  { upTo: Infinity, min: 3, max: 4 },
+]
+export const TREASURE_ISLAND_MIN = 4
+export const TREASURE_ISLAND_TRIES = 8
+
 // Мины: доля клеток суши (округление, не меньше одной); «нет» — без мин (Р-23, человек 18.12). «Много» на картах
 // больше TREASURE_BIG_CELLS клеток — TREASURE_MINES_MANY_BIG; долю даёт mineShareOf (rules.ts)
 export const TREASURE_MINES = { none: 0, few: 0.08, many: 0.15 } as const
@@ -52,9 +63,12 @@ export const TREASURE_GOLD = { none: 0.55, few: 0.4, many: 0.35 } as const
 export const TREASURE_SILENT = 0.25
 export const TREASURE_HINT_TRIES = 10
 
-// Версия правил в записи партии и в варианте рекорда: поднялась — незаконченная партия прежней версии
-// сбрасывается, рекорды прежней версии — отдельно, с пометкой «(прежние правила)». 2 — одна подсказка в клетке
-export const TREASURE_RULES = 2
+// Версия правил в записи партии: поднялась — незаконченная партия прежней версии сбрасывается.
+// 2 — одна подсказка в клетке; 3 — архипелаг с причалами
+export const TREASURE_RULES = 3
+// Версия правил в варианте рекорда: рекорды прежней версии — отдельно, с пометкой «(прежние правила)». Архипелаг
+// рекорды ещё раз не делит (человек 18.12) — та же 2, что у одной подсказки
+export const TREASURE_RECORD_RULES = 2
 
 // Жизни и штраф за подрыв: ходов сверх самой раскопки; «на время» — секунд
 export const TREASURE_LIVES = 3

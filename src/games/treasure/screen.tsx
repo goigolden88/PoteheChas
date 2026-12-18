@@ -87,7 +87,7 @@ function restore(saved: unknown): Play | null {
   const r = parseTreasure(saved)
   if (!r) return null
   const { board } = r.round
-  const island: Island = { cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures }
+  const island: Island = { cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures, piers: board.piers }
   return { seed: r.seed, setup: r.setup, share: r.share, island, round: r.round, par: r.par, marks: r.marks, hints: r.hints, ms: r.ms }
 }
 

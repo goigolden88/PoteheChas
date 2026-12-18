@@ -1,10 +1,10 @@
 // «Кладоискатель» (Р-23): пробник правил — симуляция на настоящем коде (makeIsland, placeMines, solve, hintsOf —
 // импортом, своих копий правил нет: острова, бонусы и прочее следующих задач попадают в пробу сами). Чистая
-// функция: карты-варианты × зёрна → строка на вариант (тупики, перестройки узора, мины, норма, время, доли
+// функция: карты-варианты × зёрна → строка на вариант (острова и причалы, тупики, перестройки узора, мины, норма, время, доли
 // подсказок). Печатает таблицу тест src/games/treasure/sim.test.ts: npm test -- sim.
 import { seeded } from '../../random'
 import { TREASURE_SIZES } from './config'
-import { makeIsland, mineCount, newSeed, placeMines, specOf, type MapSpec, type Ready } from './island'
+import { islandsOf, makeIsland, mineCount, newSeed, placeMines, specOf, type MapSpec, type Ready } from './island'
 import { defaultTreasures, hintsOf, maxTreasures, minesNear, type Mines, type Setup } from './rules'
 import { solve } from './solver'
 
@@ -15,6 +15,8 @@ export type SimCase = { cols: number; rows: number; mines: Mines; treasures: num
 export type SimRow = {
   карта: string // «9×9 мало 3»
   зёрен: number
+  островов: number // связных частей суши (по восьми соседям), в среднем
+  причалов: number // в среднем — столько же, сколько островов
   тупиков: number // makeBoard бросил или решатель не прошёл готовую карту
   перестроек: number // попыток узора сверх первой, в среднем
   запасной: number // % карт с запасным узором
@@ -82,8 +84,12 @@ export function simulate(options: SimOptions = {}): SimRow[] {
     let goldByMine = 0
     let calm = 0
     let calmGold = 0
+    let parts = 0
+    let piers = 0
     for (const seed of seeds) {
       const island = makeIsland(seed, spec)
+      parts += islandsOf(island.land, island.cols, island.rows).length
+      piers += island.piers.length
       const land = island.land.flatMap((ok, cell) => (ok ? [cell] : []))
       const first = land[seed % land.length]
       const started = performance.now()
@@ -131,6 +137,8 @@ export function simulate(options: SimOptions = {}): SimRow[] {
     return {
       карта: `${c.cols}×${c.rows} ${MINES_WORD[c.mines]} ${c.treasures}`,
       зёрен: seeds.length,
+      островов: round1(parts / seeds.length),
+      причалов: round1(piers / seeds.length),
       тупиков: dead,
       перестроек: ran ? round1(rebuilds / ran) : 0,
       запасной: percent(fallback, ran),

@@ -14,6 +14,7 @@ describe('пробник правил', () => {
         const withMines = DEFAULT_CASES[i].mines !== 'none'
         const at = `${row.карта}: ${JSON.stringify(row)}`
         expect(row.тупиков, at).toBe(0)
+        expect(row.причалов, at).toBe(row.островов) // причал — на каждом острове (Р-23 п. 2)
         expect(row.запасной, at).toBeLessThanOrEqual(5)
         expect(row.мсСред, at).toBeLessThanOrEqual(150)
         expect(row.золотые, at).toBeGreaterThan(0)

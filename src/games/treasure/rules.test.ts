@@ -6,6 +6,7 @@ import {
   TREASURE_HINT_SECONDS,
   TREASURE_LIVES,
   TREASURE_MINES,
+  TREASURE_RECORD_RULES,
   TREASURE_RULES,
   TREASURE_SIZES,
 } from './config'
@@ -55,6 +56,7 @@ function board(rows: string[], pattern: { empty?: number[]; silent?: number[] } 
     rows: rows.length,
     land: cells.map((ch) => ch !== '~'),
     treasures: cells.flatMap((ch, i) => (ch === 'T' ? [i] : [])),
+    piers: [],
     gold: cells.map((_, i) => !pattern.empty?.includes(i)),
     silent: cells.map((_, i) => !!pattern.silent?.includes(i)),
     mines: cells.flatMap((ch, i) => (ch === 'M' ? [i] : [])),
@@ -240,7 +242,7 @@ describe('вариант рекорда (Р-22)', () => {
   const base: Setup = { mode: 'moves', cols: 9, rows: 9, treasures: 3, mines: 'few', helper: false }
 
   it('«режим · размер · кладов · мины · помощник» и метка правил в конце (Р-23)', () => {
-    const tag = ` #${TREASURE_RULES}`
+    const tag = ` #${TREASURE_RECORD_RULES}`
     expect(variant(base)).toBe('на ходы · 9×9 · 3 клада · мины мало' + tag)
     expect(variant({ ...base, helper: true })).toBe('на ходы · 9×9 · 3 клада · мины мало · с помощником' + tag)
     expect(variant({ mode: 'time', cols: 12, rows: 16, treasures: 10, mines: 'many', helper: true })).toBe(
@@ -255,8 +257,15 @@ describe('вариант рекорда (Р-22)', () => {
     expect(variant(base)).not.toBe(old)
     expect(variantLabel(variant(base))).toBe(old)
     expect(variantLabel(old)).toBe(old + ' (прежние правила)')
-    expect(variantLabel(old + ` #${TREASURE_RULES - 1}`)).toBe(old + ' (прежние правила)')
+    expect(variantLabel(old + ` #${TREASURE_RECORD_RULES - 1}`)).toBe(old + ' (прежние правила)')
     expect(variantLabel(old + ' · с помощником')).toBe(old + ' · с помощником (прежние правила)')
+  })
+
+  it('архипелаг (версия правил 3) рекорды ещё раз не делит: ключ — метка #2, как у одной подсказки', () => {
+    expect(TREASURE_RULES).toBe(3)
+    expect(TREASURE_RECORD_RULES).toBe(2)
+    expect(variant(base)).toBe('на ходы · 9×9 · 3 клада · мины мало #2')
+    expect(variantLabel('на ходы · 9×9 · 3 клада · мины мало #2')).toBe('на ходы · 9×9 · 3 клада · мины мало')
   })
 
   it('варианты раздельны: режим, размер, клады, мины, помощник дают разные строки', () => {

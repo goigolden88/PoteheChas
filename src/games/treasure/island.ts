@@ -1,7 +1,7 @@
-// «Кладоискатель» (Р-10, Р-21, Р-23): карта по зерну. Остров и клады — от зерна карты (одно зерно — одна суша
-// и те же клады на любом устройстве: seeded, Р-03). После первой раскопки — узор подсказок (какая клетка без мин
-// рядом золотая, какая у мины немая — от зерна, номера клетки и номера попытки узора) и мины (от зерна и её
-// клетки: не в ней, не в восьми соседних, не в кладе). Узор проверяет решатель (solver.ts) без мин, не зная, что
+// «Кладоискатель» (Р-10, Р-21, Р-23): карта по зерну. Архипелаг, причалы и клады — от зерна карты (одно зерно —
+// одна суша, те же причалы и клады на любом устройстве: seeded, Р-03). После первой раскопки — узор подсказок
+// (какая клетка без мин рядом золотая, какая у мины немая — от зерна, номера клетки и номера попытки узора) и мины
+// (от зерна и её клетки: не в ней, не в восьми соседних, не в причалах и вокруг них, не в кладе). Узор проверяет решатель (solver.ts) без мин, не зная, что
 // их нет: застрял — следующая попытка узора; TREASURE_HINT_TRIES попыток не хватило — запасной узор (немых нет,
 // все золотые — проходится всегда). Затем мины: решатель не прошёл — мины заново со следующим зерном;
 // TREASURE_MINE_TRIES попыток не хватило — одной миной меньше (без мин годный узор уже пройден — генерация
@@ -16,6 +16,9 @@ import {
   TREASURE_EDGE_LAND,
   TREASURE_GOLD,
   TREASURE_HINT_TRIES,
+  TREASURE_ISLAND_MIN,
+  TREASURE_ISLAND_TRIES,
+  TREASURE_ISLANDS_BY_AREA,
   TREASURE_LAND_MAX,
   TREASURE_LAND_MIN,
   TREASURE_LIVES,
@@ -27,6 +30,7 @@ import {
   TREASURE_SILENT,
 } from './config'
 import {
+  around,
   canDig,
   defaultTreasures,
   lives,
@@ -43,7 +47,7 @@ import {
   type Round,
   type Setup,
 } from './rules'
-import { firstZone, solve } from './solver'
+import { safeZone, solve } from './solver'
 
 // Что задаёт карту: размер, кладов, доля мин от суши, попыток разложить мины; узор подсказок — доля золотых
 // среди клеток без мин рядом, доля немых среди клеток у мин, попыток узора
@@ -84,7 +88,7 @@ export function specOf(setup: Setup, share: number = mineShareOf(setup.mines, se
 
 export const DEFAULT_SPEC: MapSpec = specOf(DEFAULT_SETUP)
 
-// Остров до первой раскопки: суша и клады; узора подсказок и мин ещё нет
+// Карта до первой раскопки: суша, клады и причалы; узора подсказок и мин ещё нет
 export type Island = Omit<Board, 'mines' | 'gold' | 'silent'>
 
 // Узор подсказок карты: золотые и немые клетки
@@ -105,47 +109,178 @@ export function mix(...parts: number[]): number {
   return h
 }
 
-// Остров: суша растёт от середины карты шагами в случайную сторону от случайной клетки суши (так она связная
-// и неровная), пока не наберёт долю от TREASURE_LAND_MIN до TREASURE_LAND_MAX; клетка у края карты становится
-// сушей реже (TREASURE_EDGE_LAND) — вокруг острова море. Клады — случайные клетки суши
+// Островов на карте cols × rows (Р-23 п. 2): диапазон по площади (TREASURE_ISLANDS_BY_AREA)
+export function islandRange(cols: number, rows: number): { min: number; max: number } {
+  const area = cols * rows
+  const step = TREASURE_ISLANDS_BY_AREA.find((s) => area <= s.upTo) ?? TREASURE_ISLANDS_BY_AREA[TREASURE_ISLANDS_BY_AREA.length - 1]
+  return { min: step.min, max: step.max }
+}
+
+// Острова — связные части суши по восьми соседям (клетки каждого — по порядку); по порядку первой клетки
+export function islandsOf(land: readonly boolean[], cols: number, rows: number): number[][] {
+  const seen = new Array<boolean>(land.length).fill(false)
+  const out: number[][] = []
+  for (let c = 0; c < land.length; c++) {
+    if (!land[c] || seen[c]) continue
+    const part: number[] = []
+    const queue = [c]
+    seen[c] = true
+    while (queue.length) {
+      const cell = queue.pop()!
+      part.push(cell)
+      for (const n of around(cell, cols, rows)) {
+        if (land[n] && !seen[n]) {
+          seen[n] = true
+          queue.push(n)
+        }
+      }
+    }
+    out.push(part.sort((a, b) => a - b))
+  }
+  return out
+}
+
+const STEPS: readonly [number, number][] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+]
+// Стартов острова: из стольких случайных клеток берётся самая дальняя от уже взятых
+const START_SAMPLES = 8
+// Отказов клетке у края подряд — после стольких клетка у края берётся (чтобы рост не стоял)
+const EDGE_REFUSALS = 100
+
+// K островов по зерну: старты — подальше друг от друга (лучшая из START_SAMPLES случайных клеток не у края);
+// затем каждый остров растёт до TREASURE_ISLAND_MIN клеток, потом — случайный остров на шаг, пока суши не
+// станет target. Шаг: случайная клетка острова и сторона (так остров связный и неровный); клетка годится, если
+// море и среди восьми её соседей нет чужого острова (острова не касаются даже углом); у края карты — реже
+// (TREASURE_EDGE_LAND). Остров, которому расти некуда, стоит. Не сложилось (старт не нашёлся, остров не дорос до
+// наименьшего, суши не набралось) — null
+function growArchipelago(random: RandomBytes, cols: number, rows: number, k: number, target: number): number[][] | null {
+  const total = cols * rows
+  const owner = new Array<number>(total).fill(-1)
+  const islands: number[][] = []
+  const edge = (c: number) => {
+    const x = c % cols
+    const y = Math.floor(c / cols)
+    return x === 0 || y === 0 || x === cols - 1 || y === rows - 1
+  }
+  const foreign = (c: number, i: number) => around(c, cols, rows).some((n) => owner[n] !== -1 && owner[n] !== i)
+  const far = (a: number, b: number) => Math.max(Math.abs((a % cols) - (b % cols)), Math.abs(Math.floor(a / cols) - Math.floor(b / cols)))
+
+  const inner = Array.from({ length: total }, (_, c) => c).filter((c) => !edge(c))
+  const pool = inner.length ? inner : Array.from({ length: total }, (_, c) => c)
+  for (let i = 0; i < k; i++) {
+    let best = -1
+    let bestFar = -1
+    for (let s = 0; s < START_SAMPLES; s++) {
+      const c = pool[randomBelow(pool.length, random)]
+      if (owner[c] !== -1 || foreign(c, i)) continue
+      const d = islands.length ? Math.min(...islands.map((isl) => far(c, isl[0]))) : total
+      if (d > bestFar) {
+        best = c
+        bestFar = d
+      }
+    }
+    if (best < 0) return null
+    owner[best] = i
+    islands.push([best])
+  }
+
+  let land = k
+  const grow = (i: number): boolean => {
+    const options: number[] = []
+    for (const from of islands[i]) {
+      for (const [dx, dy] of STEPS) {
+        const x = (from % cols) + dx
+        const y = Math.floor(from / cols) + dy
+        if (x < 0 || x >= cols || y < 0 || y >= rows) continue
+        const c = y * cols + x
+        if (owner[c] === -1 && !foreign(c, i)) options.push(c)
+      }
+    }
+    if (!options.length) return false
+    const edgeChance = Math.round(TREASURE_EDGE_LAND * 1000)
+    for (let refused = 0; ; refused++) {
+      const c = options[randomBelow(options.length, random)]
+      if (edge(c) && refused < EDGE_REFUSALS && randomBelow(1000, random) >= edgeChance) continue
+      owner[c] = i
+      islands[i].push(c)
+      land++
+      return true
+    }
+  }
+
+  for (let size = 1; size < TREASURE_ISLAND_MIN; size++) {
+    for (let i = 0; i < k; i++) if (!grow(i)) return null
+  }
+  const live = islands.map((_, i) => i)
+  while (land < target) {
+    if (!live.length) return null
+    const at = randomBelow(live.length, random)
+    if (!grow(live[at])) live.splice(at, 1)
+  }
+  return islands
+}
+
+// Сколько кладов на каждом острове (Р-23 п. 2): кладов не больше островов — по одному на случайных островах;
+// больше — каждому поровну, лишние — островам покрупнее (при равных — по порядку)
+export function treasureShares(sizes: readonly number[], treasures: number, random: RandomBytes): number[] {
+  const k = sizes.length
+  const shares = new Array<number>(k).fill(0)
+  if (treasures <= k) {
+    for (const i of shuffle(sizes.map((_, i) => i), random).slice(0, treasures)) shares[i] = 1
+    return shares
+  }
+  const base = Math.floor(treasures / k)
+  const bigger = sizes.map((_, i) => i).sort((a, b) => sizes[b] - sizes[a] || a - b)
+  bigger.forEach((i, rank) => (shares[i] = base + (rank < treasures % k ? 1 : 0)))
+  return shares
+}
+
+// Архипелаг (Р-23 п. 2): доля суши — от TREASURE_LAND_MIN до TREASURE_LAND_MAX, как у прежнего острова;
+// островов K — по площади (islandRange, K внутри диапазона — от зерна); не сложились за TREASURE_ISLAND_TRIES
+// попыток — на один меньше, до одного. На каждом острове — причал: случайная клетка берега (рядом море или край
+// карты); клады — по островам (treasureShares), на острове — случайные клетки мимо причала
 export function makeIsland(seed: number, spec: MapSpec = DEFAULT_SPEC): Island {
   const { cols, rows } = spec
   const random = seeded(seed)
   const total = cols * rows
   const span = Math.round((TREASURE_LAND_MAX - TREASURE_LAND_MIN) * total)
   const target = Math.min(total, Math.ceil(TREASURE_LAND_MIN * total) + randomBelow(span + 1, random))
-  const land: boolean[] = new Array<boolean>(total).fill(false)
-  const cells: number[] = []
-  const start = Math.floor(rows / 2) * cols + Math.floor(cols / 2)
-  land[start] = true
-  cells.push(start)
-  const edgeChance = Math.round(TREASURE_EDGE_LAND * 1000)
-  const steps: [number, number][] = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ]
-  while (cells.length < target) {
-    const from = cells[randomBelow(cells.length, random)]
-    const [dx, dy] = steps[randomBelow(4, random)]
-    const x = (from % cols) + dx
-    const y = Math.floor(from / cols) + dy
-    if (x < 0 || x >= cols || y < 0 || y >= rows) continue
-    const c = y * cols + x
-    if (land[c]) continue
-    const edge = x === 0 || y === 0 || x === cols - 1 || y === rows - 1
-    if (edge && randomBelow(1000, random) >= edgeChance) continue
-    land[c] = true
-    cells.push(c)
+  const range = islandRange(cols, rows)
+  const wanted = range.min + randomBelow(range.max - range.min + 1, random)
+  for (let k = wanted; k >= 1; k--) {
+    for (let attempt = 0; attempt < TREASURE_ISLAND_TRIES; attempt++) {
+      const islands = growArchipelago(random, cols, rows, k, target)
+      if (!islands) continue
+      const shares = treasureShares(
+        islands.map((isl) => isl.length),
+        spec.treasures,
+        random,
+      )
+      if (islands.some((isl, i) => isl.length - 1 < shares[i])) continue
+      const land = new Array<boolean>(total).fill(false)
+      for (const isl of islands) for (const c of isl) land[c] = true
+      const coast = (c: number) => STEPS.some(([dx, dy]) => {
+        const x = (c % cols) + dx
+        const y = Math.floor(c / cols) + dy
+        return x < 0 || x >= cols || y < 0 || y >= rows || !land[y * cols + x]
+      })
+      const piers: number[] = []
+      const treasures: number[] = []
+      islands.forEach((isl, i) => {
+        const shore = isl.filter(coast)
+        const pier = shore[randomBelow(shore.length, random)]
+        piers.push(pier)
+        treasures.push(...shuffle(isl.filter((c) => c !== pier), random).slice(0, shares[i]))
+      })
+      return { cols, rows, land, treasures: treasures.sort((a, b) => a - b), piers: piers.sort((a, b) => a - b) }
+    }
   }
-  const treasures = shuffle(
-    land.flatMap((ok, c) => (ok ? [c] : [])),
-    random,
-  )
-    .slice(0, spec.treasures)
-    .sort((a, b) => a - b)
-  return { cols, rows, land, treasures }
+  // Один остров растёт всегда (соседей у него нет, до target суши хватает места) — сюда не дойти
+  throw new Error('суша не сложилась')
 }
 
 // Сколько мин по доле суши: округление, не меньше одной
@@ -193,11 +328,11 @@ export function choosePattern(island: Island, seed: number, first: number, spec:
 export type Ready = { board: Board; par: number; pattern: number | null }
 
 // После первой раскопки: узор подсказок (choosePattern), затем мины — от зерна карты, клетки first, числа мин
-// и номера попытки; карта проходит решателем — готово, иначе следующая попытка; попытки кончились — одной миной
+// и номера попытки; не в safeZone (первая раскопка и причалы с соседями) и не в кладах; карта проходит решателем — готово, иначе следующая попытка; попытки кончились — одной миной
 // меньше. Номер попытки узора выводится заново из зерна и первой раскопки — в запись партии не пишется
 export function placeMines(island: Island, seed: number, first: number, spec: MapSpec = DEFAULT_SPEC): Ready {
   const { pattern, attempt: patternAttempt } = choosePattern(island, seed, first, spec)
-  const zone = new Set(firstZone(first, island.cols, island.rows))
+  const zone = new Set(safeZone(island, first))
   const free = island.land.flatMap((ok, c) => (ok && !zone.has(c) && !island.treasures.includes(c) ? [c] : []))
   for (let count = Math.min(mineCount(island, spec.mineShare), free.length); count >= 0; count--) {
     for (let attempt = 0; attempt < Math.max(1, spec.tries); attempt++) {

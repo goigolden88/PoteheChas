@@ -4,7 +4,7 @@
 // |dx| + |dy| до ближайшего ненайденного клада, море не мешает) или пусто — по узору карты. Клад — сундук,
 // с маленьким красным K, если рядом мины. Нашёлся клад — «до клада» прежних раскопок считаются по оставшимся.
 // Подрыв — минус жизнь и штраф ходов; жизни кончились — партия проиграна. Все клады найдены — победа.
-// Карту (сушу, клады, узор подсказок, мины) строит src/games/treasure/island.ts, здесь она дана.
+// Карту (архипелаг с причалами, клады, узор подсказок, мины) строит src/games/treasure/island.ts, здесь она дана.
 // Р-22: выбор карты (режим, размер, клады, мины, «Помощник»), счёт «на время», цена подсказки, пометки.
 import {
   TREASURE_BIG_CELLS,
@@ -20,7 +20,7 @@ import {
   TREASURE_MINES,
   TREASURE_MINES_MANY_BIG,
   TREASURE_PER_LAND,
-  TREASURE_RULES,
+  TREASURE_RECORD_RULES,
 } from './config'
 
 export type Board = {
@@ -28,6 +28,7 @@ export type Board = {
   rows: number
   land: boolean[] // суша — true, море — false; длина cols × rows
   treasures: number[] // клетки кладов
+  piers: number[] // причалы — по одному на остров (Р-23 п. 2): видны до первой раскопки, вокруг мин нет; клада нет
   gold: boolean[] // узор подсказок: клетка без мин рядом — «до клада» (true) или пусто (false)
   silent: boolean[] // узор подсказок: клетка у мины — пусто (true, немая) или «мин рядом» (false)
   mines: number[] // клетки мин (раскладываются после первой раскопки)
@@ -212,14 +213,15 @@ export function variant(setup: Setup): string {
   const { mode, cols, rows, treasures, mines, helper } = setup
   const parts = [mode === 'time' ? TIME_VARIANT : 'на ходы', `${cols}×${rows}`, `${treasures} ${plural(treasures, 'клад', 'клада', 'кладов')}`, MINES_WORD[mines]]
   if (helper) parts.push('с помощником')
-  return parts.join(' · ') + rulesTag(TREASURE_RULES)
+  return parts.join(' · ') + rulesTag(TREASURE_RECORD_RULES)
 }
 
-// Вариант рекорда для «Статистики»: нынешние правила — без метки; прежние — с пометкой «(прежние правила)»
+// Вариант рекорда для «Статистики»: нынешние правила — без метки; прежние — с пометкой «(прежние правила)».
+// Метка — версия рекордов TREASURE_RECORD_RULES (архипелаг рекорды ещё раз не делит)
 export function variantLabel(key: string): string {
   const tag = RULES_TAG.exec(key)
   const bare = tag ? key.slice(0, tag.index) : key
-  return tag && Number(tag[1]) === TREASURE_RULES ? bare : `${bare} (прежние правила)`
+  return tag && Number(tag[1]) === TREASURE_RECORD_RULES ? bare : `${bare} (прежние правила)`
 }
 
 // Наибольшее число кладов на карте cols × rows: суша — не меньше TREASURE_LAND_MIN клеток, кладов —
