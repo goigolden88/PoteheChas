@@ -65,6 +65,8 @@
   --tr-frame: #ff9e94;
   --tr-hint: #f6e27a;
   --tr-flag: #ff6b5e;
+  /* Отзыв: «Спасибо, отправлено» */
+  --sent: #3ecf7a;
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 18px;
@@ -129,6 +131,7 @@
   --tr-frame: #ff9e94;
   --tr-hint: #f6e27a;
   --tr-flag: #ff6b5e;
+  --sent: #3ecf7a;
   color-scheme: dark;
 }
 
@@ -187,6 +190,7 @@
   --tr-frame: #8a1007;
   --tr-hint: #ffe14d;
   --tr-flag: #c0392b;
+  --sent: #147a3a;
   color-scheme: light;
 }
 
@@ -300,6 +304,110 @@ button.primary {
   height: 1.5rem;
   margin: 0;
   accent-color: var(--accent);
+}
+
+/* ─── Отзыв внизу «Настроек» (Р-23) ─────────────────────────────────────────── */
+.feedback-open {
+  display: block;
+  width: 100%;
+  margin: 12px 0;
+}
+
+.field-label {
+  display: block;
+  margin: 14px 0 6px;
+  font-weight: 600;
+}
+
+/* Поля — во всю ширину карточки, не ниже 44 px; край — от 3 : 1 к карточке */
+.field {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--muted);
+  border-radius: 10px;
+}
+
+textarea.field {
+  resize: vertical;
+}
+
+.field:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.field-count {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+  text-align: right;
+}
+
+/* Ловушка для ботов: вне экрана, места не занимает */
+.feedback-trap {
+  position: absolute;
+  left: -100vw;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+/* Итог отправки: пусто — без места; «Спасибо, отправлено» — цветом гаммы, отказ — красным */
+.feedback-reply {
+  margin: 0;
+  font-weight: 600;
+}
+
+.feedback-reply:not(:empty) {
+  margin: 8px 0;
+}
+
+.feedback-reply.sent {
+  color: var(--sent);
+}
+
+.feedback-reply.failed {
+  color: var(--red);
+}
+
+.feedback-note {
+  margin: 8px 0;
+  font-size: 0.85rem;
+}
+
+/* «Что приложится»: строка-заголовок под палец; значения — переносом, браузер длинный */
+.feedback-meta > summary {
+  min-height: 44px;
+  padding: 10px 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.feedback-meta dl {
+  margin: 4px 0 0;
+}
+
+.feedback-meta dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+
+.feedback-meta dt {
+  color: var(--muted);
+}
+
+.feedback-meta dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* Плитки игр на главной: столько в ряд, сколько влезает плиток не уже самого длинного названия

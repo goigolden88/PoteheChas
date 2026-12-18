@@ -55,3 +55,15 @@ export const ROULETTE_BALL_RIDE_MS = 700 // шарик лёг в лунку — 
 export const ROULETTE_SHOW_MS = 800 // колесо встало — столько мс число видно крупным планом, потом итог на поле
 export const ROULETTE_CLOSE_FADE = 250 // крупный план появляется и уходит, мс
 export const ROULETTE_HISTORY = 20 // последних выпавших чисел над полем
+
+// Отзывы (Р-23, задача #18): форма «Сообщить об ошибке или идее» в «Настройках» шлёт отзыв общему Воркеру
+// отзывов `otzyv` (Cloudflare), тот заводит issue в приватном репо владельца. Единственный запрос приложения
+// в сеть — только по нажатию «Отправить». Адрес — только здесь; Воркер принимает лишь с goigolden88.github.io
+export const FEEDBACK_URL = 'https://otzyv.goigolden88.workers.dev/feedback'
+export const FEEDBACK_TIMEOUT_MS = 15000 // ответа нет столько — отмена, как нет сети
+// Пределы — как у Воркера: текст после обрезки пробелов по краям — от 3 до 2000 знаков, подпись — 60,
+// каждое сведение `meta` — 200
+export const FEEDBACK_TEXT_MIN = 3
+export const FEEDBACK_TEXT_MAX = 2000
+export const FEEDBACK_NAME_MAX = 60
+export const FEEDBACK_META_MAX = 200
