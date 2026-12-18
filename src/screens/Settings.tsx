@@ -1,7 +1,8 @@
 // «Настройки»: общее для всего приложения — «Оформление» (гамма, Р-13) и галочка «Анимации» (Р-17).
-// Настройки отдельной игры — на её экране
+// Настройки отдельной игры — на её экране. Внизу — «Сообщить об ошибке или идее» (Р-26)
 import { useState } from 'react'
 import { motionEnabled, saveMotion } from '../anim/motion'
+import { FeedbackCard } from './FeedbackCard'
 import { ThemeCard } from './ThemeCard'
 
 export function Settings({ onLeave }: { onLeave: () => void }) {
@@ -16,6 +17,7 @@ export function Settings({ onLeave }: { onLeave: () => void }) {
       <ThemeCard />
       <MotionCard />
       <p className="muted">Настройки игр — внутри каждой игры.</p>
+      <FeedbackCard />
     </main>
   )
 }
