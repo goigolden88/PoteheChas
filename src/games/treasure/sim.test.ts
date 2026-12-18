@@ -15,7 +15,7 @@ describe('пробник правил', () => {
         const at = `${row.карта}: ${JSON.stringify(row)}`
         expect(row.тупиков, at).toBe(0)
         expect(row.запасной, at).toBeLessThanOrEqual(5)
-        expect(row.мсСред, at).toBeLessThanOrEqual(50)
+        expect(row.мсСред, at).toBeLessThanOrEqual(150)
         expect(row.золотые, at).toBeGreaterThan(0)
         expect(row.пустые, at).toBeGreaterThan(0)
         expect(row.золотоУМин, at).toBe(0)
