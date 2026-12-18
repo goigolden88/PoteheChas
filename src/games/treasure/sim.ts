@@ -26,6 +26,7 @@ export type SimRow = {
   пустые: number
   красные: number
   немые: number // % немых среди раскопанных решателем клеток у мин (без кладов)
+  золотоДоски: number // % золотых среди всех клеток суши без мин рядом (без кладов) на готовых картах
   золотоУМин: number // золотых клеток у мины — должно быть 0
 }
 
@@ -79,6 +80,8 @@ export function simulate(options: SimOptions = {}): SimRow[] {
     let byMine = 0
     let silent = 0
     let goldByMine = 0
+    let calm = 0
+    let calmGold = 0
     for (const seed of seeds) {
       const island = makeIsland(seed, spec)
       const land = island.land.flatMap((ok, cell) => (ok ? [cell] : []))
@@ -108,6 +111,11 @@ export function simulate(options: SimOptions = {}): SimRow[] {
       wanted += mineCount(island, spec.mineShare)
       par += ready.par
       const mines = new Set(board.mines)
+      board.land.forEach((ok, cell) => {
+        if (!ok || mines.has(cell) || board.treasures.includes(cell) || minesNear(board, cell, mines) > 0) return
+        calm++
+        if (board.gold[cell]) calmGold++
+      })
       for (const { cell, hint } of hintsOf({ board, digs: solution.digs })) {
         if (hint.kind === 'mine' || hint.kind === 'chest') continue
         kinds[hint.kind]++
@@ -134,6 +142,7 @@ export function simulate(options: SimOptions = {}): SimRow[] {
       пустые: percent(kinds.empty, dug),
       красные: percent(kinds.near, dug),
       немые: percent(silent, byMine),
+      золотоДоски: percent(calmGold, calm),
       золотоУМин: goldByMine,
     }
   })

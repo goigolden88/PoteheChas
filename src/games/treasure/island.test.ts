@@ -1,8 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { seeded } from '../../random'
-import { TREASURE_LIVES, TREASURE_MINES, TREASURE_MINES_FEW_V1 } from './config'
-import { DEFAULT_SETUP, DEFAULT_SPEC, makeBoard, makeIsland, mineCount, newSeed, parseTreasure, placeMines, specOf, toSaved, type Extra } from './island'
-import { dig, distance, type Marks, type Round, type Setup } from './rules'
+import { TREASURE_GOLD, TREASURE_LIVES, TREASURE_RULES, TREASURE_SILENT, TREASURE_SIZES } from './config'
+import {
+  choosePattern,
+  DEFAULT_SETUP,
+  DEFAULT_SPEC,
+  hintPattern,
+  makeBoard,
+  makeIsland,
+  mineCount,
+  newSeed,
+  parseTreasure,
+  placeMines,
+  specOf,
+  staleTreasure,
+  toSaved,
+  type Extra,
+} from './island'
+import { dig, distance, hintsOf, maxTreasures, mineShareOf, minesNear, type Marks, type Mines, type Round, type Setup } from './rules'
 import { firstZone, knowledge, solve } from './solver'
 
 const SEEDS = Array.from({ length: 50 }, (_, i) => newSeed(seeded(1000 + i)))
@@ -59,6 +74,14 @@ describe('мины после первой раскопки', () => {
       if (board.mines.length) withMines++
     }
     expect(withMines).toBeGreaterThan(40) // мины «мало» обычно все на месте
+  })
+
+  it('узор подсказок — не из потока острова: суша и клады при том же зерне те же, что до узора', () => {
+    const seed = SEEDS[2]
+    const first = firstOf(seed)
+    const { board } = makeBoard(seed, first)
+    const island = makeIsland(seed)
+    expect({ cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures }).toEqual(island)
   })
 
   it('одна попытка на число мин и мин почти вся суша — генерация всё равно кончается (мин меньше)', () => {
@@ -130,7 +153,7 @@ describe('карты на выбор (Р-22)', () => {
       const solution = solve(board, first)
       expect(solution.ok).toBe(true)
       expect(par).toBe(solution.digs.length)
-      expect(board.mines.length).toBeLessThanOrEqual(mineCount(island, TREASURE_MINES.many))
+      expect(board.mines.length).toBeLessThanOrEqual(mineCount(island, mineShareOf('many', 12, 16)))
       if (board.mines.length) withMines++
     }
     const each = (performance.now() - started) / 20
@@ -157,27 +180,209 @@ describe('карты на выбор (Р-22)', () => {
     }
   })
 
-  it('доли мин: «нет» 0, «мало» 5 %, «много» 10 % суши', () => {
-    expect(TREASURE_MINES).toEqual({ none: 0, few: 0.05, many: 0.1 })
+  it('доля мин по режиму и размеру (Р-23): малая, средняя, большая, своя 12×20 — «много» 0,12', () => {
+    const shareOf = (cols: number, rows: number, mines: Mines) => specOf({ ...DEFAULT_SETUP, cols, rows, treasures: 1, mines }).mineShare
+    expect([shareOf(6, 6, 'few'), shareOf(9, 9, 'few'), shareOf(12, 16, 'few'), shareOf(12, 20, 'few')]).toEqual([0.08, 0.08, 0.08, 0.08])
+    expect([shareOf(6, 6, 'many'), shareOf(9, 9, 'many'), shareOf(12, 16, 'many'), shareOf(12, 20, 'many')]).toEqual([0.15, 0.15, 0.12, 0.12])
+    expect(shareOf(12, 20, 'none')).toBe(0)
     const island = makeIsland(SEEDS[0], specOf(LARGE))
     const land = island.land.filter(Boolean).length
-    expect(mineCount(island, TREASURE_MINES.many)).toBe(Math.round(land * 0.1))
-    expect(mineCount(island, TREASURE_MINES.none)).toBe(0)
+    expect(mineCount(island, specOf(LARGE).mineShare)).toBe(Math.round(land * 0.12))
+    expect(mineCount(island, 0)).toBe(0)
+  })
+
+  it('по умолчанию — средняя, 3 клада; узор — доли из config.ts', () => {
+    expect(DEFAULT_SETUP).toMatchObject({ cols: 9, rows: 9, treasures: 3, mines: 'few' })
+    expect(DEFAULT_SPEC).toMatchObject({ gold: TREASURE_GOLD.few, silent: TREASURE_SILENT })
+    expect(TREASURE_GOLD).toEqual({ none: 0.55, few: 0.4, many: 0.35 })
+    expect(TREASURE_SILENT).toBe(0.25)
   })
 })
 
-describe('запись партии', () => {
-  const extra = (setup: Setup = DEFAULT_SETUP): Extra => ({ setup, share: TREASURE_MINES[setup.mines], marks: {}, hints: 0, ms: 0 })
+// Карты подряд: зёрна × первая раскопка от зерна
+function boards(setup: Setup, seeds: readonly number[]) {
+  const spec = specOf(setup)
+  return seeds.map((seed) => {
+    const island = makeIsland(seed, spec)
+    const land = island.land.flatMap((ok, c) => (ok ? [c] : []))
+    const first = land[seed % land.length]
+    return { seed, first, island, spec, ...placeMines(island, seed, first, spec) }
+  })
+}
 
-  it('закрыли — открыли: та же карта, раскопки и норма', () => {
+describe('узор подсказок (Р-23)', () => {
+  const MANY: Setup = { ...DEFAULT_SETUP, mines: 'many' }
+  const FEW = boards(DEFAULT_SETUP, SEEDS.slice(0, 20))
+
+  // Доля — в узоре по зерну (попытка 0), до отбора: генератор оставляет узоры и раскладки мин, которые решатель
+  // проходит, — у готовой доски золотых больше доли («много» по 100 зёрнам ≈ 0,42–0,45 при 0,35; пробник
+  // показывает её столбцом «золотоДоски»)
+  it('доля золотых среди клеток без мин рядом по 20 зёрнам — доля из спецификации ± 0,1', () => {
+    for (const setup of [DEFAULT_SETUP, MANY, { ...DEFAULT_SETUP, mines: 'none' as const }]) {
+      let gold = 0
+      let all = 0
+      for (const { board, seed, spec } of boards(setup, SEEDS.slice(0, 20))) {
+        const pattern = hintPattern(seed, board.land.length, 0, spec)
+        const mines = new Set(board.mines)
+        board.land.forEach((ok, c) => {
+          if (!ok || mines.has(c) || board.treasures.includes(c) || minesNear(board, c, mines) > 0) return
+          all++
+          if (pattern.gold[c]) gold++
+        })
+      }
+      expect(Math.abs(gold / all - TREASURE_GOLD[setup.mines]), `мины ${setup.mines}: ${gold} из ${all}`).toBeLessThanOrEqual(0.1)
+    }
+  })
+
+  it('клетка у мины — «мин рядом» с верным K или пусто (немая); золотой у мины нет; доля немых — больше нуля и не выше доли + 0,1', () => {
+    for (const setup of [DEFAULT_SETUP, MANY]) {
+      let silent = 0
+      let all = 0
+      for (const { board } of boards(setup, SEEDS.slice(0, 20))) {
+        const mines = new Set(board.mines)
+        const cells = board.land.flatMap((ok, c) => (ok && !mines.has(c) ? [c] : []))
+        for (const { cell, hint } of hintsOf({ board, digs: cells })) {
+          const near = minesNear(board, cell, mines)
+          if (near === 0) {
+            expect(['gold', 'empty', 'chest']).toContain(hint.kind)
+            continue
+          }
+          expect(hint.kind).not.toBe('gold')
+          if (hint.kind === 'chest') {
+            expect(hint.near).toBe(near) // сундук у мины — всегда с числом
+            continue
+          }
+          all++
+          if (hint.kind === 'empty') silent++
+          else expect(hint).toEqual({ kind: 'near', near })
+        }
+      }
+      expect(silent).toBeGreaterThan(0)
+      expect(silent / all).toBeLessThanOrEqual(TREASURE_SILENT + 0.1)
+    }
+  })
+
+  it('мины «Нет» — клетки золотые и пустые, красных и немых нет', () => {
+    const kinds = new Set<string>()
+    for (const { board } of boards({ ...DEFAULT_SETUP, mines: 'none' }, SEEDS.slice(0, 20))) {
+      const cells = board.land.flatMap((ok, c) => (ok ? [c] : []))
+      for (const { hint } of hintsOf({ board, digs: cells })) kinds.add(hint.kind)
+    }
+    expect([...kinds].sort()).toEqual(['chest', 'empty', 'gold'])
+  })
+
+  it('одно зерно и одна первая раскопка — одни и те же подсказки; узор попытки 0 — от одного зерна', () => {
+    for (const { seed, first, board } of FEW.slice(0, 5)) {
+      const again = makeBoard(seed, first).board
+      const all = board.land.flatMap((ok, c) => (ok ? [c] : []))
+      expect(hintsOf({ board: again, digs: all })).toEqual(hintsOf({ board, digs: all }))
+      expect(hintPattern(seed, 81, 0)).toEqual(hintPattern(seed, 81, 0))
+    }
+    expect(hintPattern(SEEDS[0], 81, 0)).not.toEqual(hintPattern(SEEDS[0], 81, 1))
+    expect(hintPattern(SEEDS[0], 81, 0).gold).not.toEqual(hintPattern(SEEDS[0], 81, 0).silent)
+  })
+
+  it('узор, где решатель застрял без мин, перестраивается: следующая попытка, пройденная', () => {
+    // Зерно с застреванием на попытке 0 — подбирается здесь
+    const stuck = boards({ ...DEFAULT_SETUP, cols: 12, rows: 16, treasures: 6, mines: 'many' }, Array.from({ length: 200 }, (_, i) => newSeed(seeded(5000 + i)))).find(
+      (b) => b.pattern !== 0,
+    )
+    expect(stuck).toBeDefined()
+    const { seed, first, island, spec, board, pattern } = stuck!
+    const zero = hintPattern(seed, island.land.length, 0, spec)
+    expect(solve({ ...island, ...zero, mines: [] }, first).ok).toBe(false)
+    const chosen = choosePattern(island, seed, first, spec)
+    expect(chosen.attempt).toBe(pattern)
+    expect(solve({ ...island, ...chosen.pattern, mines: [] }, first).ok).toBe(true)
+    expect({ gold: board.gold, silent: board.silent }).toEqual(chosen.pattern)
+  })
+
+  it('попыток узора нет — запасной: немых нет, все золотые; карта проходится', () => {
+    const spec = { ...specOf({ ...DEFAULT_SETUP, mines: 'many' }), hintTries: 0 }
+    for (const seed of SEEDS.slice(0, 10)) {
+      const island = makeIsland(seed, spec)
+      const first = firstOf(seed)
+      const ready = placeMines(island, seed, first, spec)
+      expect(ready.pattern).toBeNull()
+      expect(ready.board.silent.every((s) => !s)).toBe(true)
+      expect(ready.board.gold.every(Boolean)).toBe(true)
+      expect(solve(ready.board, first).ok).toBe(true)
+    }
+  })
+})
+
+// Готовые размеры и свои 4×4, 4×20, 12×20 с наибольшим числом кладов × мины «Нет», «Мало», «Много», по 200 зёрен
+describe('генератор строит любую карту (Р-23)', () => {
+  const SEEDS_200 = Array.from({ length: 200 }, (_, i) => newSeed(seeded(9000 + i)))
+  const SIZES = [TREASURE_SIZES.small, TREASURE_SIZES.medium, TREASURE_SIZES.large, { cols: 4, rows: 4 }, { cols: 4, rows: 20 }, { cols: 12, rows: 20 }]
+  for (const { cols, rows } of SIZES) {
+    it(
+      `${cols}×${rows}, ${maxTreasures(cols, rows)} кладов: makeBoard не бросает, решатель проходит, запасной узор — не больше 5 %`,
+      () => {
+        for (const mines of ['none', 'few', 'many'] as Mines[]) {
+          let fallback = 0
+          for (const b of boards({ ...DEFAULT_SETUP, cols, rows, treasures: maxTreasures(cols, rows), mines }, SEEDS_200)) {
+            const solution = solve(b.board, b.first)
+            expect(solution.ok).toBe(true)
+            expect(b.par).toBe(solution.digs.length)
+            if (b.pattern === null) fallback++
+          }
+          expect(fallback / SEEDS_200.length, `${cols}×${rows}, мины ${mines}`).toBeLessThanOrEqual(0.05)
+        }
+      },
+      120_000,
+    )
+  }
+})
+
+describe('запись партии', () => {
+  const extra = (setup: Setup = DEFAULT_SETUP): Extra => ({ setup, share: mineShareOf(setup.mines, setup.cols, setup.rows), marks: {}, hints: 0, ms: 0 })
+
+  it('закрыли — открыли: та же карта, раскопки и норма; в записи — версия правил', () => {
     const seed = SEEDS[5]
     const first = firstOf(seed)
     const { board, par } = makeBoard(seed, first)
     const { digs } = solve(board, first)
     const round: Round = { board, digs: digs.slice(0, 3) }
     const saved = toSaved(seed, round, extra())
-    expect(saved).toEqual({ seed, first, digs: digs.slice(0, 3), lives: TREASURE_LIVES, ...DEFAULT_SETUP, share: 0.05, marks: {}, hints: 0, ms: 0 })
+    expect(saved).toEqual({
+      rules: TREASURE_RULES,
+      seed,
+      first,
+      digs: digs.slice(0, 3),
+      lives: TREASURE_LIVES,
+      ...DEFAULT_SETUP,
+      share: 0.08,
+      marks: {},
+      hints: 0,
+      ms: 0,
+    })
     expect(parseTreasure(JSON.parse(JSON.stringify(saved)))).toEqual({ seed, round, par, ...extra() })
+    expect(staleTreasure(saved)).toBe(false)
+  })
+
+  it('прежние правила (Р-23): запись без версии и запись до Р-22 — партии нет, признак сброса есть', () => {
+    const seed = SEEDS[5]
+    const first = firstOf(seed)
+    // Как писал toSaved до обновления: всё то же, без поля версии
+    const before: Record<string, unknown> = { ...toSaved(seed, { board: makeBoard(seed, first).board, digs: [first] }, extra()) }
+    delete before.rules
+    expect(parseTreasure(before)).toBeNull()
+    expect(staleTreasure(before)).toBe(true)
+    const v1 = { seed, first, digs: [first], lives: TREASURE_LIVES }
+    expect(parseTreasure(v1)).toBeNull()
+    expect(staleTreasure(v1)).toBe(true)
+    expect(staleTreasure({ ...before, rules: TREASURE_RULES - 1 })).toBe(true)
+  })
+
+  it('версия правил больше нынешней или испорчена — партии нет, признака сброса нет', () => {
+    const seed = SEEDS[5]
+    const first = firstOf(seed)
+    const good = toSaved(seed, { board: makeBoard(seed, first).board, digs: [first] }, extra())
+    for (const bad of [{ ...good, rules: TREASURE_RULES + 1 }, { ...good, rules: 'два' }, { ...good, rules: 1.5 }, null, 'мусор', []]) {
+      expect(parseTreasure(bad)).toBeNull()
+      expect(staleTreasure(bad)).toBe(false)
+    }
   })
 
   it('«на время» на большой карте: выбор, пометки, подсказки и секундомер — те же', () => {
@@ -191,7 +396,7 @@ describe('запись партии', () => {
     const round: Round = { board, digs: digs.slice(0, 2) }
     const open = board.land.flatMap((ok, c) => (ok && !round.digs.includes(c) ? [c] : []))
     const marks: Marks = { [open[0]]: 'mine', [open[1]]: 'maybe', [open[2]]: 'no' }
-    const state = { setup, share: 0.1, marks, hints: 2, ms: 83_456.7 }
+    const state = { setup, share: spec.mineShare, marks, hints: 2, ms: 83_456.7 }
     const saved = JSON.parse(JSON.stringify(toSaved(seed, round, state)))
     expect(saved.ms).toBe(83_457)
     expect(parseTreasure(saved)).toEqual({ seed, round, par, ...state, ms: 83_457 })
@@ -207,23 +412,6 @@ describe('запись партии', () => {
     expect(parseTreasure(saved)?.marks).toEqual({})
     expect(parseTreasure({ ...saved, marks: { [land]: 'maybe' } })?.marks).toEqual({ [land]: 'maybe' })
     expect(parseTreasure({ ...saved, marks: 'мусор', hints: -1, ms: 'долго' })).toMatchObject({ marks: {}, hints: 0, ms: 0 })
-  })
-
-  it('запись до Р-22 (без режима и пометок) — «на ходы», 9×9, 3 клада, мины прежней доли, без пометок', () => {
-    const seed = SEEDS[5]
-    const first = firstOf(seed)
-    const old = makeBoard(seed, first, { ...DEFAULT_SPEC, mineShare: TREASURE_MINES_FEW_V1 })
-    const restored = parseTreasure({ seed, first, digs: [first], lives: TREASURE_LIVES })
-    expect(restored).toEqual({
-      seed,
-      round: { board: old.board, digs: [first] },
-      par: old.par,
-      setup: DEFAULT_SETUP,
-      share: TREASURE_MINES_FEW_V1,
-      marks: {},
-      hints: 0,
-      ms: 0,
-    })
   })
 
   it('испорченный выбор карты — партии нет', () => {
@@ -244,7 +432,7 @@ describe('запись партии', () => {
     const seed = SEEDS[5]
     const first = firstOf(seed)
     const sea = makeIsland(seed).land.indexOf(false)
-    const good = { seed, first, digs: [first], lives: TREASURE_LIVES }
+    const good = toSaved(seed, { board: makeBoard(seed, first).board, digs: [first] }, extra())
     expect(parseTreasure(good)).not.toBeNull()
     expect(parseTreasure(null)).toBeNull()
     expect(parseTreasure({ ...good, seed: -1 })).toBeNull()

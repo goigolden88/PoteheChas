@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PLAIN_VARIANT } from '../games/stats'
+import { variant } from '../games/treasure/rules'
 import { gameStatsLines, lineText, NOT_PLAYED } from './statsLines'
 
 const casino = { kind: 'casino' as const }
@@ -56,6 +57,21 @@ describe('строки статистики: приносящая игра', () 
         best: { 'на время · 12×16 · 5 кладов · мины много · с помощником': 135, 'на ходы · 12×16 · 5 кладов · мины много · с помощником': 40 },
       }),
     ).toEqual(['Партий: 2', 'на время · 12×16 · 5 кладов · мины много · с помощником — 2:15', 'на ходы · 12×16 · 5 кладов · мины много · с помощником — 40'])
+  })
+
+  it('«Кладоискатель» (Р-23): прежний и новый ключ одного варианта — две строки, прежний с пометкой', () => {
+    const treasure = { kind: 'earn' as const, id: 'treasure' }
+    const old = 'на ходы · 9×9 · 3 клада · мины мало'
+    const now = variant({ mode: 'moves', cols: 9, rows: 9, treasures: 3, mines: 'few', helper: false })
+    const time = variant({ mode: 'time', cols: 9, rows: 9, treasures: 3, mines: 'few', helper: false })
+    expect(gameStatsLines(treasure, { played: 4, best: { [old]: 11, [now]: 14, [time]: 135 } }).map(lineText)).toEqual([
+      'Партий: 4',
+      'на время · 9×9 · 3 клада · мины мало — 2:15',
+      'на ходы · 9×9 · 3 клада · мины мало (прежние правила) — 11',
+      'на ходы · 9×9 · 3 клада · мины мало — 14',
+    ])
+    // Другой игре метки не касаются
+    expect(texts(earn, { played: 1, best: { [old]: 11 } })).toEqual(['Партий: 1', `${old} — 11`])
   })
 
   it('вариант без названия — «рекорд»; рекордов нет — только партии', () => {
