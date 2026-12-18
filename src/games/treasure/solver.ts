@@ -1,8 +1,8 @@
-// «Кладоискатель» (Р-21): решатель «по исключению» — видит только то, что видит игрок (суша, раскопки с числами
-// и красными числами, первая раскопка), раскладок кладов не перебирает. Его счёт — «норма» карты; им же
-// генератор проверяет карту (src/games/treasure/island.ts): пройти, ни разу не копнув клетку, где мина возможна.
-import { TREASURE_MINE_NEAR } from './config'
-import { blasts, dig, distance, found, numberAt, redAt, status, type Round } from './rules'
+// «Кладоискатель» (Р-21, Р-23): решатель «по исключению» — видит только то, что видит игрок (суша, подсказки
+// раскопок, первая раскопка), раскладок кладов и мин не перебирает и узора нераскопанных клеток не знает. Его
+// счёт — «норма» карты; им же генератор проверяет карту (src/games/treasure/island.ts): пройти, ни разу не
+// копнув клетку, где мина возможна.
+import { around, blasts, dig, distance, found, hintsOf, status, type Round } from './rules'
 
 // Что известно по раскопкам: где клад ещё возможен, где точно, где мина возможна
 export type Knowledge = {
@@ -13,51 +13,57 @@ export type Knowledge = {
 
 // Первая раскопка и восемь соседей — без мин (правило карты, игрок его знает)
 export function firstZone(cell: number, cols: number, rows: number): number[] {
-  const x = cell % cols
-  const y = Math.floor(cell / cols)
-  const out: number[] = []
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      const nx = x + dx
-      const ny = y + dy
-      if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) out.push(ny * cols + nx)
-    }
-  }
-  return out
+  return [...around(cell, cols, rows), cell].sort((a, b) => a - b)
 }
 
 // Знание по раскопкам партии:
-// - клада нет ближе показанного числа (числа — по ненайденным кладам);
+// - клада нет ближе показанного «до клада» (числа — по ненайденным кладам);
 // - клад точно там, где из клеток на показанном расстоянии осталась одна возможная;
-// - мины нет ближе красного числа, в пределах TREASURE_MINE_NEAR от «молчащей» раскопки, в зоне первой
-//   раскопки и там, где клад точно (клад и мина в одной клетке не лежат)
+// - мины точно нет: в зоне первой раскопки, где клад точно, среди соседей золотой клетки (у мины золота не
+//   бывает); у «мин рядом: K» (и у сундука: без числа — K = 0) — если K мин среди соседей уже известны
+//   (подорваны или выведены), остальные соседи чисты; если неизвестных соседей ровно K минус известные — все
+//   они мины. Правила — до неподвижной точки. Пустая клетка о минах не говорит ничего (может быть немой у мины)
 export function knowledge(round: Round): Knowledge {
   const { board, digs } = round
   const { cols, rows, land } = board
-  const exploded = blasts(round)
+  const exploded = new Set(blasts(round))
   const dug = new Set(digs)
   const open = (c: number) => land[c] && !dug.has(c)
-  // Раскопки с числами (подорванная мина числа не показывает)
-  const shown = digs.filter((c) => !exploded.includes(c)).map((c) => ({ cell: c, n: numberAt(round, c), red: redAt(board, c) }))
+  const shown = hintsOf(round).filter((p) => p.hint.kind !== 'mine')
+  const golds = shown.flatMap((p) => (p.hint.kind === 'gold' ? [{ cell: p.cell, n: p.hint.n }] : []))
 
   // Все клады найдены — искать нечего (числа тогда не пересчитываются и о кладах не говорят)
   const done = found(round).length === board.treasures.length
-  const treasure = land.map((_, c) => !done && open(c) && shown.every((p) => p.n === null || distance(p.cell, c, cols) >= p.n))
+  const treasure = land.map((_, c) => !done && open(c) && golds.every((p) => distance(p.cell, c, cols) >= p.n))
   const sure = new Set<number>()
-  for (const p of shown) {
+  for (const p of golds) {
     if (!p.n) continue
     const at = treasure.flatMap((ok, c) => (ok && distance(p.cell, c, cols) === p.n ? [c] : []))
     if (at.length === 1) sure.add(at[0])
   }
 
-  const safeZone = new Set(digs.length ? firstZone(digs[0], cols, rows) : [])
-  const mine = land.map(
-    (_, c) =>
-      open(c) &&
-      !safeZone.has(c) &&
-      !sure.has(c) &&
-      shown.every((p) => distance(p.cell, c, cols) >= (p.red ?? TREASURE_MINE_NEAR + 1)),
+  // Чистые (мины нет) и известные мины; раскопанные клетки — не мины, кроме подорванных
+  const clean = new Set<number>(digs.length ? firstZone(digs[0], cols, rows) : [])
+  for (const c of sure) clean.add(c)
+  for (const c of dug) if (!exploded.has(c)) clean.add(c)
+  for (const p of golds) for (const c of around(p.cell, cols, rows)) clean.add(c)
+  const mines = new Set(exploded)
+  const counts = shown.flatMap((p) =>
+    p.hint.kind === 'near' || p.hint.kind === 'chest' ? [{ near: p.hint.near, cells: around(p.cell, cols, rows).filter((c) => land[c]) }] : [],
   )
+  for (let moved = true; moved; ) {
+    moved = false
+    for (const { near, cells } of counts) {
+      const known = cells.filter((c) => mines.has(c)).length
+      const unknown = cells.filter((c) => !mines.has(c) && !clean.has(c))
+      if (!unknown.length) continue
+      if (known === near) for (const c of unknown) clean.add(c)
+      else if (unknown.length === near - known) for (const c of unknown) mines.add(c)
+      else continue
+      moved = true
+    }
+  }
+  const mine = land.map((_, c) => open(c) && !clean.has(c))
   return { treasure, sure: [...sure].sort((a, b) => a - b), mine }
 }
 
@@ -103,25 +109,24 @@ function before(a: number[], b: number[]): boolean {
   return false
 }
 
-// «Помощник» (Р-22) — то же знание, что у решателя, на карте игрока:
+// «Помощник» (Р-22, Р-23) — то же знание, что у решателя, на карте игрока:
 // - dark: нераскопанная суша, где клада быть не может по всем раскопкам;
-// - frame: клетки, где мина возможна по красному числу — на расстоянии ровно красного числа от раскопки
-//   и не исключённые другими раскопками
+// - frame: клетки, где мина возможна по знанию и которые соседствуют с «мин рядом: K ≥ 1» (и сундуком с K);
+//   соседи пустой клетки чистыми не считаются
 export type HelperView = { dark: boolean[]; frame: boolean[] }
 
 export function helperView(round: Round, known: Knowledge = knowledge(round)): HelperView {
   const { board, digs } = round
-  const { cols, land } = board
+  const { cols, rows, land } = board
   const dug = new Set(digs)
-  const exploded = blasts(round)
-  const reds = digs.filter((c) => !exploded.includes(c)).flatMap((c) => {
-    const red = redAt(board, c)
-    return red === null ? [] : [{ cell: c, red }]
-  })
+  const nearRed = new Set<number>()
+  for (const { cell, hint } of hintsOf(round)) {
+    if ((hint.kind === 'near' || hint.kind === 'chest') && hint.near > 0) for (const n of around(cell, cols, rows)) nearRed.add(n)
+  }
   const open = (c: number) => land[c] && !dug.has(c)
   return {
     dark: land.map((_, c) => open(c) && !known.treasure[c]),
-    frame: land.map((_, c) => open(c) && known.mine[c] && reds.some((p) => distance(p.cell, c, cols) === p.red)),
+    frame: land.map((_, c) => open(c) && known.mine[c] && nearRed.has(c)),
   }
 }
 

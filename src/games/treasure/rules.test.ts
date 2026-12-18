@@ -1,22 +1,37 @@
 import { describe, expect, it } from 'vitest'
-import { TREASURE_BLAST_PENALTY, TREASURE_BLAST_SECONDS, TREASURE_HINT_MOVES, TREASURE_HINT_SECONDS, TREASURE_LIVES } from './config'
 import {
+  TREASURE_BLAST_PENALTY,
+  TREASURE_BLAST_SECONDS,
+  TREASURE_HINT_MOVES,
+  TREASURE_HINT_SECONDS,
+  TREASURE_LIVES,
+  TREASURE_MINES,
+  TREASURE_RULES,
+  TREASURE_SIZES,
+} from './config'
+import {
+  around,
   blasts,
   canDig,
   changed,
+  defaultTreasures,
   dig,
   distance,
   formatClock,
   found,
+  goldAt,
+  hintAt,
+  hintsOf,
   lives,
   marksLeft,
   maxTreasures,
+  mineShareOf,
+  minesNear,
   moves,
   movesTotal,
   nearest,
   numberAt,
   plural,
-  redAt,
   score,
   secondsTotal,
   setMark,
@@ -24,13 +39,15 @@ import {
   tapDig,
   TIME_VARIANT,
   variant,
+  variantLabel,
   type Board,
   type Round,
   type Setup,
 } from './rules'
 
-// Карта 5×5 из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина
-function board(rows: string[]): Board {
+// Карта 5×5 из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина; узор — все золотые, немых нет,
+// кроме клеток в списках empty (без мин рядом — пусто) и silent (у мины — пусто)
+function board(rows: string[], pattern: { empty?: number[]; silent?: number[] } = {}): Board {
   const cols = rows[0].length
   const cells = rows.join('').split('')
   return {
@@ -38,6 +55,8 @@ function board(rows: string[]): Board {
     rows: rows.length,
     land: cells.map((ch) => ch !== '~'),
     treasures: cells.flatMap((ch, i) => (ch === 'T' ? [i] : [])),
+    gold: cells.map((_, i) => !pattern.empty?.includes(i)),
+    silent: cells.map((_, i) => !!pattern.silent?.includes(i)),
     mines: cells.flatMap((ch, i) => (ch === 'M' ? [i] : [])),
   }
 }
@@ -113,17 +132,64 @@ describe('копнуть нельзя', () => {
   })
 })
 
+describe('подсказка клетки (Р-23)', () => {
+  it('восемь соседей: в середине 8, в углу 3, на краю 5; сама клетка — не сосед', () => {
+    expect(around(at(2, 2), 5, 5)).toHaveLength(8)
+    expect(around(at(0, 0), 5, 5).sort((a, b) => a - b)).toEqual([at(1, 0), at(0, 1), at(1, 1)])
+    expect(around(at(2, 0), 5, 5)).toHaveLength(5)
+    expect(around(at(2, 2), 5, 5)).not.toContain(at(2, 2))
+  })
+
+  it('у мины — «мин рядом: K» (по восьми соседям, подорванные тоже); дальше — «до клада»', () => {
+    const b = board(['T....', '.M...', '..M..', '.....', '....T'])
+    const r = digAll(b, [at(2, 1), at(3, 3), at(1, 0), at(4, 1)])
+    expect(minesNear(b, at(2, 1))).toBe(2)
+    expect(hintAt(r, at(2, 1))).toEqual({ kind: 'near', near: 2 })
+    expect(hintAt(r, at(3, 3))).toEqual({ kind: 'near', near: 1 }) // по диагонали
+    expect(hintAt(r, at(1, 0))).toEqual({ kind: 'near', near: 1 })
+    expect(hintAt(r, at(4, 1))).toEqual({ kind: 'gold', n: 3 }) // мин рядом нет
+    const blown = dig(r, at(1, 1))!
+    expect(hintAt(blown, at(1, 1))).toEqual({ kind: 'mine' })
+    expect(hintAt(blown, at(2, 1))).toEqual({ kind: 'near', near: 2 })
+    expect(hintAt(r, at(0, 4))).toBeNull() // не раскопана
+  })
+
+  it('немая клетка у мины — пусто; пустая клетка без мин рядом — пусто; золота у мины нет', () => {
+    const b = board(['T....', '.....', '..M..', '.....', '....T'], { silent: [at(2, 1), at(0, 0)], empty: [at(2, 1), at(4, 0)] })
+    const r = digAll(b, [at(2, 1), at(4, 0), at(1, 3)])
+    expect(hintAt(r, at(2, 1))).toEqual({ kind: 'empty' }) // немая, хоть и «пустая» в золоте
+    expect(hintAt(r, at(4, 0))).toEqual({ kind: 'empty' })
+    expect(hintAt(r, at(1, 3))).toEqual({ kind: 'near', near: 1 }) // золотая по узору, но у мины — красная
+    expect(goldAt(r, at(1, 3))).toBeNull()
+  })
+
+  it('сундук: у мины — с числом, без мин рядом — без; немым не бывает', () => {
+    const b = board(['T....', '.....', '..M..', '...T.', '.....'], { silent: [at(3, 3)] })
+    const r = digAll(b, [at(0, 0), at(3, 3)])
+    expect(hintAt(r, at(0, 0))).toEqual({ kind: 'chest', near: 0 })
+    expect(hintAt(r, at(3, 3))).toEqual({ kind: 'chest', near: 1 })
+  })
+
+  it('«мин рядом» не меняется от находок; «до клада» пересчитывается и только оно подсвечено', () => {
+    const b = board(['T....', '.....', '...M.', '.....', '....T'])
+    const r1 = digAll(b, [at(1, 0), at(4, 3)])
+    expect(hintAt(r1, at(4, 3))).toEqual({ kind: 'near', near: 1 })
+    expect(goldAt(r1, at(1, 0))).toBe(1)
+    const r2 = dig(r1, at(0, 0))!
+    expect(goldAt(r2, at(1, 0))).toBe(7)
+    expect(hintAt(r2, at(4, 3))).toEqual({ kind: 'near', near: 1 })
+    expect(changed(r2)).toEqual([at(1, 0)])
+  })
+
+  it('подсказки всех раскопок разом — те же, что по одной', () => {
+    const b = board(['T....', '.M...', '..M..', '...T.', '.....'], { silent: [at(2, 1)], empty: [at(4, 4)] })
+    const r = digAll(b, [at(4, 0), at(2, 1), at(1, 1), at(4, 4), at(3, 3), at(0, 4)])
+    expect(hintsOf(r).map((p) => p.hint)).toEqual(r.digs.map((c) => hintAt(r, c)))
+  })
+})
+
 describe('мины', () => {
   const b = board(['T....', '.....', '..M..', '.....', '....T'])
-
-  it('красное число на 1 и 2, на 3 — молчит', () => {
-    expect(redAt(b, at(2, 1))).toBe(1)
-    expect(redAt(b, at(1, 1))).toBe(2)
-    expect(redAt(b, at(2, 4))).toBe(2)
-    expect(redAt(b, at(0, 1))).toBeNull() // 3
-    expect(redAt(b, at(4, 4))).toBeNull() // 4
-    expect(redAt(b, at(2, 2))).toBeNull() // сама мина
-  })
 
   it('подрыв — минус жизнь и +3 хода; мина видна в раскопках', () => {
     const r = digAll(b, [at(0, 1), at(2, 2)])
@@ -173,14 +239,24 @@ describe('слова', () => {
 describe('вариант рекорда (Р-22)', () => {
   const base: Setup = { mode: 'moves', cols: 9, rows: 9, treasures: 3, mines: 'few', helper: false }
 
-  it('«режим · размер · кладов · мины · помощник»; без помощника — как до выбора (Р-21)', () => {
-    expect(variant(base)).toBe('на ходы · 9×9 · 3 клада · мины мало')
-    expect(variant({ ...base, helper: true })).toBe('на ходы · 9×9 · 3 клада · мины мало · с помощником')
+  it('«режим · размер · кладов · мины · помощник» и метка правил в конце (Р-23)', () => {
+    const tag = ` #${TREASURE_RULES}`
+    expect(variant(base)).toBe('на ходы · 9×9 · 3 клада · мины мало' + tag)
+    expect(variant({ ...base, helper: true })).toBe('на ходы · 9×9 · 3 клада · мины мало · с помощником' + tag)
     expect(variant({ mode: 'time', cols: 12, rows: 16, treasures: 10, mines: 'many', helper: true })).toBe(
-      'на время · 12×16 · 10 кладов · мины много · с помощником',
+      'на время · 12×16 · 10 кладов · мины много · с помощником' + tag,
     )
-    expect(variant({ ...base, cols: 6, rows: 6, treasures: 1, mines: 'none' })).toBe('на ходы · 6×6 · 1 клад · без мин')
+    expect(variant({ ...base, cols: 6, rows: 6, treasures: 1, mines: 'none' })).toBe('на ходы · 6×6 · 1 клад · без мин' + tag)
     expect(variant({ ...base, mode: 'time' }).startsWith(TIME_VARIANT)).toBe(true)
+  })
+
+  it('рекорд новых правил — ключ, которого не было до обновления; в «Статистике» — без метки, прежние — с пометкой', () => {
+    const old = 'на ходы · 9×9 · 3 клада · мины мало'
+    expect(variant(base)).not.toBe(old)
+    expect(variantLabel(variant(base))).toBe(old)
+    expect(variantLabel(old)).toBe(old + ' (прежние правила)')
+    expect(variantLabel(old + ` #${TREASURE_RULES - 1}`)).toBe(old + ' (прежние правила)')
+    expect(variantLabel(old + ' · с помощником')).toBe(old + ' · с помощником (прежние правила)')
   })
 
   it('варианты раздельны: режим, размер, клады, мины, помощник дают разные строки', () => {
@@ -201,6 +277,27 @@ describe('вариант рекорда (Р-22)', () => {
     expect(maxTreasures(6, 6)).toBe(3) // ≥ 20
     expect(maxTreasures(12, 16)).toBe(10) // 17 — больше 10
     expect(maxTreasures(4, 4)).toBe(1) // ≥ 9
+  })
+
+  it('кладов по умолчанию — по размеру: малая 2, средняя 3, большая 6; своя — по площади, не больше предела', () => {
+    // Выбор размера на панели ставит defaultTreasures его размера
+    expect([TREASURE_SIZES.small, TREASURE_SIZES.medium, TREASURE_SIZES.large].map(({ cols, rows }) => defaultTreasures(cols, rows))).toEqual([2, 3, 6])
+    expect(defaultTreasures(4, 9)).toBe(2) // 36 клеток
+    expect(defaultTreasures(10, 10)).toBe(3) // 100
+    expect(defaultTreasures(12, 20)).toBe(6)
+    expect(defaultTreasures(4, 4)).toBe(1) // предел карты 4×4 — один клад
+  })
+
+  it('доля мин — по выбору и размеру: «мало» 0,08, «много» 0,15, на картах больше 100 клеток — 0,12', () => {
+    expect(TREASURE_MINES).toEqual({ none: 0, few: 0.08, many: 0.15 })
+    expect(mineShareOf('none', 12, 16)).toBe(0)
+    expect(mineShareOf('few', 6, 6)).toBe(0.08)
+    expect(mineShareOf('few', 12, 16)).toBe(0.08)
+    expect(mineShareOf('many', 6, 6)).toBe(0.15)
+    expect(mineShareOf('many', 9, 9)).toBe(0.15)
+    expect(mineShareOf('many', 10, 10)).toBe(0.15) // ровно 100 — ещё не «больше»
+    expect(mineShareOf('many', 12, 16)).toBe(0.12)
+    expect(mineShareOf('many', 12, 20)).toBe(0.12)
   })
 })
 
