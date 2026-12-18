@@ -67,6 +67,9 @@
   --tr-frame: #ff9e94;
   --tr-hint: #f6e27a;
   --tr-flag: #ff6b5e;
+  /* Причал (Р-23 п. 2): доски и сваи */
+  --tr-pier: #d9a86a;
+  --tr-pier-edge: #3a240d;
   /* Отзыв: «Спасибо, отправлено» */
   --sent: #3ecf7a;
   color-scheme: dark;
@@ -134,6 +137,8 @@
   --tr-frame: #ff9e94;
   --tr-hint: #f6e27a;
   --tr-flag: #ff6b5e;
+  --tr-pier: #d9a86a;
+  --tr-pier-edge: #3a240d;
   --sent: #3ecf7a;
   color-scheme: dark;
 }
@@ -194,6 +199,8 @@
   --tr-frame: #8a1007;
   --tr-hint: #ffe14d;
   --tr-flag: #c0392b;
+  --tr-pier: #f3d29a;
+  --tr-pier-edge: #4a2c0c;
   --sent: #147a3a;
   color-scheme: light;
 }
@@ -1518,6 +1525,26 @@ button.chip.picked {
   fill: none;
   stroke: var(--tr-gold-edge);
   stroke-width: 1.4;
+}
+
+/* Причал (Р-23 п. 2): светлые доски с тёмным краем на зелёной суше — виден во всех гаммах */
+.tr-pier {
+  width: 72%;
+  height: 72%;
+  stroke: var(--tr-pier-edge);
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+
+.tr-pier-deck {
+  fill: var(--tr-pier);
+}
+
+.tr-pier-post {
+  fill: none;
+  stroke: var(--tr-pier-edge);
+  stroke-width: 2.6;
+  stroke-linecap: round;
 }
 
 .tr-mine {

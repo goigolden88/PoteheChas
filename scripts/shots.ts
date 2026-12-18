@@ -1624,13 +1624,14 @@ async function treasure(cdp: Cdp, size: Size): Promise<void> {
   let dugBefore = ''
   let seed = 0
   await screen('Кладоискатель — четыре раскопки', size, async () => {
-    // Первая — клетка суши ближе всех к середине карты; потом соседи по кругу, что на суше
+    // Первая — клетка суши ближе всех к середине карты, у которой не меньше трёх соседей-суши (архипелаг: середина
+    // может быть морем или берегом); потом соседи по кругу, что на суше
     const land = await d.eval<number[]>(TR_LAND)
     const dist = (c: number) => Math.abs((c % 9) - 4) + Math.abs(Math.floor(c / 9) - 4)
-    const first = [...land].sort((a, b) => dist(a) - dist(b))[0]
-    const fx = first % 9
-    const fy = Math.floor(first / 9)
-    const near = land.filter((c) => c !== first && Math.abs((c % 9) - fx) <= 1 && Math.abs(Math.floor(c / 9) - fy) <= 1)
+    const nearOf = (cell: number) =>
+      land.filter((c) => c !== cell && Math.abs((c % 9) - (cell % 9)) <= 1 && Math.abs(Math.floor(c / 9) - Math.floor(cell / 9)) <= 1)
+    const first = [...land].filter((c) => nearOf(c).length >= 3).sort((a, b) => dist(a) - dist(b))[0] ?? land[0]
+    const near = nearOf(first)
     if (near.length < 3) throw new Error(`у первой раскопки ${first} соседей-суши ${near.length}`)
     const digs = [first, ...near.slice(0, 3)]
     for (let i = 0; i < digs.length; i++) await digCell(d, digs[i], i + 1)
@@ -1756,16 +1757,93 @@ async function treasure(cdp: Cdp, size: Size): Promise<void> {
     await treasurePanel(d)
     if (await d.eval<boolean>(`document.body.innerText.includes('по прежним правилам')`)) throw new Error('строка о сбросе осталась после новой карты')
   })
+  // Архипелаг (Р-23 п. 2): малая, средняя и большая карта до первой раскопки — острова с водой между ними,
+  // причал на каждом; в «Ночи» и «Дне»
+  for (const [label, cols, rows] of [
+    ['Малая 6×6', 6, 6],
+    ['Средняя 9×9', 9, 9],
+    ['Большая 12×16', 12, 16],
+  ] as const) {
+    await screen(`Кладоискатель — архипелаг ${cols}×${rows}`, size, async () => {
+      await d.click(label)
+      await d.waitText(`На карте ${cols}×${rows}`)
+      await d.click('Начать')
+      await d.waitText('Ходов: 0 · норма —')
+      await d.waitText('у причалов мин нет')
+      await archipelagoOk(d, cols, rows)
+      await measureTreasure(d, cols, rows)
+      await d.shot(`night-30-klad-arhipelag-${cols}x${rows}`)
+      // До первой раскопки «Новая карта» — сразу к панели
+      await d.click('Новая карта')
+      await treasurePanel(d)
+    })
+  }
+  await screen('Кладоискатель — архипелаг 12×16, гамма День', size, async () => {
+    await d.click('← Игры')
+    await pickTheme(d, 'day', 'День')
+    await openTile(d, 'Кладоискатель')
+    await treasurePanel(d)
+    await d.click('Большая 12×16')
+    await d.click('Начать')
+    await d.waitText('Ходов: 0 · норма —')
+    await archipelagoOk(d, 12, 16)
+    await d.shot('day-30-klad-arhipelag-12x16')
+  })
+}
+
+// Архипелаг на экране: суша (клетки-кнопки до первой раскопки) — не меньше двух связных частей по восьми соседям;
+// в каждой — ровно один причал со значком внутри клетки и словом «причал» в подписи
+async function archipelagoOk(d: Device, cols: number, rows: number): Promise<void> {
+  await d.eval('document.fonts.ready')
+  const problems = await d.eval<string[]>(`(() => {
+    const out = []
+    const cells = [...document.querySelectorAll('.tr-map .tr-cell')]
+    const land = cells.map((c) => c.matches('button'))
+    const part = new Array(land.length).fill(-1)
+    let parts = 0
+    for (let c = 0; c < land.length; c++) {
+      if (!land[c] || part[c] >= 0) continue
+      const queue = [c]
+      part[c] = parts
+      while (queue.length) {
+        const cell = queue.pop()
+        const x = cell % ${cols}, y = Math.floor(cell / ${cols})
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy, n = ny * ${cols} + nx
+          if (nx < 0 || nx >= ${cols} || ny < 0 || ny >= ${rows} || !land[n] || part[n] >= 0) continue
+          part[n] = parts
+          queue.push(n)
+        }
+      }
+      parts++
+    }
+    if (parts < 2) out.push('частей суши ' + parts + ', а не две и больше')
+    const piers = cells.map((c, i) => (c.classList.contains('pier') ? i : -1)).filter((i) => i >= 0)
+    for (let p = 0; p < parts; p++) {
+      const own = piers.filter((i) => part[i] === p)
+      if (own.length !== 1) out.push('на острове ' + (p + 1) + ' причалов ' + own.length)
+    }
+    for (const i of piers) {
+      const cell = cells[i]
+      const icon = cell.querySelector('.tr-pier')
+      if (!(cell.getAttribute('aria-label') || '').includes('причал')) out.push('«' + cell.getAttribute('aria-label') + '»: нет слова «причал»')
+      if (!icon || icon.offsetParent === null && icon.getBoundingClientRect().width === 0) { out.push('клетка ' + i + ': нет значка причала'); continue }
+      const box = cell.getBoundingClientRect(), r = icon.getBoundingClientRect()
+      if (r.width < 8 || r.left < box.left - 0.5 || r.right > box.right + 0.5 || r.top < box.top - 0.5 || r.bottom > box.bottom + 0.5) out.push('клетка ' + i + ': значок причала не в клетке')
+    }
+    return out
+  })()`)
+  if (problems.length) throw new Error(`архипелаг ${cols}×${rows} при окне ${await d.eval<number>('innerWidth')} px:\n  ${problems.join('\n  ')}`)
 }
 
 // Партия «Кладоискателя» для снимка подсказок: средняя карта, мины «мало», зерно подобрано генератором
-// (src/games/treasure/island.ts): раскопки — золотые «до клада 4», пустые (одна у мины — немая), сундук,
-// «мин рядом: 1». Версия правил — нынешняя
+// (src/games/treasure/island.ts): раскопки решателя — золотые «до клада 4», пустые (одна у мины — немая), сундук,
+// «мин рядом: 1», причал на другом острове. Версия правил — нынешняя (3, архипелаг)
 const TR_HINTS_STATE = {
-  rules: 2,
-  seed: 2463601438,
+  rules: 3,
+  seed: 2107493189,
   first: 40,
-  digs: [40, 32, 48, 49, 58, 50, 42],
+  digs: [40, 10, 61, 62, 12, 79, 13],
   lives: 3,
   mode: 'moves',
   cols: 9,
