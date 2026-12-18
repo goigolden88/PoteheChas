@@ -18,9 +18,15 @@ export const TREASURE_ROWS_MAX = 20
 export const TREASURE_COLS = TREASURE_SIZES.medium.cols
 export const TREASURE_ROWS = TREASURE_SIZES.medium.rows
 
-// Кладов на карте: по умолчанию, от и до; не больше суши × TREASURE_PER_LAND (суша — наименьшая возможная
+// Кладов по умолчанию — по площади карты (Р-23, человек 18.12): до 36 клеток (малая 6×6) — 2, до 100 (средняя
+// 9×9) — 3, больше (большая 12×16) — 6; своя — так же по площади, но не больше предела карты (maxTreasures)
+export const TREASURE_COUNT_BY_AREA: readonly { upTo: number; count: number }[] = [
+  { upTo: 36, count: 2 },
+  { upTo: 100, count: 3 },
+  { upTo: Infinity, count: 6 },
+]
+// Кладов на карте: от и до; не больше суши × TREASURE_PER_LAND (суша — наименьшая возможная
 // доля TREASURE_LAND_MIN от клеток карты, вниз), но хотя бы один
-export const TREASURE_COUNT = 3
 export const TREASURE_COUNT_MIN = 1
 export const TREASURE_COUNT_MAX = 10
 export const TREASURE_PER_LAND = 1 / 6
@@ -31,14 +37,24 @@ export const TREASURE_LAND_MIN = 0.55
 export const TREASURE_LAND_MAX = 0.65
 export const TREASURE_EDGE_LAND = 0.25
 
-// Мины: доля клеток суши (округление, не меньше одной); «нет» — без мин
-export const TREASURE_MINES = { none: 0, few: 0.05, many: 0.1 } as const
-// Мины «мало» до Р-22 — для партий, записанных до выбора мин (в записи нет доли)
-export const TREASURE_MINES_FEW_V1 = 0.06
-// Красное число «до мины» — на расстоянии 1…TREASURE_MINE_NEAR; дальше про мины молчит
-export const TREASURE_MINE_NEAR = 2
+// Мины: доля клеток суши (округление, не меньше одной); «нет» — без мин (Р-23, человек 18.12). «Много» на картах
+// больше TREASURE_BIG_CELLS клеток — TREASURE_MINES_MANY_BIG; долю даёт mineShareOf (rules.ts)
+export const TREASURE_MINES = { none: 0, few: 0.08, many: 0.15 } as const
+export const TREASURE_MINES_MANY_BIG = 0.12
+export const TREASURE_BIG_CELLS = 100
 // Попыток разложить мины так, чтобы решатель прошёл карту; не вышло — одной миной меньше
 export const TREASURE_MINE_TRIES = 30
+
+// Подсказки клеток (Р-23, человек 18.12): клетка без мин рядом — золотая «до клада N» с долей TREASURE_GOLD
+// (по выбору мин), иначе пустая; клетка у мины — «мин рядом: K», кроме доли немых TREASURE_SILENT (пустые).
+// Узор, на котором решатель застрял без мин, строится заново — до TREASURE_HINT_TRIES попыток, потом запасной
+export const TREASURE_GOLD = { none: 0.55, few: 0.4, many: 0.35 } as const
+export const TREASURE_SILENT = 0.25
+export const TREASURE_HINT_TRIES = 10
+
+// Версия правил в записи партии и в варианте рекорда: поднялась — незаконченная партия прежней версии
+// сбрасывается, рекорды прежней версии — отдельно, с пометкой «(прежние правила)». 2 — одна подсказка в клетке
+export const TREASURE_RULES = 2
 
 // Жизни и штраф за подрыв: ходов сверх самой раскопки; «на время» — секунд
 export const TREASURE_LIVES = 3

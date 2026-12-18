@@ -21,24 +21,24 @@ import {
   TREASURE_HINT_SECONDS,
   TREASURE_LIVES,
   TREASURE_LONG_TAP,
-  TREASURE_MINES,
   TREASURE_ROWS_MAX,
   TREASURE_ROWS_MIN,
   TREASURE_SIZES,
 } from './config'
-import { makeBoard, makeIsland, newSeed, parseTreasure, specOf, toSaved, type Island } from './island'
+import { makeBoard, makeIsland, newSeed, parseTreasure, specOf, staleTreasure, toSaved, type Island } from './island'
 import {
   blasts,
   changed,
+  defaultTreasures,
   formatClock,
   found,
+  hintAt,
   lives,
   marksLeft,
   maxTreasures,
+  mineShareOf,
   movesTotal,
-  numberAt,
   plural,
-  redAt,
   score,
   secondsTotal,
   setMark,
@@ -79,7 +79,7 @@ type Play = {
 
 function freshPlay(setup: Setup): Play {
   const seed = newSeed(cryptoRandom)
-  const share = TREASURE_MINES[setup.mines]
+  const share = mineShareOf(setup.mines, setup.cols, setup.rows)
   return { seed, setup, share, island: makeIsland(seed, specOf(setup, share)), round: null, par: null, marks: {}, hints: 0, ms: 0 }
 }
 
@@ -111,6 +111,8 @@ const isRunning = (p: Play | null) => !!p && p.setup.mode === 'time' && !!p.roun
 
 export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   const [play, setPlay] = useState<Play | null>(() => restore(saved))
+  // Незаконченная партия прежних правил (Р-23) — сброшена; строка над панелью, пока её запись не перезаписана
+  const [stale, setStale] = useState(() => staleTreasure(saved))
   const [choice, setChoice] = useState<TreasureSettings>(TREASURE_DEFAULTS)
   const [busy, setBusy] = useState(false)
   const [menu, setMenu] = useState<number | null>(null) // клетка, для которой открыто меню пометок
@@ -174,6 +176,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   if (!play) {
     return (
       <SetupPanel
+        stale={stale}
         value={choice}
         onChange={(s) => setChoice(clampTreasures(s))}
         onStart={() => {
@@ -218,6 +221,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
       const nextPlay: Play = { ...p, round: next, par: ready.par, marks: marksLeft(p.marks, next), ms: at }
       const ok = status(next) === 'play' ? await save(toSaved(p.seed, next, nextPlay)) : await finish(resultOf(p, next, ready.par, at))
       if (!ok) return
+      setStale(false) // запись прежних правил перезаписана (или удалена итогом)
       if (status(next) !== 'play') clock.current = { base: at, since: null }
       else if (first && p.setup.mode === 'time') clock.current = { base: 0, since: document.hidden ? null : performance.now() }
       setPlay(nextPlay)
@@ -324,7 +328,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
 
       <Message play={play} ms={ms} noHint={noHint} />
 
-      {helped && <p className="muted tr-note">«Помощник»: тёмные клетки — клада нет; красная пунктирная рамка — может быть мина.</p>}
+      {helped && <p className="muted tr-note">«Помощник»: тёмные клетки — клада нет; красная пунктирная рамка — рядом с красным числом, тут может быть мина.</p>}
 
       {over ? (
         <div className="choices">
@@ -380,12 +384,21 @@ const MINES_LABELS: [Mines, string][] = [
   ['many', 'Много'],
 ]
 
-function SetupPanel({ value, onChange, onStart }: { value: TreasureSettings; onChange: (s: TreasureSettings) => void; onStart: () => void }) {
+type SetupProps = { stale: boolean; value: TreasureSettings; onChange: (s: TreasureSettings) => void; onStart: () => void }
+
+// Панель выбора; stale — незаконченная партия прежних правил сброшена (Р-23): строка над панелью.
+// Выбор размера ставит кладов по умолчанию для него (defaultTreasures: 2 / 3 / 6, своя — по площади)
+function SetupPanel({ stale, value, onChange, onStart }: SetupProps) {
   const { cols, rows } = sizeOf(value)
   const most = maxTreasures(cols, rows)
   const set = (part: Partial<TreasureSettings>) => onChange({ ...value, ...part })
+  const setSize = (size: Size) => {
+    const next = sizeOf({ ...value, size })
+    set({ size, treasures: defaultTreasures(next.cols, next.rows) })
+  }
   return (
     <section className="tr-setup" aria-label="Настройки карты">
+      {stale && <p className="lead tr-note tr-stale">Незаконченная карта была по прежним правилам — начните новую</p>}
       <Group title="Режим">
         {MODE_LABELS.map(([id, label]) => (
           <Pick key={id} on={value.mode === id} onClick={() => set({ mode: id })}>
@@ -395,7 +408,7 @@ function SetupPanel({ value, onChange, onStart }: { value: TreasureSettings; onC
       </Group>
       <Group title="Размер">
         {SIZE_LABELS.map(([id, label]) => (
-          <Pick key={id} on={value.size === id} onClick={() => set({ size: id })}>
+          <Pick key={id} on={value.size === id} onClick={() => setSize(id)}>
             {label}
           </Pick>
         ))}
@@ -575,17 +588,17 @@ type CellProps = {
 const MARK_WORD: Record<Mark, string> = { no: 'тут нет', maybe: 'возможно тут', mine: 'мина' }
 
 // Клетка суши: не раскопана — кнопка (пометка значком, «Помощник» — затемнение и рамка, «Подсказка» — свечение);
-// раскопана — число, красное число в углу, клад или мина значком. Партия проиграна — видны все клады и мины
+// раскопана — одна подсказка (Р-23): золотое «до клада», красное «мин рядом» со значком мины или пусто; клад —
+// сундук (у мины — красное число в углу), мина — значком. Партия проиграна — видны все клады и мины
 function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted, handlers }: CellProps) {
   const x = (cell % island.cols) + 1
   const y = Math.floor(cell / island.cols) + 1
   const dug = !!round?.digs.includes(cell)
-  const board = round?.board
-  const isMine = !!board?.mines.includes(cell)
+  const isMine = !!round?.board.mines.includes(cell)
   const isTreasure = island.treasures.includes(cell)
   const lost = !!round && status(round) === 'lost'
 
-  if (!dug || !board) {
+  if (!dug || !round) {
     const showTreasure = lost && isTreasure
     const showMine = lost && isMine
     const what = showTreasure ? ', клад' : showMine ? ', мина' : ''
@@ -607,7 +620,8 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
     )
   }
 
-  if (isMine) {
+  const hint = hintAt(round, cell)
+  if (!hint || hint.kind === 'mine' || isMine) {
     return (
       <span className="tr-cell dug blast" role="img" aria-label={`Клетка ${x}, ${y}: мина`}>
         <MineMark />
@@ -615,17 +629,26 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
     )
   }
 
-  const n = numberAt(round, cell)
-  const red = redAt(board, cell)
-  const label = isTreasure ? 'клад найден' : `до клада ${n}`
+  // Немая и пустая без мин рядом — одинаково: игрок их не различает
+  const label =
+    hint.kind === 'chest'
+      ? `клад найден${hint.near ? `, мин рядом: ${hint.near}` : ''}`
+      : hint.kind === 'near'
+        ? `мин рядом: ${hint.near}`
+        : hint.kind === 'gold'
+          ? `до клада ${hint.n}`
+          : 'пусто — подсказки нет'
   return (
-    <span
-      className={'tr-cell dug' + (lit ? ' changed' : '') + (isTreasure ? ' found' : '')}
-      role="img"
-      aria-label={`Клетка ${x}, ${y}: ${label}${red !== null ? `, до мины ${red}` : ''}`}
-    >
-      {isTreasure ? <TreasureMark /> : <span className="tr-num">{n}</span>}
-      {red !== null && <span className="tr-red">{red}</span>}
+    <span className={`tr-cell dug ${hint.kind}` + (lit ? ' changed' : '') + (isTreasure ? ' found' : '')} role="img" aria-label={`Клетка ${x}, ${y}: ${label}`}>
+      {hint.kind === 'chest' && <TreasureMark />}
+      {hint.kind === 'chest' && hint.near > 0 && <span className="tr-red">{hint.near}</span>}
+      {hint.kind === 'gold' && <span className="tr-num tr-gold-num">{hint.n}</span>}
+      {hint.kind === 'near' && (
+        <>
+          <MineDot />
+          <span className="tr-num tr-near-num">{hint.near}</span>
+        </>
+      )}
     </span>
   )
 }
@@ -706,7 +729,18 @@ function Message({ play, ms, noHint }: { play: Play; ms: number; noHint: boolean
   if (round.board.treasures.includes(last)) {
     return <p className="lead win tr-note">Клад найден! Подсвеченные числа — до оставшихся кладов</p>
   }
-  return <p className="muted tr-note">Число — шагов до ближайшего клада; красное — до мины (1–2 шага).</p>
+  return <HintsNote mines={setup.mines} />
+}
+
+// Подпись под картой (Р-23): что значат числа; пустой клетке безопасности не обещает
+function HintsNote({ mines }: { mines: Mines }) {
+  return mines === 'none' ? (
+    <p className="muted tr-note">Золотое число — шагов до ближайшего клада. Пусто — подсказки нет.</p>
+  ) : (
+    <p className="muted tr-note">
+      Золотое число — шагов до ближайшего клада, рядом мин нет. Красное — сколько мин в восьми клетках вокруг. Пусто — подсказки нет: рядом может быть мина.
+    </p>
+  )
 }
 
 // Значки рисуются кодом (Р-13): сундук, мина, сердце, пометки
@@ -716,6 +750,16 @@ function TreasureMark() {
       <path className="tr-chest" d="M3 11h18v9H3z" />
       <path className="tr-chest-lid" d="M3 11c0-4 3-6 9-6s9 2 9 6z" />
       <path className="tr-chest-band" d="M3 11h18M10 11v3h4v-3" />
+    </svg>
+  )
+}
+
+// Маленькая мина в углу клетки «мин рядом» — отличие от золотого числа не только цветом
+function MineDot() {
+  return (
+    <svg className="tr-mine-dot" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 2v20M2 12h20M5 5l14 14M19 5 5 19" />
+      <circle cx="12" cy="12" r="6.5" />
     </svg>
   )
 }

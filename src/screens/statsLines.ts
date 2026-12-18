@@ -1,7 +1,7 @@
 // Строки экрана «Статистика» для одной игры — из записи 'stats:<id>' как она лежит в хранилище.
 // Чистая функция: испорченная запись (не объект, нет полей) — «ещё не играли», без падения
 import { parseStats, PLAIN_VARIANT } from '../games/stats'
-import { formatClock, TIME_VARIANT } from '../games/treasure/rules'
+import { formatClock, TIME_VARIANT, variantLabel } from '../games/treasure/rules'
 import type { GameKind } from '../games/types'
 import { formatChips } from '../wallet'
 
@@ -24,8 +24,9 @@ function totalPart(total: number): Part {
 }
 
 // Азартная: «Партий: 12 · итог: −350 · лучший выигрыш: 500»; с рекордом серии — ещё « · лучшая серия: 7».
-// Приносящая: «Партий: N», ниже — рекорд по каждому варианту («на ходы · 9×9 — 11»; без варианта — «рекорд — 11»)
-export function gameStatsLines(game: { kind: GameKind }, record: unknown): Line[] {
+// Приносящая: «Партий: N», ниже — рекорд по каждому варианту («на ходы · 9×9 — 11»; без варианта — «рекорд — 11»).
+// «Кладоискатель» (Р-23): вариант нынешних правил — без метки правил, прежних — с пометкой «(прежние правила)»
+export function gameStatsLines(game: { kind: GameKind; id?: string }, record: unknown): Line[] {
   const stats = parseStats(record)
   if (stats.played === 0) return [[{ text: NOT_PLAYED }]]
   const played = `Партий: ${formatChips(stats.played)}`
@@ -44,7 +45,8 @@ export function gameStatsLines(game: { kind: GameKind }, record: unknown): Line[
     .sort(([a], [b]) => a.localeCompare(b, 'ru'))
     .map(([variant, score]): Line => {
       const shown = variant.startsWith(TIME_VARIANT) ? formatClock(score) : formatScore(score)
-      return [{ text: `${variant === PLAIN_VARIANT ? 'рекорд' : variant} — ${shown}` }]
+      const name = variant === PLAIN_VARIANT ? 'рекорд' : game.id === 'treasure' ? variantLabel(variant) : variant
+      return [{ text: `${name} — ${shown}` }]
     })
   return [[{ text: played }], ...records]
 }

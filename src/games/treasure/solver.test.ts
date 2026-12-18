@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { dig, type Board, type Round } from './rules'
 import { helperView, knowledge, pickMove, takeHint } from './solver'
 
-// Карта из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина
-function board(rows: string[]): Board {
+// Карта из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина; узор — все золотые, немых нет, кроме
+// клеток в списках empty (без мин рядом — пусто) и silent (у мины — пусто)
+function board(rows: string[], pattern: { empty?: number[]; silent?: number[] } = {}): Board {
   const cols = rows[0].length
   const cells = rows.join('').split('')
   return {
@@ -11,6 +12,8 @@ function board(rows: string[]): Board {
     rows: rows.length,
     land: cells.map((ch) => ch !== '~'),
     treasures: cells.flatMap((ch, i) => (ch === 'T' ? [i] : [])),
+    gold: cells.map((_, i) => !pattern.empty?.includes(i)),
+    silent: cells.map((_, i) => !!pattern.silent?.includes(i)),
     mines: cells.flatMap((ch, i) => (ch === 'M' ? [i] : [])),
   }
 }
@@ -28,22 +31,72 @@ function digAll(b: Board, cells: number[]): Round {
 }
 
 const cellsOf = (flags: boolean[]) => flags.flatMap((ok, c) => (ok ? [c] : []))
+const sorted = (cells: number[]) => [...cells].sort((a, b) => a - b)
 
-// Клады в углах (0, 0) и (4, 4), мина в середине. Раскопки: угол (4, 0) — «4», молчит про мины;
-// (2, 1) — «3» и красное «1» (мина под ней)
+// Клады в углах (0, 0) и (4, 4), мина в середине. Раскопки: угол (4, 0) — золотое «4» (мин рядом нет);
+// (2, 1) — «мин рядом: 1» (мина под ней)
 const MAP = board(['T....', '.....', '..M..', '.....', '....T'])
 const ROUND = digAll(MAP, [at(4, 0), at(2, 1)])
 
-describe('«Помощник» (Р-22)', () => {
-  it('затемнены ровно клетки, где клада быть не может по всем раскопкам', () => {
-    // Клад возможен не ближе 4 от (4, 0) и не ближе 3 от (2, 1)
+describe('знание решателя (Р-23)', () => {
+  // Мина (2, 2) под перешейком; клад (4, 2). Первая раскопка (2, 0)
+  const NECK = ['.....', '.....', '~~M~T']
+
+  it('«мин рядом: K», неизвестных соседей ровно K — все они мины; K мин известны — остальные соседи чисты', () => {
+    const b = board(NECK)
+    // (2, 1): «мин рядом: 1», из соседей-суши не чиста только (2, 2) — она мина
+    const one = knowledge(digAll(b, [at(2, 0), at(2, 1)]))
+    expect(one.mine[at(2, 2)]).toBe(true)
+    expect(one.mine[at(0, 0)]).toBe(true) // пока ничего не известно
+    // (1, 1): «мин рядом: 1», и это (2, 2) — (0, 0) и (0, 1) чисты
+    const two = knowledge(digAll(b, [at(2, 0), at(2, 1), at(1, 1)]))
+    expect(two.mine[at(0, 0)]).toBe(false)
+    expect(two.mine[at(0, 1)]).toBe(false)
+    expect(two.mine[at(2, 2)]).toBe(true)
+    expect(two.mine[at(4, 0)]).toBe(true)
+  })
+
+  it('соседи золотой клетки чисты; соседи пустой — нет (она может быть немой у мины)', () => {
+    const gold = knowledge(digAll(board(['....T']), [0, 1]))
+    expect(gold.mine[2]).toBe(false)
+    const empty = knowledge(digAll(board(['....T'], { empty: [1] }), [0, 1]))
+    expect(empty.mine[2]).toBe(true)
+    // Немая у мины — тоже пусто и тоже ничего не говорит
+    const silent = board(['.....', '.....', '...M.', '....T'], { silent: [at(2, 1)] })
+    expect(knowledge(digAll(silent, [at(0, 0), at(2, 1)])).mine[at(3, 2)]).toBe(true)
+    expect(knowledge(digAll(silent, [at(0, 0), at(2, 1)])).mine[at(2, 2)]).toBe(true)
+  })
+
+  it('сундук без числа — мин рядом нет: соседи чисты; с числом — как «мин рядом»', () => {
+    const b = board(['.....', '.....', 'T...T'])
+    const k = knowledge(digAll(b, [at(4, 0), at(0, 2)]))
+    expect(k.mine[at(1, 1)]).toBe(false)
+    expect(k.mine[at(0, 1)]).toBe(false)
+    expect(k.mine[at(2, 1)]).toBe(true)
+    const m = board(['.....', '.M...', 'T...T'])
+    const near = knowledge(digAll(m, [at(4, 0), at(0, 2)]))
+    expect(near.mine[at(1, 1)]).toBe(true)
+  })
+
+  it('подорванная мина считается среди соседей «мин рядом»', () => {
+    const b = board(NECK)
+    // (2, 2) подорвана; (1, 1) — «мин рядом: 1» — значит, (0, 0) и (0, 1) чисты
+    const k = knowledge(digAll(b, [at(2, 0), at(2, 2), at(1, 1)]))
+    expect(k.mine[at(0, 0)]).toBe(false)
+    expect(k.mine[at(0, 1)]).toBe(false)
+  })
+})
+
+describe('«Помощник» (Р-22, Р-23)', () => {
+  it('затемнены ровно клетки, где клада быть не может по золотым числам', () => {
+    // Клад возможен не ближе 4 от (4, 0); красная (2, 1) о кладе не говорит
     const dark = [
       [1, 0], [2, 0], [3, 0],
-      [0, 1], [1, 1], [3, 1], [4, 1],
-      [1, 2], [2, 2], [3, 2], [4, 2],
-      [2, 3], [4, 3],
+      [3, 1], [4, 1],
+      [3, 2], [4, 2],
+      [4, 3],
     ].map(([x, y]) => at(x, y))
-    expect(cellsOf(helperView(ROUND).dark)).toEqual(dark.sort((a, b) => a - b))
+    expect(cellsOf(helperView(ROUND).dark)).toEqual(sorted(dark))
   })
 
   it('раскопанные клетки не затемнены и не обведены', () => {
@@ -54,14 +107,15 @@ describe('«Помощник» (Р-22)', () => {
     }
   })
 
-  it('красная рамка — на расстоянии ровно красного числа и не исключённые другими раскопками', () => {
-    // Соседи (2, 1): (2, 0) — в двух шагах от «молчащей» (4, 0), (3, 1) — в зоне первой раскопки: мины там нет
-    expect(cellsOf(helperView(ROUND).frame)).toEqual([at(1, 1), at(2, 2)])
+  it('красная рамка — соседи «мин рядом», где мина возможна по знанию', () => {
+    // Соседи (2, 1): (3, 0) и (3, 1) — в зоне первой раскопки и у золотой (4, 0): мины там нет
+    expect(cellsOf(helperView(ROUND).frame)).toEqual(sorted([at(1, 0), at(2, 0), at(1, 1), at(1, 2), at(2, 2), at(3, 2)]))
   })
 
-  it('без красных чисел рамок нет', () => {
-    const calm = digAll(MAP, [at(4, 0)])
-    expect(cellsOf(helperView(calm).frame)).toEqual([])
+  it('без красных чисел рамок нет; у пустой клетки — тоже нет', () => {
+    expect(cellsOf(helperView(digAll(MAP, [at(4, 0)])).frame)).toEqual([])
+    const silent = board(['T....', '.....', '..M..', '.....', '....T'], { silent: [at(2, 1)] })
+    expect(cellsOf(helperView(digAll(silent, [at(4, 0), at(2, 1)])).frame)).toEqual([])
   })
 
   it('меняется после хода: новая раскопка — новое затемнение', () => {
@@ -82,14 +136,13 @@ describe('«Подсказка» (Р-22)', () => {
   })
 
   it('безопасной клетки нет — null и без цены', () => {
-    // Соседи первой раскопки — море; мины в двух шагах — красное «2», вся прочая суша под подозрением;
-    // клад на расстоянии 4 — пять возможных клеток, ни одна не точна
+    // Соседи первой раскопки — море; вся прочая суша под подозрением; клад на расстоянии 4 — пять возможных
+    // клеток, ни одна не точна
     const tight = board(['.~M..', '~~.T.', 'M....', '.....', '.....'])
     const round = digAll(tight, [at(0, 0)])
     expect(pickMove(round)).toBeNull()
     expect(takeHint(round, 2)).toEqual({ cell: null, hints: 2 })
-    // Рамка — ровно в двух шагах: обе мины
-    expect(cellsOf(helperView(round).frame)).toEqual([at(2, 0), at(0, 2)])
+    expect(cellsOf(helperView(round).frame)).toEqual([]) // красных чисел нет
   })
 
   it('все клады найдены — подсказки нет, без цены', () => {

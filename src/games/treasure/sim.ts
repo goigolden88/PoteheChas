@@ -1,0 +1,149 @@
+// «Кладоискатель» (Р-23): пробник правил — симуляция на настоящем коде (makeIsland, placeMines, solve, hintsOf —
+// импортом, своих копий правил нет: острова, бонусы и прочее следующих задач попадают в пробу сами). Чистая
+// функция: карты-варианты × зёрна → строка на вариант (тупики, перестройки узора, мины, норма, время, доли
+// подсказок). Печатает таблицу тест src/games/treasure/sim.test.ts: npm test -- sim.
+import { seeded } from '../../random'
+import { TREASURE_SIZES } from './config'
+import { makeIsland, mineCount, newSeed, placeMines, specOf, type MapSpec, type Ready } from './island'
+import { defaultTreasures, hintsOf, maxTreasures, minesNear, type Mines, type Setup } from './rules'
+import { solve } from './solver'
+
+// Карта-вариант: размер, мины, кладов
+export type SimCase = { cols: number; rows: number; mines: Mines; treasures: number }
+
+// Итог по карте-варианту; доли — в процентах (по раскопкам решателя)
+export type SimRow = {
+  карта: string // «9×9 мало 3»
+  зёрен: number
+  тупиков: number // makeBoard бросил или решатель не прошёл готовую карту
+  перестроек: number // попыток узора сверх первой, в среднем
+  запасной: number // % карт с запасным узором
+  минЛегло: number // % мин против числа по доле (суммой по зёрнам)
+  норма: number // в среднем
+  мсСред: number // время построения карты, мс
+  мсХудш: number
+  золотые: number // % среди раскопанных решателем клеток без клада
+  пустые: number
+  красные: number
+  немые: number // % немых среди раскопанных решателем клеток у мин (без кладов)
+  золотоДоски: number // % золотых среди всех клеток суши без мин рядом (без кладов) на готовых картах
+  золотоУМин: number // золотых клеток у мины — должно быть 0
+}
+
+export type SimOptions = {
+  cases?: SimCase[] // по умолчанию — DEFAULT_CASES
+  seeds?: number // зёрен на вариант
+  spec?: Partial<Omit<MapSpec, 'cols' | 'rows'>> // перекрыть поля спецификации карты (доли, попытки, кладов)
+}
+
+const SIZES = [TREASURE_SIZES.small, TREASURE_SIZES.medium, TREASURE_SIZES.large]
+const MINES: Mines[] = ['none', 'few', 'many']
+
+// Набор по умолчанию: готовые размеры × мины «Нет», «Мало», «Много» × клады по умолчанию и наибольшие;
+// свои 4×4, 4×20, 12×20 с наибольшим числом кладов и минами «Нет» и «Много»
+export const DEFAULT_CASES: SimCase[] = [
+  ...SIZES.flatMap(({ cols, rows }) =>
+    MINES.flatMap((mines) => [...new Set([defaultTreasures(cols, rows), maxTreasures(cols, rows)])].map((treasures) => ({ cols, rows, mines, treasures }))),
+  ),
+  ...[
+    [4, 4],
+    [4, 20],
+    [12, 20],
+  ].flatMap(([cols, rows]) => (['none', 'many'] as Mines[]).map((mines) => ({ cols, rows, mines, treasures: maxTreasures(cols, rows) }))),
+]
+
+const MINES_WORD: Record<Mines, string> = { none: 'нет', few: 'мало', many: 'много' }
+
+// Зёрна пробника: одни и те же при каждом прогоне
+export const simSeeds = (n: number) => Array.from({ length: n }, (_, i) => newSeed(seeded(7000 + i)))
+
+const percent = (part: number, whole: number) => (whole ? Math.round((1000 * part) / whole) / 10 : 0)
+const round1 = (n: number) => Math.round(n * 10) / 10
+
+export function simulate(options: SimOptions = {}): SimRow[] {
+  const cases = options.cases ?? DEFAULT_CASES
+  const seeds = simSeeds(options.seeds ?? 50)
+  return cases.map((c) => {
+    const setup: Setup = { mode: 'moves', cols: c.cols, rows: c.rows, treasures: c.treasures, mines: c.mines, helper: false }
+    const spec: MapSpec = { ...specOf(setup), ...options.spec }
+    let dead = 0
+    let rebuilds = 0
+    let fallback = 0
+    let placed = 0
+    let wanted = 0
+    let par = 0
+    let built = 0
+    let timed = 0
+    let msSum = 0
+    let msMax = 0
+    const kinds = { gold: 0, empty: 0, near: 0 }
+    let byMine = 0
+    let silent = 0
+    let goldByMine = 0
+    let calm = 0
+    let calmGold = 0
+    for (const seed of seeds) {
+      const island = makeIsland(seed, spec)
+      const land = island.land.flatMap((ok, cell) => (ok ? [cell] : []))
+      const first = land[seed % land.length]
+      const started = performance.now()
+      let ready: Ready
+      try {
+        ready = placeMines(island, seed, first, spec)
+      } catch {
+        dead++
+        continue
+      }
+      const ms = performance.now() - started
+      timed++
+      msSum += ms
+      msMax = Math.max(msMax, ms)
+      const { board } = ready
+      const solution = solve(board, first)
+      if (!solution.ok) {
+        dead++
+        continue
+      }
+      built++
+      rebuilds += ready.pattern ?? spec.hintTries
+      if (ready.pattern === null) fallback++
+      placed += board.mines.length
+      wanted += mineCount(island, spec.mineShare)
+      par += ready.par
+      const mines = new Set(board.mines)
+      board.land.forEach((ok, cell) => {
+        if (!ok || mines.has(cell) || board.treasures.includes(cell) || minesNear(board, cell, mines) > 0) return
+        calm++
+        if (board.gold[cell]) calmGold++
+      })
+      for (const { cell, hint } of hintsOf({ board, digs: solution.digs })) {
+        if (hint.kind === 'mine' || hint.kind === 'chest') continue
+        kinds[hint.kind]++
+        if (minesNear(board, cell, mines) > 0) {
+          byMine++
+          if (hint.kind === 'empty') silent++
+          if (hint.kind === 'gold') goldByMine++
+        }
+      }
+    }
+    const dug = kinds.gold + kinds.empty + kinds.near
+    const ran = built
+    return {
+      карта: `${c.cols}×${c.rows} ${MINES_WORD[c.mines]} ${c.treasures}`,
+      зёрен: seeds.length,
+      тупиков: dead,
+      перестроек: ran ? round1(rebuilds / ran) : 0,
+      запасной: percent(fallback, ran),
+      минЛегло: wanted ? percent(placed, wanted) : 100,
+      норма: ran ? round1(par / ran) : 0,
+      мсСред: round1(msSum / Math.max(1, timed)),
+      мсХудш: round1(msMax),
+      золотые: percent(kinds.gold, dug),
+      пустые: percent(kinds.empty, dug),
+      красные: percent(kinds.near, dug),
+      немые: percent(silent, byMine),
+      золотоДоски: percent(calmGold, calm),
+      золотоУМин: goldByMine,
+    }
+  })
+}

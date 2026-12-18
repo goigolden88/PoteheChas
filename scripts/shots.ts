@@ -1524,7 +1524,7 @@ async function treasureMapOk(d: Device, cols = 9, rows = 9): Promise<void> {
     // Числа и значки — внутри своей клетки
     for (const c of map.querySelectorAll('.tr-cell.dug, .tr-cell.marked')) {
       const box = c.getBoundingClientRect()
-      for (const part of c.querySelectorAll('.tr-num, .tr-red, .tr-mark, .tr-flag')) {
+      for (const part of c.querySelectorAll('.tr-num, .tr-red, .tr-mine-dot, .tr-mark, .tr-flag')) {
         const p = part.getBoundingClientRect()
         if (p.left < box.left - 0.5 || p.right > box.right + 0.5 || p.top < box.top - 0.5 || p.bottom > box.bottom + 0.5) {
           out.push('«' + c.getAttribute('aria-label') + '»: ' + (part.className.baseVal ?? part.className) + ' вылезает из клетки')
@@ -1584,10 +1584,12 @@ async function treasureChoice(d: Device): Promise<TreasureChoice | undefined> {
   return (await getRecord<{ treasure?: TreasureChoice } | null>(d, 'settings'))?.treasure
 }
 
-// «Кладоискатель» (Р-21, Р-22): панель выбора (замер; «Своя» — кнопки «−» / «+») → «Начать» со «Средней» →
+// «Кладоискатель» (Р-21, Р-22, Р-23): панель выбора (замер; «Своя» — кнопки «−» / «+») → «Начать» со «Средней» →
 // карта до первой раскопки (замер клеток на 320, 360, своей) → первая раскопка в середине острова и три соседние
 // (рядом с первой мин нет) → «Ходов: 4 · норма N», запись партии → перезагрузка: та же карта и те же числа →
-// «← Игры» (пометка на плитке) → карта в «Клубе» и «Дне» → до конца партии → «Ещё карта» — снова панель
+// «← Игры» (пометка на плитке) → карта в «Клубе» и «Дне» → до конца партии → «Ещё карта» — снова панель →
+// партия по подобранному зерну: в клетке одна подсказка, контраст чисел в трёх гаммах → запись без версии
+// правил — панель и строка «…по прежним правилам — начните новую», первая раскопка её убирает
 async function treasure(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Кладоискатель — панель выбора', size, async () => {
@@ -1690,7 +1692,8 @@ async function treasure(cdp: Cdp, size: Size): Promise<void> {
     if (!won && !text.includes('Три подрыва — партия проиграна')) throw new Error(`нет итога партии:\n${text.slice(0, 800)}`)
     if ((await getRecord<TreasureRecord>(d, 'game:treasure')) !== null) throw new Error('после итога осталась запись партии')
     const stats = await getRecord<{ played: number; best?: Record<string, number> } | null>(d, 'stats:treasure')
-    const variant = 'на ходы · 9×9 · 3 клада · мины мало'
+    // Ключ рекорда — с меткой версии правил в конце (Р-23, TREASURE_RULES в src/games/treasure/config.ts)
+    const variant = 'на ходы · 9×9 · 3 клада · мины мало #2'
     if (stats?.played !== 1 || (won && !stats.best?.[variant]) || (!won && stats.best)) throw new Error(`статистика: ${JSON.stringify(stats)}`)
     const balance = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance ?? 1000
     if (won ? balance !== 1050 && balance !== 1100 : balance !== 1000) throw new Error(`кошелёк ${balance}, победа: ${won}`)
@@ -1703,6 +1706,105 @@ async function treasure(cdp: Cdp, size: Size): Promise<void> {
     await d.click('Начать')
     await d.waitText('Ходов: 0 · норма —')
   })
+  await screen('Кладоискатель — одна подсказка в клетке', size, async () => {
+    // Партия по зерну, где среди семи раскопок есть золотые, красная, пустые (одна — немая у мины) и сундук
+    await putRecord(d, 'game:treasure', { stake: 0, state: TR_HINTS_STATE })
+    await d.goto()
+    await d.waitText('Кладоискатель')
+    await openTile(d, 'Кладоискатель')
+    await d.waitText('Ходов: 7 · норма ')
+    await trHintsOk(d)
+    await d.waitText('Пусто — подсказки нет: рядом может быть мина')
+    await measureTreasure(d)
+    await d.shot('night-28-klad-podskazki')
+    for (const [id, label] of THEMES.slice(1)) {
+      await d.click('← Игры')
+      await pickTheme(d, id, label)
+      await openTile(d, 'Кладоискатель')
+      await d.waitText('Ходов: 7 · норма ')
+      await trHintsOk(d)
+      if (id === 'day') await d.shot('day-28-klad-podskazki')
+    }
+    await d.click('← Игры')
+    await d.click('Настройки')
+    await d.waitText('Оформление')
+    await d.click('Ночь')
+    await waitTrue(d, `(document.documentElement.dataset.theme ?? 'night') === 'night'`, 'гамма «Ночь»')
+    await d.click('← Главная')
+    await d.waitText('Кладоискатель')
+  })
+  await screen('Кладоискатель — партия прежних правил', size, async () => {
+    // Запись без версии правил — как писал toSaved до обновления: партии нет, панель и строка о сбросе
+    const { rules: _rules, ...old } = TR_HINTS_STATE
+    await putRecord(d, 'game:treasure', { stake: 0, state: old })
+    await d.reload()
+    await d.waitText('Кладоискатель')
+    await openTile(d, 'Кладоискатель')
+    await d.waitText('Незаконченная карта была по прежним правилам — начните новую')
+    await treasurePanel(d)
+    await d.measure()
+    await d.shot('night-29-klad-prezhnie')
+    // Первая раскопка новой карты перезаписывает старую запись — строки больше нет
+    await d.click('Начать')
+    await d.waitText('Ходов: 0 · норма —')
+    const land = await d.eval<number[]>(TR_LAND)
+    await digCell(d, land[0], 1)
+    const record = await getRecord<{ state: { rules?: number } } | null>(d, 'game:treasure')
+    if (record?.state.rules !== _rules) throw new Error(`после первой раскопки запись: ${JSON.stringify(record?.state)}`)
+    await d.click('Новая карта')
+    await d.click('Бросить')
+    await treasurePanel(d)
+    if (await d.eval<boolean>(`document.body.innerText.includes('по прежним правилам')`)) throw new Error('строка о сбросе осталась после новой карты')
+  })
+}
+
+// Партия «Кладоискателя» для снимка подсказок: средняя карта, мины «мало», зерно подобрано генератором
+// (src/games/treasure/island.ts): раскопки — золотые «до клада 4», пустые (одна у мины — немая), сундук,
+// «мин рядом: 1». Версия правил — нынешняя
+const TR_HINTS_STATE = {
+  rules: 2,
+  seed: 2463601438,
+  first: 40,
+  digs: [40, 32, 48, 49, 58, 50, 42],
+  lives: 3,
+  mode: 'moves',
+  cols: 9,
+  rows: 9,
+  treasures: 3,
+  mines: 'few',
+  helper: false,
+  share: 0.08,
+  marks: {},
+  hints: 0,
+  ms: 0,
+}
+
+// Подсказки на карте TR_HINTS_STATE: по одной в клетке — золотое, красное с миной, пусто; сундук; контраст
+// чисел к своей клетке — от 3 : 1 (крупный текст, правило вёрстки 9)
+async function trHintsOk(d: Device): Promise<void> {
+  const labels = await d.eval<string>(TR_DUG)
+  for (const want of ['до клада 4', 'мин рядом: 1', 'пусто — подсказки нет', 'клад найден']) {
+    if (!labels.includes(want)) throw new Error(`на карте нет «${want}»: ${labels}`)
+  }
+  const problems = await d.eval<string[]>(`(() => {
+    const out = []
+    for (const c of document.querySelectorAll('.tr-cell.dug')) {
+      if (c.querySelectorAll('.tr-num, .tr-red').length > 1) out.push('«' + c.getAttribute('aria-label') + '»: два числа в клетке')
+    }
+    const rgb = (s) => (s.match(/[\\d.]+/g) || []).slice(0, 3).map(Number)
+    const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+    const empty = [...document.querySelectorAll('.tr-cell.dug.empty')]
+    if (empty.length < 3 || empty.some((c) => c.textContent.trim() !== '')) out.push('пустых клеток ' + empty.length + ' или в них текст')
+    if (!document.querySelector('.tr-cell.dug.near .tr-mine-dot')) out.push('у «мин рядом» нет значка мины')
+    for (const n of document.querySelectorAll('.tr-gold-num, .tr-near-num')) {
+      const cell = n.closest('.tr-cell')
+      const k = ratio(rgb(getComputedStyle(n).color), rgb(getComputedStyle(cell).backgroundColor))
+      if (k < 3) out.push('«' + cell.getAttribute('aria-label') + '»: контраст ' + k.toFixed(2))
+    }
+    return out
+  })()`)
+  if (problems.length) throw new Error(`подсказки: ${problems.join('; ')}`)
 }
 
 // Номер клетки карты, у которой есть класс
@@ -1750,6 +1852,7 @@ type TreasureFull = {
 // подтверждение, партия проиграна → «На время»: секундомер с первой раскопки, «Подсказка» +15 с, свернули — стоит
 async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
+  let movesText = 'Ходов: 10 · норма' // после подсказок — «Ходов: N · норма» по их числу
   await screen('Кладоискатель — большая карта с «Помощником»', size, async () => {
     await d.goto()
     await d.waitText('Кладоискатель')
@@ -1757,7 +1860,12 @@ async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
     await treasurePanel(d)
     await d.click('Большая 12×16')
     await d.waitText('не больше 10 кладов')
-    for (let i = 0; i < 2; i++) await tap(d, 'button[aria-label="Кладов: больше"]')
+    // Выбор размера ставит кладов по умолчанию для него (Р-23): большая — 6; на одну меньше — 5
+    await waitTrue(d, `document.querySelector('[aria-label="Кладов"] .tr-step-value')?.innerText.trim() === '6'`, 'кладов по умолчанию на большой — 6')
+    await d.click('Малая 6×6')
+    await waitTrue(d, `document.querySelector('[aria-label="Кладов"] .tr-step-value')?.innerText.trim() === '2'`, 'кладов по умолчанию на малой — 2')
+    await d.click('Большая 12×16')
+    await tap(d, 'button[aria-label="Кладов: меньше"]')
     await d.click('Много')
     await d.click('Помощник')
     await waitTrue(d, `[...document.querySelectorAll('label')].find((l) => l.innerText.trim() === 'Помощник').querySelector('input').checked`, 'галочка «Помощник»')
@@ -1772,20 +1880,25 @@ async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
     const land = await d.eval<number[]>(TR_LAND)
     const dist = (c: number) => Math.abs((c % 12) - 6) + Math.abs(Math.floor(c / 12) - 8)
     await digCell(d, [...land].sort((a, b) => dist(a) - dist(b))[0], 1)
-    for (let i = 1; i <= 3; i++) {
+    // Не меньше трёх подсказок; «Помощник» затемняет по золотым числам (Р-23) — подсказки, пока затемнение
+    // не появится (не больше 12: золотых может не выпасть в первых раскопках)
+    let hints = 0
+    const darkNow = () => d.eval<number>(`document.querySelectorAll('.tr-map .tr-cell.dark').length`)
+    while (hints < 3 || ((await darkNow()) === 0 && hints < 12)) {
+      hints++
       await d.click('Подсказка (+2)')
-      await waitTrue(d, `${trCellWith('hinted')} >= 0`, `клетка подсказки ${i}`)
+      await waitTrue(d, `${trCellWith('hinted')} >= 0`, `клетка подсказки ${hints}`)
       const record = await getRecord<TreasureFull>(d, 'game:treasure')
-      if (record?.state.hints !== i) throw new Error(`подсказок в записи ${record?.state.hints}, а не ${i}`)
+      if (record?.state.hints !== hints) throw new Error(`подсказок в записи ${record?.state.hints}, а не ${hints}`)
       const hinted = await d.eval<number>(trCellWith('hinted'))
-      await digCell(d, hinted, i + 1)
+      await digCell(d, hinted, hints + 1)
       if ((await d.eval<number>(trCellWith('hinted'))) >= 0) throw new Error('подсказка не погасла после раскопки')
     }
-    // Ходов: 4 раскопки (подсказка ведёт в клетку без мины) + 3 подсказки × 2
+    // Ходов: раскопки (подсказка ведёт в клетку без мины) и подсказки × 2
+    movesText = `Ходов: ${1 + hints + 2 * hints} · норма`
     const head = await d.eval<string>(`document.querySelector('.tr-bar').innerText`)
-    if (!/Ходов: 10 · норма \d+/.test(head)) throw new Error(`шапка после трёх подсказок: ${head}`)
-    const dark = await d.eval<number>(`document.querySelectorAll('.tr-map .tr-cell.dark').length`)
-    if (dark === 0) throw new Error('«Помощник» ничего не затемнил')
+    if (!new RegExp(`${movesText} \\d+`).test(head)) throw new Error(`шапка после ${hints} подсказок: ${head}`)
+    if ((await darkNow()) === 0) throw new Error('«Помощник» ничего не затемнил')
     await d.waitText('«Помощник»: тёмные клетки')
     await measureTreasure(d, 12, 16)
     await d.shot('night-25-klad-pomoshnik')
@@ -1813,7 +1926,7 @@ async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
     await tap(d, `.tr-map .tr-cell:nth-child(${marked + 1})`)
     await sleep(500)
     if ((await getRecord<TreasureFull>(d, 'game:treasure'))?.state.digs.length !== before) throw new Error('клетка с пометкой «Мина» раскопалась')
-    await d.waitText('Ходов: 10 · норма')
+    await d.waitText(movesText)
     await treasureMapOk(d, 12, 16)
     await d.shot('night-26-klad-mina')
   })
@@ -1822,7 +1935,7 @@ async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
     await d.waitText('партия не закончена')
     await pickTheme(d, 'day', 'День')
     await openTile(d, 'Кладоискатель')
-    await d.waitText('Ходов: 10 · норма')
+    await d.waitText(movesText)
     await d.shot('day-25-klad-pomoshnik')
     await d.click('← Игры')
     await d.click('Настройки')
@@ -1835,7 +1948,7 @@ async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
   })
   await screen('Кладоискатель — перезагрузка: пометки и ходы те же', size, async () => {
     await d.reload()
-    await d.waitText('Ходов: 10 · норма')
+    await d.waitText(movesText)
     await waitTrue(d, `document.querySelector('.tr-map .tr-cell:nth-child(${marked + 1})')?.dataset.mark === 'mine'`, 'пометка «Мина» после перезагрузки')
     if ((await d.eval<number>(`document.querySelectorAll('.tr-map .tr-cell.dark').length`)) === 0) throw new Error('после перезагрузки «Помощник» не затемняет')
   })
@@ -1918,7 +2031,8 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'treasure',
-    about: '«Кладоискатель»: панель выбора, карта до раскопки (клетки ≥ 30 px на 320, 360, 390), четыре раскопки, норма, перезагрузка — та же карта, гаммы',
+    about:
+      '«Кладоискатель»: панель выбора, карта до раскопки (клетки ≥ 30 px на 320, 360, 390), четыре раскопки, норма, перезагрузка — та же карта, гаммы, одна подсказка в клетке (золотое, красное, пусто; контраст), партия прежних правил — сброс',
     run: treasure,
   },
   {
