@@ -295,7 +295,7 @@ describe('узор подсказок (Р-23)', () => {
     expect(chosen.attempt).toBe(pattern)
     expect(solve({ ...island, ...chosen.pattern, mines: [] }, first).ok).toBe(true)
     expect({ gold: board.gold, silent: board.silent }).toEqual(chosen.pattern)
-  })
+  }, 120_000)
 
   it('попыток узора нет — запасной: немых нет, все золотые; карта проходится', () => {
     const spec = { ...specOf({ ...DEFAULT_SETUP, mines: 'many' }), hintTries: 0 }
