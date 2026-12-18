@@ -17,6 +17,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build, preview } from 'vite'
+import { FEEDBACK_URL } from '../src/config.ts'
 import { hourglassIcon } from './icons.ts'
 
 const OUT = 'shots'
@@ -139,6 +140,12 @@ class Device {
 
   async goto(hash = ''): Promise<void> {
     await this.cdp.send('Page.navigate', { url: SITE + hash }, this.session)
+  }
+
+  // Скрипт до загрузки страницы — при каждом открытии и перезагрузке, раньше кода приложения
+  // (подмена fetch к Воркеру отзывов: сеть снимкам не нужна)
+  async beforeLoad(source: string): Promise<void> {
+    await this.cdp.send('Page.addScriptToEvaluateOnNewDocument', { source }, this.session)
   }
 
   async eval<T>(expression: string): Promise<T> {
@@ -435,6 +442,183 @@ async function settings(cdp: Cdp, size: Size): Promise<void> {
     await d.eval('history.back()')
     await d.waitText('Кладоискатель')
     await d.waitText(`Фишки: ${CHIPS_1000}`)
+  })
+}
+
+// Подмена fetch к Воркеру отзывов до загрузки страницы: отвечает кодом из window.__feedback.status (через 0,4 с,
+// как сеть), считает вызовы и хранит последнее тело. Прочие запросы — как обычно
+const FEEDBACK_MOCK = `(() => {
+  const url = ${JSON.stringify(FEEDBACK_URL)}
+  const real = window.fetch.bind(window)
+  window.__feedback = { status: 201, calls: 0, body: null }
+  window.fetch = (input, init) => {
+    const target = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (target !== url) return real(input, init)
+    const f = window.__feedback
+    f.calls++
+    f.body = init && typeof init.body === 'string' ? JSON.parse(init.body) : null
+    const status = f.status
+    const body = status === 201 ? { ok: true } : { error: 'Отзывы пока не настроены' }
+    const headers = { 'Content-Type': 'application/json' }
+    return new Promise((resolve) => setTimeout(() => resolve(new Response(JSON.stringify(body), { status, headers })), 400))
+  }
+})()`
+
+const FB_TEXT = 'Рулетка на старом телефоне крутится рывками'
+const FB_TEXT_VALUE = `document.querySelector('.feedback textarea').value`
+const FB_NAME_VALUE = `document.querySelector('.feedback input.field').value`
+const FB_DETAILS_OPEN = `document.querySelector('.feedback details').open`
+const FB_CALLS = 'window.__feedback.calls'
+const FB_SEND_DISABLED = `[...document.querySelectorAll('.feedback button')].find((b) => b.innerText.trim() === 'Отправить').disabled`
+
+// Набрать текст в поле, как с клавиатуры: React слушает событие input
+async function typeInto(d: Device, selector: string, text: string): Promise<void> {
+  const ok = await d.eval<boolean>(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)})
+    if (!el) return false
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(text)})
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    return true
+  })()`)
+  if (!ok) throw new Error(`нет поля ${selector}`)
+}
+
+// Форма отзыва вписана: поля, «Что приложится» и его строки — внутри карточки; поля и строка «Что приложится» —
+// не ниже 44 px; на 320, 360 и своей ширине телефона
+async function feedbackFits(d: Device): Promise<void> {
+  for (const width of fieldWidths(d)) {
+    await d.setWidth(width)
+    const problems = await d.eval<string[]>(`(() => {
+      const out = []
+      const card = document.querySelector('.feedback').getBoundingClientRect()
+      for (const el of document.querySelectorAll('.feedback .field, .feedback summary, .feedback dd, .feedback p, .feedback label')) {
+        if (el.offsetParent === null) continue
+        const r = el.getBoundingClientRect()
+        const name = el.tagName.toLowerCase() + ' «' + (el.value ?? el.innerText).trim().slice(0, 40) + '»'
+        if (r.left < card.left - 0.5 || r.right > card.right + 0.5) out.push(name + ': вне карточки')
+        if (el.scrollWidth > el.clientWidth + 1 && el.tagName !== 'TEXTAREA') out.push(name + ': надпись шире блока')
+        if ((el.matches('.field') || el.tagName === 'SUMMARY') && r.height < 44) out.push(name + ': высота ' + Math.round(r.height) + ' px')
+      }
+      return out
+    })()`)
+    if (problems.length) throw new Error(`форма отзыва при окне ${width} px:\n  ${problems.join('\n  ')}`)
+  }
+  await d.setWidth()
+}
+
+// «Сообщить об ошибке или идее» в «Настройках» (Р-23): форма (вид, счётчик, заметка, «Что приложится» свёрнуто
+// и раскрыто) в трёх гаммах; ответ 503 — «попробуйте позже», текст остаётся и после «Свернуть» и перезагрузки;
+// ответ 201 при двойном касании — один отзыв, поля пустые. fetch к Воркеру подменён (FEEDBACK_MOCK)
+async function feedback(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await d.beforeLoad(FEEDBACK_MOCK)
+  await screen('Отзыв — форма', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await d.click('Настройки')
+    await d.waitText('Настройки игр — внутри каждой игры')
+    if (await d.eval<boolean>('!!document.querySelector(".feedback")')) throw new Error('форма раскрыта до касания')
+    await d.click('Сообщить об ошибке или идее')
+    await d.waitFor('.feedback textarea')
+    const kinds = await d.eval<string>(
+      `[...document.querySelectorAll('.feedback [aria-label="Вид отзыва"] > button')].map((b) => b.innerText.trim() + (b.getAttribute('aria-pressed') === 'true' ? '*' : '')).join(' ')`,
+    )
+    if (kinds !== 'Ошибка Пожелание* Идея') throw new Error(`кнопки вида: ${kinds}, а должно «Ошибка Пожелание* Идея» (* — выбрано)`)
+    await d.waitText('0 / 2000')
+    await d.waitText('Как вас подписать (по желанию)')
+    await d.waitText('Отзыв увидит только разработчик. Не пишите паролей и личного')
+    await d.waitText('Что приложится')
+    if (!(await d.eval<boolean>(FB_SEND_DISABLED))) throw new Error('«Отправить» доступна при пустом тексте')
+    await typeInto(d, '.feedback textarea', '  ок ')
+    if (!(await d.eval<boolean>(FB_SEND_DISABLED))) throw new Error('«Отправить» доступна при двух знаках')
+    await typeInto(d, '.feedback textarea', '')
+    if (await d.eval<boolean>(FB_DETAILS_OPEN)) throw new Error('«Что приложится» раскрыто до касания')
+    if (await d.eval<boolean>(`document.querySelector('.feedback-trap input').offsetParent !== null && document.querySelector('.feedback-trap input').getBoundingClientRect().right > 0`)) {
+      throw new Error('поле-ловушка видно на экране')
+    }
+    await d.measure()
+    await feedbackFits(d)
+    for (const [id, label] of THEMES) {
+      if (id !== 'night') {
+        await d.click(label)
+        await d.waitFor(`html[data-theme="${id}"]`)
+      }
+      // «Что приложится» — раскрыть заново: сведения берутся в миг раскрытия (гамма — новая)
+      if (await d.eval<boolean>(FB_DETAILS_OPEN)) await tap(d, '.feedback details > summary')
+      await tap(d, '.feedback details > summary')
+      await waitTrue(d, FB_DETAILS_OPEN, '«Что приложится» раскрыто')
+      const meta = await d.eval<string>(`document.querySelector('.feedback details').innerText`)
+      for (const want of ['Версия', '0.1.0', 'Сборка', 'Экран', 'settings', 'Ширина окна', String(size.width), 'Гамма', id, 'Браузер']) {
+        if (!meta.includes(want)) throw new Error(`в «Что приложится» нет «${want}»:\n${meta}`)
+      }
+      if (!/\d{4}-\d{2}-\d{2} · \S+/.test(meta)) throw new Error(`сборка не как на главной («ГГГГ-ММ-ДД · коммит»):\n${meta}`)
+      if (/Фишки|Ставк|Партий|рекорд/i.test(meta)) throw new Error(`в «Что приложится» — данные игр:\n${meta}`)
+      if (id === 'night') await feedbackFits(d)
+      await d.shot(`${id}-28-otzyv-forma`)
+    }
+    if ((await d.eval<number>(FB_CALLS)) !== 0) throw new Error('запрос к Воркеру без нажатия «Отправить»')
+  })
+  await screen('Отзыв — нет связи (503)', size, async () => {
+    await d.click('Ночь')
+    await d.waitFor('html:not([data-theme])')
+    await d.eval('window.__feedback.status = 503')
+    await typeInto(d, '.feedback textarea', FB_TEXT)
+    await d.waitText(`${FB_TEXT.length} / 2000`)
+    await d.click('Отправить')
+    await d.waitText('Не получилось — попробуйте позже')
+    if ((await d.eval<string>(FB_TEXT_VALUE)) !== FB_TEXT) throw new Error('после 503 текст стёрт')
+    if ((await d.eval<number>(FB_CALLS)) !== 1) throw new Error(`вызовов fetch ${await d.eval<number>(FB_CALLS)}, а должен один`)
+    await d.click('Свернуть')
+    await waitTrue(d, '!document.querySelector(".feedback")', 'карточка свёрнута')
+    await d.click('Сообщить об ошибке или идее')
+    await d.waitFor('.feedback textarea')
+    if ((await d.eval<string>(FB_TEXT_VALUE)) !== FB_TEXT) throw new Error('после «Свернуть» текст пропал')
+    await d.waitText('Не получилось — попробуйте позже')
+    await d.measure()
+    await d.shot('night-29-otzyv-ne-poluchilos')
+  })
+  await screen('Отзыв — черновик после перезагрузки', size, async () => {
+    await d.reload()
+    await d.waitText('Настройки игр — внутри каждой игры')
+    await d.click('Сообщить об ошибке или идее')
+    await d.waitFor('.feedback textarea')
+    if ((await d.eval<string>(FB_TEXT_VALUE)) !== FB_TEXT) throw new Error('после перезагрузки черновика нет')
+  })
+  await screen('Отзыв — отправлено (201), двойное касание', size, async () => {
+    await d.eval('window.__feedback.status = 201')
+    await d.click('Идея')
+    await waitTrue(d, `document.querySelector('.feedback [aria-pressed="true"]').innerText.trim() === 'Идея'`, 'выбрана «Идея»')
+    await typeInto(d, '.feedback input.field', 'Друг')
+    const tapped = await d.eval<boolean>(`(() => {
+      const b = [...document.querySelectorAll('.feedback button')].find((e) => e.innerText.trim() === 'Отправить')
+      if (!b || b.disabled) return false
+      b.click()
+      b.click()
+      return true
+    })()`)
+    if (!tapped) throw new Error('«Отправить» закрыта при набранном тексте')
+    await d.waitText('Отправляю…', 300).catch(() => undefined) // ответ через 0,4 с — подпись видна не всегда успеть
+    await d.waitText('Спасибо, отправлено')
+    const calls = await d.eval<number>(FB_CALLS)
+    if (calls !== 1) throw new Error(`двойное касание: вызовов fetch ${calls}, а должен один`)
+    if ((await d.eval<string>(FB_TEXT_VALUE)) !== '') throw new Error('после 201 текст не очищен')
+    if ((await d.eval<string>(FB_NAME_VALUE)) !== '') throw new Error('после 201 подпись не очищена')
+    await d.waitText('0 / 2000')
+    const pressed = await d.eval<string>(`document.querySelector('.feedback [aria-pressed="true"]').innerText.trim()`)
+    if (pressed !== 'Идея') throw new Error(`после 201 выбрано «${pressed}», а вид должен остаться «Идея»`)
+    const body = await d.eval<{ app: string; kind: string; text: string; name?: string; trap: string; meta?: Record<string, string> }>('window.__feedback.body')
+    if (body.app !== 'potehe' || body.kind !== 'idea' || body.trap !== '' || body.text !== FB_TEXT || body.name !== 'Друг') {
+      throw new Error(`тело отзыва: ${JSON.stringify(body)}`)
+    }
+    const keys = Object.keys(body.meta ?? {}).sort().join(' ')
+    if (keys !== 'browser build screen theme version width' || body.meta?.screen !== 'settings') throw new Error(`meta отзыва: ${JSON.stringify(body.meta)}`)
+    if (await d.eval<boolean>('localStorage.getItem("potehe.feedbackDraft") !== null')) throw new Error('после 201 черновик остался')
+    await d.shot('night-30-otzyv-otpravleno')
+  })
+  await screen('Отзыв — «Назад» телефона', size, async () => {
+    await d.eval('history.back()')
+    await d.waitText('Кладоискатель')
   })
 }
 
@@ -1744,6 +1928,11 @@ const SCENARIOS: Scenario[] = [
   },
   { name: 'stats', about: '«Статистика»: пустая, «Назад», после партий «Монетки» (лучшая серия) в трёх гаммах', run: stats },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
+  {
+    name: 'feedback',
+    about: '«Сообщить об ошибке или идее»: форма в трёх гаммах, «Что приложится», ответ 503 и «Свернуть», черновик, 201 двойным касанием',
+    run: feedback,
+  },
 ]
 
 // Имена из командной строки; неизвестное — ошибка со списком, до сборки
