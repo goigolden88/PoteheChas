@@ -4,7 +4,7 @@
 // той же карте без них, норма, время, доли
 // подсказок, бонусы на карте и раскопанные решателем). Печатает таблицу тест src/games/treasure/sim.test.ts: npm test -- sim.
 import { seeded } from '../../random'
-import { TREASURE_SIZES } from './config'
+import { TREASURE_SILENT, TREASURE_SIZES } from './config'
 import { islandsOf, makeIsland, mineCount, newSeed, placeBonuses, placeMines, specOf, type MapSpec, type Ready } from './island'
 import { defaultTreasures, hintsOf, maxTreasures, minesNear, type Mines, type Setup } from './rules'
 import { solve } from './solver'
@@ -68,6 +68,41 @@ export const DEFAULT_CASES: SimCase[] = [
 ]
 
 const MINES_WORD: Record<Mines, string> = { none: 'нет', few: 'мало', many: 'много' }
+
+// Пороги пробника (владелец 19.12, #29): запасной узор — не больше 5 %; с минами — «мин легло» не ниже 80 %,
+// бонусы отнимают у мин не больше 1 п. п. (против той же карты без бонусов), немых — не больше TREASURE_SILENT + 10 п. п.
+// На своих малых картах этой задачи (SMALL_CASES) — только «бонусы отнимают не больше 1 п. п.». Отступ от порога до
+// SIM_SLACK п. п. на своей карте — предупреждение, больше или на готовой карте (малая, средняя, большая) — провал
+export const SIM_LIMITS = { fallbackMax: 5, minesMin: 80, bonusLossMax: 1, silentOverMax: 10 } as const
+export const SIM_SLACK = 2
+
+export type SimVerdict = { fails: string[]; warns: string[] }
+
+const sameMap = (a: SimCase, b: { cols: number; rows: number }) => a.cols === b.cols && a.rows === b.rows
+
+export function simVerdict(row: SimRow, c: SimCase): SimVerdict {
+  const ready = SIZES.some((size) => sameMap(c, size))
+  const small = SMALL_CASES.some((s) => sameMap(c, s) && s.mines === c.mines)
+  // [что, значение, порог, «не ниже» или «не выше»]
+  const limits: [string, number, number, 'min' | 'max'][] = []
+  if (!small) limits.push(['запасной', row.запасной, SIM_LIMITS.fallbackMax, 'max'])
+  if (c.mines !== 'none') {
+    if (!small) {
+      limits.push(['минЛегло', row.минЛегло, SIM_LIMITS.minesMin, 'min'])
+      limits.push(['немые', row.немые, TREASURE_SILENT * 100 + SIM_LIMITS.silentOverMax, 'max'])
+    }
+    limits.push(['минЛегло против без бонусов', row.минЛегло, row.минБезБонусов - SIM_LIMITS.bonusLossMax, 'min'])
+  }
+  const verdict: SimVerdict = { fails: [], warns: [] }
+  for (const [what, value, limit, side] of limits) {
+    const gap = round1(side === 'min' ? limit - value : value - limit)
+    if (gap <= 0) continue
+    const line = `${row.карта}: ${what} ${value} — ${side === 'min' ? 'ниже' : 'выше'} порога ${round1(limit)} на ${gap} п. п.`
+    if (!ready && gap <= SIM_SLACK) verdict.warns.push(line)
+    else verdict.fails.push(line)
+  }
+  return verdict
+}
 
 // Зёрна пробника: одни и те же при каждом прогоне
 export const simSeeds = (n: number) => Array.from({ length: n }, (_, i) => newSeed(seeded(7000 + i)))
