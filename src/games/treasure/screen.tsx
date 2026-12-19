@@ -1,7 +1,9 @@
 // Экран «Кладоискателя» (Р-10, Р-21, Р-22). Перед картой — панель выбора: режим «На ходы» / «На время», размер,
 // кладов, мины, «Помощник»; последний выбор — в записи 'settings' (settings.ts), пишется по «Начать».
 // Карта по ширине экрана; касание клетки суши — раскопка, долгий тап (или правая кнопка мыши) — меню пометок.
-// Шапка: «Ходов: N · норма M» или «Время: 1:23», жизни, «Клады: k из n». Первая раскопка раскладывает мины
+// Шапка: «Ходов: N · норма M» или «Время: 1:23», жизни, «Клады: k из n», «Лопата: N» во время её действия.
+// Бонусы (Р-23 п. 3): «Лопата» и «Миноискатель» в запасе — кнопками рядом с «Подсказкой», включение пишется сразу;
+// «Компас» — строкой под картой; «Сердце» — в жизнях. Первая раскопка раскладывает мины
 // (island.ts) и даёт норму; после каждой раскопки, подсказки и при сворачивании партия пишется (save: зерно,
 // раскопки, выбор, пометки, подсказки, секундомер) — закрыли и открыли, та же карта. Секундомер «на время» идёт
 // с первой раскопки, пока экран открыт и приложение не свёрнуто. Последняя раскопка — сразу итог (finish): фишки
@@ -28,10 +30,18 @@ import {
 import { makeBoard, makeIsland, newSeed, parseTreasure, specOf, staleTreasure, toSaved, type Island } from './island'
 import {
   blasts,
+  bonusAt,
+  canUseShovel,
   changed,
+  compassAt,
   defaultTreasures,
+  defused,
+  detectedMines,
+  detectorsLeft,
   formatClock,
   found,
+  foundBonuses,
+  heartWasted,
   hintAt,
   lives,
   marksLeft,
@@ -39,13 +49,18 @@ import {
   mineShareOf,
   movesTotal,
   plural,
+  scan,
   score,
   secondsTotal,
   setMark,
+  shovelLeft,
   status,
   tapDig,
   treasureCounts,
+  useShovel,
   variant,
+  type BonusKind,
+  type Direction,
   type Mark,
   type Marks,
   type Mines,
@@ -88,7 +103,7 @@ function restore(saved: unknown): Play | null {
   const r = parseTreasure(saved)
   if (!r) return null
   const { board } = r.round
-  const island: Island = { cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures, piers: board.piers }
+  const island: Island = { cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures, piers: board.piers, bonuses: board.bonuses }
   return { seed: r.seed, setup: r.setup, share: r.share, island, round: r.round, par: r.par, marks: r.marks, hints: r.hints, ms: r.ms }
 }
 
@@ -121,6 +136,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   const [hint, setHint] = useState<number | null>(null) // клетка «Подсказки» до следующей раскопки
   const [noHint, setNoHint] = useState(false) // «Безопасной клетки нет»
   const [confirming, setConfirming] = useState(false) // «Новая карта» посреди партии — подтверждение
+  const [scanning, setScanning] = useState(false) // «Миноискатель» включён — ждёт касания клетки (Р-23 п. 3)
   const [, setTick] = useState(0)
   const lock = useRef(false)
   const clock = useRef<Clock>({ base: play?.ms ?? 0, since: isRunning(play) && !document.hidden ? performance.now() : null })
@@ -188,6 +204,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
           setHint(null)
           setNoHint(false)
           setConfirming(false)
+          setScanning(false)
         }}
       />
     )
@@ -210,9 +227,14 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
     }
   }
 
-  // Касание клетки: первая раскопка раскладывает мины и пускает секундомер; ход пишется (save), последний — итог
+  // Касание клетки: первая раскопка раскладывает мины и пускает секундомер; ход пишется (save), последний — итог.
+  // Включён «Миноискатель» — касание выбирает клетку для него, не копает
   function tap(cell: number) {
     if (lock.current || over || !play) return
+    if (scanning) {
+      detect(cell)
+      return
+    }
     const p = play
     void withLock(async () => {
       const ready = p.round && p.par !== null ? { board: p.round.board, par: p.par } : p.island.land[cell] && p.marks[cell] !== 'mine' ? makeBoard(p.seed, cell, specOf(p.setup, p.share)) : null
@@ -268,11 +290,33 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
     })
   }
 
+  // Бонус в запасе (Р-23 п. 3) — включение пишется сразу (save), как пометка; не сохранилось — бонус остался
+  function spend(next: Round | null, after: () => void) {
+    if (!play?.round || !next) return
+    const nextPlay: Play = { ...play, round: next }
+    void withLock(async () => {
+      if (!(await save(toSaved(nextPlay.seed, next, { ...nextPlay, ms: clockNow(clock.current) })))) return
+      setPlay(nextPlay)
+      after()
+    })
+  }
+
+  // «Лопата»: следующие три раскопки защищены
+  function shovelOn() {
+    if (play?.round) spend(useShovel(play.round), () => setNoHint(false))
+  }
+
+  // «Миноискатель» на клетку: мины в ней и восьми соседних обведены; ход не тратится
+  function detect(cell: number) {
+    if (play?.round) spend(scan(play.round, cell), () => setScanning(false))
+  }
+
   // К панели выбора: после итога — сразу; посреди партии — партия проиграна (finish без награды)
   function toPanel() {
     if (!play) return
     const p = play
     const left = p.round
+    setScanning(false)
     if (!left || over) {
       setPlay(null)
       setConfirming(false)
@@ -294,6 +338,11 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   const lit = new Set(round ? changed(round) : [])
   const helped: HelperView | null = setup.helper && round && !over ? helperView(round) : null
   const timeMode = setup.mode === 'time'
+  // Бонусы (Р-23 п. 3): «Лопата» действует — остаток в шапке; в запасе — кнопками под картой
+  const shovelOnLeft = round && !over ? shovelLeft(round) : 0
+  const shovelReady = !!round && canUseShovel(round)
+  const detectorReady = !!round && detectorsLeft(round) > 0
+  const detected = new Set(round ? detectedMines(round) : [])
 
   return (
     <section className="tr-game">
@@ -315,6 +364,11 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
         <span>
           Клады: <b>{got}</b> из {total}
         </span>
+        {shovelOnLeft > 0 && (
+          <span className="tr-shovel-left">
+            Лопата: <b>{shovelOnLeft}</b>
+          </span>
+        )}
       </div>
 
       <Board
@@ -326,15 +380,27 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
         marks={marks}
         helped={helped}
         hint={hint}
+        detected={detected}
+        scanning={scanning}
         onTap={tap}
-        onMenu={(cell) => !over && setMenu(cell)}
+        onMenu={(cell) => !over && !scanning && setMenu(cell)}
       />
 
       <Message play={play} ms={ms} noHint={noHint} />
+      {round && !over && <CompassNote round={round} />}
 
       {helped && <p className="muted tr-note">«Помощник»: тёмные клетки — клада нет; красная пунктирная рамка — рядом с красным числом, тут может быть мина.</p>}
 
-      {over ? (
+      {scanning && !over ? (
+        <div className="card tr-confirm">
+          <p className="lead tr-note">Коснитесь клетки — миноискатель обведёт мины в ней и в восьми соседних</p>
+          <div className="choices">
+            <button type="button" className="big" disabled={busy} onClick={() => setScanning(false)}>
+              Отмена
+            </button>
+          </div>
+        </div>
+      ) : over ? (
         <div className="choices">
           <button type="button" className="big primary" disabled={busy} onClick={toPanel}>
             Ещё карта
@@ -359,6 +425,16 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
           <button type="button" className="big" disabled={busy || !round || got === total} onClick={askHint}>
             Подсказка ({timeMode ? `+${TREASURE_HINT_SECONDS} с` : `+${TREASURE_HINT_MOVES}`})
           </button>
+          {shovelReady && (
+            <button type="button" className="big tr-bonus-btn" disabled={busy} onClick={shovelOn}>
+              Лопата
+            </button>
+          )}
+          {detectorReady && (
+            <button type="button" className="big tr-bonus-btn" disabled={busy} onClick={() => setScanning(true)}>
+              Миноискатель
+            </button>
+          )}
           <button type="button" className="big" disabled={busy} onClick={() => (round ? setConfirming(true) : toPanel())}>
             Новая карта
           </button>
@@ -496,6 +572,8 @@ type BoardProps = {
   marks: Marks
   helped: HelperView | null
   hint: number | null
+  detected: Set<number> // мины, обведённые «Миноискателем»
+  scanning: boolean // «Миноискатель» ждёт касания: любая клетка карты — кнопка
   onTap: (cell: number) => void
   onMenu: (cell: number) => void
 }
@@ -510,8 +588,9 @@ type CellHandlers = {
   onClick: () => void
 }
 
-// Карта: касание — раскопка; долгий тап (≈ 0,5 с) или правая кнопка — меню пометок, без раскопки
-function Board({ island, round, over, busy, lit, marks, helped, hint, onTap, onMenu }: BoardProps) {
+// Карта: касание — раскопка; долгий тап (≈ 0,5 с) или правая кнопка — меню пометок, без раскопки.
+// «Миноискатель» ждёт касания — любая клетка (и море, и раскопанная) выбирается для него
+function Board({ island, round, over, busy, lit, marks, helped, hint, detected, scanning, onTap, onMenu }: BoardProps) {
   const press = useRef<{ timer: number; fired: boolean } | null>(null)
 
   const stop = () => {
@@ -547,7 +626,7 @@ function Board({ island, round, over, busy, lit, marks, helped, hint, onTap, onM
 
   return (
     <div
-      className={'tr-map' + (island.cols > 9 ? ' wide' : '')}
+      className={'tr-map' + (island.cols > 9 ? ' wide' : '') + (scanning ? ' scanning' : '')}
       style={{ '--cols': island.cols } as CSSProperties}
       aria-label="Карта острова"
     >
@@ -565,7 +644,17 @@ function Board({ island, round, over, busy, lit, marks, helped, hint, onTap, onM
             dark={!!helped?.dark[cell]}
             frame={!!helped?.frame[cell]}
             hinted={hint === cell}
+            detected={detected.has(cell)}
+            scanning={scanning}
             handlers={handlers(cell)}
+          />
+        ) : scanning ? (
+          <button
+            key={cell}
+            type="button"
+            className="tr-cell sea"
+            aria-label={`Клетка ${(cell % island.cols) + 1}, ${Math.floor(cell / island.cols) + 1}, море`}
+            onClick={() => onTap(cell)}
           />
         ) : (
           <span key={cell} className="tr-cell sea" />
@@ -586,15 +675,37 @@ type CellProps = {
   dark: boolean
   frame: boolean
   hinted: boolean
+  detected: boolean
+  scanning: boolean
   handlers: CellHandlers
 }
 
 const MARK_WORD: Record<Mark, string> = { no: 'тут нет', maybe: 'возможно тут', mine: 'мина' }
 
+// Бонусы (Р-23 п. 3): название в кавычках и род — для строк под картой
+const BONUS_NAME: Record<BonusKind, string> = { shovel: 'Лопата', detector: 'Миноискатель', compass: 'Компас', heart: 'Сердце' }
+const BONUS_FOUND: Record<BonusKind, string> = { shovel: 'Найдена', detector: 'Найден', compass: 'Найден', heart: 'Найдено' }
+
+// Сторона «Компаса» словами: «клад на северо-востоке»
+const DIRECTION_WORD: Record<Direction, string> = {
+  n: 'на севере',
+  ne: 'на северо-востоке',
+  e: 'на востоке',
+  se: 'на юго-востоке',
+  s: 'на юге',
+  sw: 'на юго-западе',
+  w: 'на западе',
+  nw: 'на северо-западе',
+}
+// Поворот стрелки компаса от «на север», градусов
+const DIRECTION_TURN: Record<Direction, number> = { n: 0, ne: 45, e: 90, se: 135, s: 180, sw: 225, w: 270, nw: 315 }
+
 // Клетка суши: не раскопана — кнопка (пометка значком, «Помощник» — затемнение и рамка, «Подсказка» — свечение);
 // раскопана — одна подсказка (Р-23): золотое «до клада», красное «мин рядом» со значком мины или пусто; клад —
-// сундук (у мины — красное число в углу), мина — значком. Партия проиграна — видны все клады и мины
-function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted, handlers }: CellProps) {
+// сундук (у мины — красное число в углу), мина — значком. Партия проиграна — видны все клады и мины.
+// Бонусы (Р-23 п. 3): раскопанная клетка бонуса — своя подсказка и маленький значок бонуса в правом нижнем углу;
+// мина под «Лопатой» — значком «обезврежена»; мины «Миноискателя» на нераскопанной суше — обведены, со значком
+function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted, detected, scanning, handlers }: CellProps) {
   const x = (cell % island.cols) + 1
   const y = Math.floor(cell / island.cols) + 1
   const dug = !!round?.digs.includes(cell)
@@ -607,16 +718,32 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
 
   if (!dug || !round) {
     const showTreasure = lost && isTreasure
-    const showMine = lost && isMine
+    const showMine = (lost || detected) && isMine
     const what = (showTreasure ? ', клад' : showMine ? ', мина' : '') + pier
-    const notes = [mark ? `пометка «${MARK_WORD[mark]}»` : '', dark ? 'клада нет' : '', frame ? 'может быть мина' : '', hinted ? 'подсказка' : ''].filter(Boolean)
-    const cls = ['tr-cell', 'land', showTreasure || showMine ? 'shown' : '', isPier ? 'pier' : '', dark ? 'dark' : '', frame ? 'frame' : '', hinted ? 'hinted' : '', mark ? 'marked' : '']
+    const notes = [
+      detected ? 'обведена миноискателем' : '',
+      mark ? `пометка «${MARK_WORD[mark]}»` : '',
+      dark ? 'клада нет' : '',
+      frame ? 'может быть мина' : '',
+      hinted ? 'подсказка' : '',
+    ].filter(Boolean)
+    const cls = [
+      'tr-cell',
+      'land',
+      showTreasure || showMine ? 'shown' : '',
+      isPier ? 'pier' : '',
+      dark ? 'dark' : '',
+      frame ? 'frame' : '',
+      hinted ? 'hinted' : '',
+      mark ? 'marked' : '',
+      detected ? 'detected' : '',
+    ]
     return (
       <button
         type="button"
         className={cls.filter(Boolean).join(' ')}
         aria-label={`Клетка ${x}, ${y}${what}${notes.length ? ': ' + notes.join(', ') : ''}`}
-        aria-disabled={over || busy || mark === 'mine'}
+        aria-disabled={over || busy || (mark === 'mine' && !scanning)}
         data-mark={mark}
         {...handlers}
       >
@@ -628,15 +755,33 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
     )
   }
 
-  const hint = hintAt(round, cell)
-  if (!hint || hint.kind === 'mine' || isMine) {
-    return (
-      <span className="tr-cell dug blast" role="img" aria-label={`Клетка ${x}, ${y}: мина`}>
-        <MineMark />
+  // Раскопанная клетка: при выборе клетки «Миноискателем» — кнопка, иначе — картинка с подписью
+  const shell = (className: string, label: string, inner: ReactNode) =>
+    scanning ? (
+      <button type="button" className={className} aria-label={label} onClick={handlers.onClick}>
+        {inner}
+      </button>
+    ) : (
+      <span className={className} role="img" aria-label={label}>
+        {inner}
       </span>
+    )
+
+  const hint = hintAt(round, cell)
+  if (!hint || hint.kind === 'mine' || hint.kind === 'defused' || isMine) {
+    const safe = hint?.kind === 'defused'
+    return shell(
+      `tr-cell dug ${safe ? 'defused' : 'blast'}`,
+      `Клетка ${x}, ${y}: ${safe ? 'мина обезврежена лопатой' : 'мина'}`,
+      <>
+        <MineMark />
+        {safe && <DefusedMark />}
+      </>,
     )
   }
 
+  const bonus = bonusAt(round.board, cell)
+  const arrow = bonus?.kind === 'compass' ? compassAt(round, cell) : null
   // Немая и пустая без мин рядом — одинаково: игрок их не различает
   const label =
     hint.kind === 'chest'
@@ -646,8 +791,11 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
         : hint.kind === 'gold'
           ? `до клада ${hint.n}`
           : 'пусто — подсказки нет'
-  return (
-    <span className={`tr-cell dug ${hint.kind}` + (lit ? ' changed' : '') + (isTreasure ? ' found' : '')} role="img" aria-label={`Клетка ${x}, ${y}${pier}: ${label}`}>
+  const bonusLabel = bonus ? `, «${BONUS_NAME[bonus.kind]}»${arrow ? ` — клад ${DIRECTION_WORD[arrow]}` : ''}` : ''
+  return shell(
+    `tr-cell dug ${hint.kind}` + (lit ? ' changed' : '') + (isTreasure ? ' found' : '') + (bonus ? ' bonus' : ''),
+    `Клетка ${x}, ${y}${pier}: ${label}${bonusLabel}`,
+    <>
       {hint.kind === 'chest' && <TreasureMark />}
       {hint.kind === 'chest' && hint.near > 0 && <span className="tr-red">{hint.near}</span>}
       {hint.kind === 'gold' && <span className="tr-num tr-gold-num">{hint.n}</span>}
@@ -657,7 +805,8 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
           <span className="tr-num tr-near-num">{hint.near}</span>
         </>
       )}
-    </span>
+      {bonus && <BonusMark kind={bonus.kind} arrow={arrow} />}
+    </>,
   )
 }
 
@@ -723,9 +872,14 @@ function Message({ play, ms, noHint }: { play: Play; ms: number; noHint: boolean
       </>
     )
   }
-  if (state === 'lost') return <p className="lead loss tr-note">Три подрыва — партия проиграна</p>
+  if (state === 'lost') return <p className="lead loss tr-note">Жизни кончились — партия проиграна</p>
   if (noHint) return <p className="lead loss tr-note">Безопасной клетки нет</p>
   const last = round.digs[round.digs.length - 1]
+  if (defused(round).includes(last)) {
+    return <p className="lead win tr-note">Лопата: мина обезврежена — жизнь цела, штрафа нет</p>
+  }
+  const bonus = bonusAt(round.board, last)
+  if (bonus) return <BonusNote round={round} kind={bonus.kind} cell={last} />
   if (blasts(round).includes(last)) {
     return (
       <p className="lead loss tr-note">
@@ -740,6 +894,44 @@ function Message({ play, ms, noHint }: { play: Play; ms: number; noHint: boolean
   return <HintsNote mines={setup.mines} />
 }
 
+// Найден бонус последней раскопкой (Р-23 п. 3): что он даёт
+function BonusNote({ round, kind, cell }: { round: Round; kind: BonusKind; cell: number }) {
+  const head = `${BONUS_FOUND[kind]} «${BONUS_NAME[kind]}»`
+  if (kind === 'heart') {
+    return heartWasted(round, cell) ? (
+      <p className="lead tr-note">{head}. Жизни полные — сердце не пригодилось</p>
+    ) : (
+      <p className="lead win tr-note">{head} — плюс жизнь</p>
+    )
+  }
+  const text: Record<Exclude<BonusKind, 'heart'>, string> = {
+    shovel: ' — включите, когда нужно: три раскопки без риска',
+    detector: ' — включите и коснитесь клетки: мины вокруг неё будут обведены',
+    compass: ' — стрелка показывает на ближайший клад',
+  }
+  return <p className="lead win tr-note">{head + text[kind]}</p>
+}
+
+// Направление «Компасов» строкой (стрелку в углу клетки на телефоне не разобрать): «Компас: клад на северо-востоке»;
+// компасов несколько (мины «Нет») — у каждого своя строка с клеткой. Все клады найдены — строки нет
+function CompassNote({ round }: { round: Round }) {
+  const compasses = foundBonuses(round).filter((b) => b.kind === 'compass')
+  const { cols } = round.board
+  const lines = compasses.flatMap((b) => {
+    const arrow = compassAt(round, b.cell)
+    if (!arrow) return []
+    const where = compasses.length > 1 ? ` (клетка ${(b.cell % cols) + 1}, ${Math.floor(b.cell / cols) + 1})` : ''
+    return [`Компас${where}: клад ${DIRECTION_WORD[arrow]}`]
+  })
+  return lines.length ? (
+    <p className="tr-note tr-compass-note">
+      {lines.map((line, i) => (
+        <span key={i}>{line}</span>
+      ))}
+    </p>
+  ) : null
+}
+
 // Подпись под картой (Р-23): что значат числа; пустой клетке безопасности не обещает
 function HintsNote({ mines }: { mines: Mines }) {
   return mines === 'none' ? (
@@ -751,7 +943,7 @@ function HintsNote({ mines }: { mines: Mines }) {
   )
 }
 
-// Значки рисуются кодом (Р-13): сундук, мина, сердце, пометки
+// Значки рисуются кодом (Р-13): сундук, мина, сердце, пометки, бонусы
 function TreasureMark() {
   return (
     <svg className="tr-mark" viewBox="0 0 24 24" aria-hidden="true">
@@ -788,6 +980,51 @@ function MineMark() {
       <path className="tr-mine-spikes" d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" />
       <circle className="tr-mine" cx="12" cy="12" r="6" />
       <circle className="tr-mine-hi" cx="10" cy="10" r="1.6" />
+    </svg>
+  )
+}
+
+// Значок бонуса (Р-23 п. 3, кодом — Р-13) — маленький, в правом нижнем углу раскопки: «Лопата» — лопата,
+// «Миноискатель» — кольцо на ручке, «Компас» — круг со стрелкой (arrow — сторона ближайшего клада; нет — без
+// стрелки), «Сердце» — сердце
+function BonusMark({ kind, arrow }: { kind: BonusKind; arrow: Direction | null }) {
+  return (
+    <svg className={`tr-bonus tr-bonus-${kind}`} viewBox="0 0 24 24" aria-hidden="true">
+      {kind === 'shovel' && (
+        <>
+          <path className="tr-bonus-line" d="M4 4l9 9M2.5 6.5l4-4" />
+          <path className="tr-bonus-fill" d="M11.5 12.5l2.5-2.5 6.5 6.5c1 1 1 3-.5 4.5s-3.5 1.5-4.5.5z" />
+        </>
+      )}
+      {kind === 'detector' && (
+        <>
+          <path className="tr-bonus-line" d="M3 3l7.5 7.5" />
+          <circle className="tr-bonus-ring" cx="15" cy="15" r="6" />
+          <circle className="tr-bonus-dot" cx="15" cy="15" r="2" />
+        </>
+      )}
+      {kind === 'compass' && (
+        <>
+          <circle className="tr-bonus-fill" cx="12" cy="12" r="10" />
+          {arrow && (
+            <g transform={`rotate(${DIRECTION_TURN[arrow]} 12 12)`}>
+              <path className="tr-bonus-needle" d="M12 3.5l3.5 8.5h-7z" />
+              <path className="tr-bonus-tail" d="M12 20.5l3.5-8.5h-7z" />
+            </g>
+          )}
+        </>
+      )}
+      {kind === 'heart' && <path className="tr-bonus-heart" d="M12 20.5s-7.5-4.6-9.3-9.4C1.4 7.6 3.8 4.5 7 4.5c2.1 0 3.9 1.2 5 3 1.1-1.8 2.9-3 5-3 3.2 0 5.6 3.1 4.3 6.6-1.8 4.8-9.3 9.4-9.3 9.4z" />}
+    </svg>
+  )
+}
+
+// «Обезврежена» — галочка в круге в правом верхнем углу мины под «Лопатой»
+function DefusedMark() {
+  return (
+    <svg className="tr-defused-mark" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" />
+      <path d="M7 12.5l3.5 3.5 6.5-7" />
     </svg>
   )
 }

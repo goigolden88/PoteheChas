@@ -1,7 +1,7 @@
 // «Кладоискатель» (Р-23): пробник правил — симуляция на настоящем коде (makeIsland, placeMines, solve, hintsOf —
 // импортом, своих копий правил нет: острова, бонусы и прочее следующих задач попадают в пробу сами). Чистая
 // функция: карты-варианты × зёрна → строка на вариант (острова и причалы, тупики, перестройки узора, мины, норма, время, доли
-// подсказок). Печатает таблицу тест src/games/treasure/sim.test.ts: npm test -- sim.
+// подсказок, бонусы на карте и раскопанные решателем). Печатает таблицу тест src/games/treasure/sim.test.ts: npm test -- sim.
 import { seeded } from '../../random'
 import { TREASURE_SIZES } from './config'
 import { islandsOf, makeIsland, mineCount, newSeed, placeMines, specOf, type MapSpec, type Ready } from './island'
@@ -30,6 +30,8 @@ export type SimRow = {
   немые: number // % немых среди раскопанных решателем клеток у мин (без кладов)
   золотоДоски: number // % золотых среди всех клеток суши без мин рядом (без кладов) на готовых картах
   золотоУМин: number // золотых клеток у мины — должно быть 0
+  бонусов: number // бонусов на карте (Р-23 п. 3), в среднем
+  бонусыРешатель: number // из них решатель по пути раскопал, в среднем за партию
 }
 
 export type SimOptions = {
@@ -86,6 +88,8 @@ export function simulate(options: SimOptions = {}): SimRow[] {
     let calmGold = 0
     let parts = 0
     let piers = 0
+    let bonuses = 0
+    let bonusesDug = 0
     for (const seed of seeds) {
       const island = makeIsland(seed, spec)
       parts += islandsOf(island.land, island.cols, island.rows).length
@@ -111,6 +115,8 @@ export function simulate(options: SimOptions = {}): SimRow[] {
         continue
       }
       built++
+      bonuses += board.bonuses.length
+      bonusesDug += board.bonuses.filter((b) => solution.digs.includes(b.cell)).length
       rebuilds += ready.pattern ?? spec.hintTries
       if (ready.pattern === null) fallback++
       placed += board.mines.length
@@ -123,7 +129,7 @@ export function simulate(options: SimOptions = {}): SimRow[] {
         if (board.gold[cell]) calmGold++
       })
       for (const { cell, hint } of hintsOf({ board, digs: solution.digs })) {
-        if (hint.kind === 'mine' || hint.kind === 'chest') continue
+        if (hint.kind === 'mine' || hint.kind === 'defused' || hint.kind === 'chest') continue
         kinds[hint.kind]++
         if (minesNear(board, cell, mines) > 0) {
           byMine++
@@ -152,6 +158,8 @@ export function simulate(options: SimOptions = {}): SimRow[] {
       немые: percent(silent, byMine),
       золотоДоски: percent(calmGold, calm),
       золотоУМин: goldByMine,
+      бонусов: ran ? round1(bonuses / ran) : 0,
+      бонусыРешатель: ran ? round1(bonusesDug / ran) : 0,
     }
   })
 }
