@@ -44,6 +44,7 @@ import {
   setMark,
   status,
   tapDig,
+  treasureCounts,
   variant,
   type Mark,
   type Marks,
@@ -91,7 +92,7 @@ function restore(saved: unknown): Play | null {
   return { seed: r.seed, setup: r.setup, share: r.share, island, round: r.round, par: r.par, marks: r.marks, hints: r.hints, ms: r.ms }
 }
 
-// Итог партии для finish: фишки, рекорд (только у победы) и вариант рекорда
+// Итог партии для finish: фишки, рекорд (только у победы), вариант рекорда и общий счёт (treasureCounts)
 function resultOf(play: Play, round: Round, par: number, ms: number): GameResult {
   const won = status(round) === 'won'
   const { setup, hints } = play
@@ -100,6 +101,7 @@ function resultOf(play: Play, round: Round, par: number, ms: number): GameResult
     walletDelta: treasureReward(won, treasureWin(setup.cols, setup.rows), atPar),
     ...(won ? { score: score(setup.mode, round, hints, ms) } : {}),
     variant: variant(setup),
+    counts: treasureCounts(setup, round, hints, par, ms),
   }
 }
 
@@ -276,7 +278,8 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
       return
     }
     void withLock(async () => {
-      const lost: GameResult = { walletDelta: 0, variant: variant(p.setup) }
+      const counts = treasureCounts(p.setup, p.round, p.hints, p.par, clockNow(clock.current))
+      const lost: GameResult = { walletDelta: 0, variant: variant(p.setup), counts }
       if (!(await finish(lost))) return
       clock.current = { base: 0, since: null }
       setPlay(null)

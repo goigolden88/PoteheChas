@@ -73,11 +73,11 @@ describe('«Монетка»: лесенка', () => {
 
   it('чистый итог статистики: «Забрать» — pot − bet, промах — −bet; рекорд серии — большее', () => {
     const won = cashOut(winStreak(50, 3)) as CoinEnd
-    const first = recordGame({ played: 0 }, casino, 50, won)
+    const first = recordGame({ played: 0 }, casino, 50, won, '20261218')
     expect(first).toEqual({ played: 1, total: 400 - 50, bestWin: 350, bestStreak: 3 })
     const lost = play(winStreak(50, 2), 'tails', always('heads'))
     if (lost.won) throw new Error('должен быть промах')
-    expect(recordGame(first, casino, 50, lost.end)).toEqual({ played: 2, total: 350 - 50, bestWin: 350, bestStreak: 3 })
+    expect(recordGame(first, casino, 50, lost.end, '20261218')).toEqual({ played: 2, total: 350 - 50, bestWin: 350, bestStreak: 3 })
   })
 
   it('«Забрать» при streak = 0 невозможно — это не возврат ставки', () => {

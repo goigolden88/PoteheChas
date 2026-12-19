@@ -216,6 +216,41 @@ export function variant(setup: Setup): string {
   return parts.join(' · ') + rulesTag(TREASURE_RECORD_RULES)
 }
 
+// Ключи общего счёта «Кладоискателя» в counts итога (Р-25; запись 'stats:treasure', суммы за партии):
+// won — победа 1, иначе 0; wonMoves — побед «на ходы»; atPar — из них не хуже нормы; blasts — подрывов;
+// hints — подсказок; по варианту рекорда (variant, с меткой правил) — побед и сумма их счёта (ходы или секунды)
+export const TREASURE_COUNT = {
+  won: 'won',
+  wonMoves: 'wonMoves',
+  atPar: 'atPar',
+  blasts: 'blasts',
+  hints: 'hints',
+  wins: (v: string) => `wins:${v}`,
+  score: (v: string) => `score:${v}`,
+} as const
+
+// Общий счёт партии для итога (GameResult.counts): победа — по раскопкам; партия брошена посреди — проигрыш.
+// par — норма (null — ещё нет), ms — сколько шёл секундомер
+export function treasureCounts(setup: Setup, round: Round, hints: number, par: number | null, ms: number): Record<string, number> {
+  const won = status(round) === 'won'
+  const wonMoves = won && setup.mode === 'moves'
+  const atPar = wonMoves && par !== null && movesTotal(round, hints) <= par
+  const K = TREASURE_COUNT
+  const counts: Record<string, number> = {
+    [K.won]: won ? 1 : 0,
+    [K.wonMoves]: wonMoves ? 1 : 0,
+    [K.atPar]: atPar ? 1 : 0,
+    [K.blasts]: blasts(round).length,
+    [K.hints]: hints,
+  }
+  if (won) {
+    const v = variant(setup)
+    counts[K.wins(v)] = 1
+    counts[K.score(v)] = score(setup.mode, round, hints, ms)
+  }
+  return counts
+}
+
 // Вариант рекорда для «Статистики»: нынешние правила — без метки; прежние — с пометкой «(прежние правила)».
 // Метка — версия рекордов TREASURE_RECORD_RULES (архипелаг рекорды ещё раз не делит)
 export function variantLabel(key: string): string {
