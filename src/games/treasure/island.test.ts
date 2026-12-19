@@ -1,11 +1,26 @@
 import { describe, expect, it } from 'vitest'
 import { seeded } from '../../random'
-import { TREASURE_GOLD, TREASURE_LIVES, TREASURE_RULES, TREASURE_SILENT, TREASURE_SIZES } from './config'
+import {
+  TREASURE_COLS_MAX,
+  TREASURE_COLS_MIN,
+  TREASURE_GOLD,
+  TREASURE_ISLAND_MIN,
+  TREASURE_LAND_MAX,
+  TREASURE_LAND_MIN,
+  TREASURE_LIVES,
+  TREASURE_ROWS_MAX,
+  TREASURE_ROWS_MIN,
+  TREASURE_RULES,
+  TREASURE_SILENT,
+  TREASURE_SIZES,
+} from './config'
 import {
   choosePattern,
   DEFAULT_SETUP,
   DEFAULT_SPEC,
   hintPattern,
+  islandRange,
+  islandsOf,
   makeBoard,
   makeIsland,
   mineCount,
@@ -15,10 +30,11 @@ import {
   specOf,
   staleTreasure,
   toSaved,
+  treasureShares,
   type Extra,
 } from './island'
-import { dig, distance, hintsOf, maxTreasures, mineShareOf, minesNear, type Marks, type Mines, type Round, type Setup } from './rules'
-import { firstZone, knowledge, solve } from './solver'
+import { around, defaultTreasures, dig, distance, hintsOf, maxTreasures, mineShareOf, minesNear, type Marks, type Mines, type Round, type Setup } from './rules'
+import { firstZone, knowledge, safeZone, solve } from './solver'
 
 const SEEDS = Array.from({ length: 50 }, (_, i) => newSeed(seeded(1000 + i)))
 
@@ -43,6 +59,127 @@ describe('остров по зерну', () => {
       expect(land).toBeLessThan(island.land.length)
       expect(new Set(island.treasures).size).toBe(DEFAULT_SPEC.treasures)
       for (const t of island.treasures) expect(island.land[t]).toBe(true)
+    }
+  })
+})
+
+describe('архипелаг (Р-23 п. 2)', () => {
+  const PRESETS = [TREASURE_SIZES.small, TREASURE_SIZES.medium, TREASURE_SIZES.large]
+  // Берег — у клетки есть соседняя (по стороне) клетка моря или край карты
+  const coast = (land: boolean[], cols: number, rows: number, c: number) => {
+    const x = c % cols
+    const y = Math.floor(c / cols)
+    return x === 0 || y === 0 || x === cols - 1 || y === rows - 1 || !land[c - 1] || !land[c + 1] || !land[c - cols] || !land[c + cols]
+  }
+
+  it('число островов по площади — из config.ts: до 36 клеток 2, до 100 — 2–3, больше — 3–4', () => {
+    expect(islandRange(6, 6)).toEqual({ min: 2, max: 2 })
+    expect(islandRange(4, 9)).toEqual({ min: 2, max: 2 })
+    expect(islandRange(9, 9)).toEqual({ min: 2, max: 3 })
+    expect(islandRange(10, 10)).toEqual({ min: 2, max: 3 })
+    expect(islandRange(12, 16)).toEqual({ min: 3, max: 4 })
+    expect(TREASURE_ISLAND_MIN).toBe(4)
+  })
+
+  for (const { cols, rows } of PRESETS) {
+    it(`${cols}×${rows}, 50 зёрен: островов в диапазоне, не касаются, не меньше ${TREASURE_ISLAND_MIN} клеток, доля суши прежняя, клады по островам, причал на каждом`, () => {
+      const range = islandRange(cols, rows)
+      const total = cols * rows
+      const seen = new Set<number>()
+      for (const treasures of [defaultTreasures(cols, rows), maxTreasures(cols, rows)]) {
+        const spec = specOf({ ...DEFAULT_SETUP, cols, rows, treasures })
+        for (const seed of SEEDS) {
+          const island = makeIsland(seed, spec)
+          const parts = islandsOf(island.land, cols, rows)
+          const k = parts.length
+          seen.add(k)
+          expect(k).toBeGreaterThanOrEqual(range.min)
+          expect(k).toBeLessThanOrEqual(range.max)
+          const land = island.land.filter(Boolean).length
+          expect(land).toBeGreaterThanOrEqual(Math.ceil(TREASURE_LAND_MIN * total))
+          expect(land).toBeLessThanOrEqual(Math.ceil(TREASURE_LAND_MIN * total) + Math.round((TREASURE_LAND_MAX - TREASURE_LAND_MIN) * total))
+          // Части суши по восьми соседям: острова, которые коснулись бы хоть углом, слились бы в одну часть —
+          // и на ней было бы два причала
+          for (const part of parts) {
+            expect(part.length).toBeGreaterThanOrEqual(TREASURE_ISLAND_MIN)
+            const piers = island.piers.filter((p) => part.includes(p))
+            expect(piers).toHaveLength(1)
+            expect(coast(island.land, cols, rows, piers[0])).toBe(true)
+          }
+          expect(island.piers).toHaveLength(k)
+          // Клады: на разных островах; больше островов — поровну, лишние — крупным
+          expect(new Set(island.treasures).size).toBe(treasures)
+          for (const p of island.piers) expect(island.treasures).not.toContain(p)
+          const count = parts.map((part) => island.treasures.filter((t) => part.includes(t)).length)
+          if (treasures <= k) expect(Math.max(...count)).toBe(1)
+          else {
+            expect(Math.min(...count)).toBe(Math.floor(treasures / k))
+            expect(Math.max(...count) - Math.min(...count)).toBeLessThanOrEqual(1)
+            parts.forEach((a, i) => parts.forEach((b, j) => count[i] > count[j] && expect(a.length).toBeGreaterThanOrEqual(b.length)))
+          }
+          expect(count.reduce((a, b) => a + b, 0)).toBe(treasures)
+        }
+      }
+      expect([...seen].sort()).toEqual(range.min === range.max ? [range.min] : [range.min, range.max]) // весь диапазон встречается
+    })
+  }
+
+  it('какой K выходит на каждом размере от 4×4 до 12×20 (20 зёрен, наибольшее число кладов): в диапазоне; не влезло — меньше, только 4×4 — один остров', () => {
+    const fewer: string[] = []
+    for (let cols = TREASURE_COLS_MIN; cols <= TREASURE_COLS_MAX; cols++) {
+      for (let rows = TREASURE_ROWS_MIN; rows <= TREASURE_ROWS_MAX; rows++) {
+        const range = islandRange(cols, rows)
+        const spec = specOf({ ...DEFAULT_SETUP, cols, rows, treasures: maxTreasures(cols, rows) })
+        for (const seed of SEEDS.slice(0, 20)) {
+          const island = makeIsland(seed, spec)
+          const k = islandsOf(island.land, cols, rows).length
+          expect(k).toBeGreaterThanOrEqual(1)
+          expect(k).toBeLessThanOrEqual(range.max)
+          expect(island.piers).toHaveLength(k)
+          if (k < range.min) fewer.push(`${cols}×${rows}: ${k}`)
+        }
+      }
+    }
+    expect([...new Set(fewer)]).toEqual(['4×4: 1'])
+  })
+
+  it('клады по островам: 10 на 4 — 3, 3, 2, 2 (лишние — крупным); кладов не больше островов — по одному на разных', () => {
+    expect(treasureShares([12, 30, 20, 25], 10, seeded(1))).toEqual([2, 3, 2, 3])
+    expect(treasureShares([20, 20, 20, 20], 10, seeded(1))).toEqual([3, 3, 2, 2])
+    expect(treasureShares([40, 10], 7, seeded(1))).toEqual([4, 3])
+    for (let s = 0; s < 20; s++) {
+      const shares = treasureShares([30, 10, 20], 2, seeded(s))
+      expect(shares.filter((n) => n === 1)).toHaveLength(2)
+      expect(shares.filter((n) => n === 0)).toHaveLength(1)
+    }
+    // Какие острова без клада — от зерна, а не всегда мелкие
+    const empty = new Set(Array.from({ length: 20 }, (_, s) => treasureShares([30, 10, 20], 2, seeded(s)).indexOf(0)))
+    expect(empty.size).toBeGreaterThan(1)
+  })
+
+  it('одно зерно — одна суша и те же причалы; другое зерно — другие', () => {
+    for (const { cols, rows } of PRESETS) {
+      const spec = specOf({ ...DEFAULT_SETUP, cols, rows, treasures: defaultTreasures(cols, rows) })
+      for (const seed of SEEDS.slice(0, 10)) {
+        const a = makeIsland(seed, spec)
+        const b = makeIsland(seed, spec)
+        expect(b.land).toEqual(a.land)
+        expect(b.piers).toEqual(a.piers)
+      }
+      expect(makeIsland(SEEDS[0], spec).piers).not.toEqual(makeIsland(SEEDS[1], spec).piers)
+    }
+  })
+
+  it('причал и восемь клеток вокруг — без мин; клад — мимо причала', () => {
+    for (const setup of [DEFAULT_SETUP, { ...DEFAULT_SETUP, cols: 12, rows: 16, treasures: 10, mines: 'many' as const }]) {
+      for (const b of boards(setup, SEEDS)) {
+        const zone = new Set(safeZone(b.board, null))
+        for (const p of b.board.piers) {
+          for (const c of [p, ...around(p, b.board.cols, b.board.rows)]) expect(zone.has(c)).toBe(true)
+          expect(b.board.treasures).not.toContain(p)
+        }
+        for (const m of b.board.mines) expect(zone.has(m)).toBe(false)
+      }
     }
   })
 })
@@ -81,7 +218,7 @@ describe('мины после первой раскопки', () => {
     const first = firstOf(seed)
     const { board } = makeBoard(seed, first)
     const island = makeIsland(seed)
-    expect({ cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures }).toEqual(island)
+    expect({ cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures, piers: board.piers }).toEqual(island)
   })
 
   it('одна попытка на число мин и мин почти вся суша — генерация всё равно кончается (мин меньше)', () => {
@@ -317,7 +454,7 @@ describe('генератор строит любую карту (Р-23)', () => 
   const SIZES = [TREASURE_SIZES.small, TREASURE_SIZES.medium, TREASURE_SIZES.large, { cols: 4, rows: 4 }, { cols: 4, rows: 20 }, { cols: 12, rows: 20 }]
   for (const { cols, rows } of SIZES) {
     it(
-      `${cols}×${rows}, ${maxTreasures(cols, rows)} кладов: makeBoard не бросает, решатель проходит, запасной узор — не больше 5 %`,
+      `${cols}×${rows}, ${maxTreasures(cols, rows)} кладов: makeBoard не бросает, решатель проходит, запасной узор — не больше 5 %; у причалов мин нет, причал — не клад`,
       () => {
         for (const mines of ['none', 'few', 'many'] as Mines[]) {
           let fallback = 0
@@ -325,6 +462,9 @@ describe('генератор строит любую карту (Р-23)', () => 
             const solution = solve(b.board, b.first)
             expect(solution.ok).toBe(true)
             expect(b.par).toBe(solution.digs.length)
+            const piers = new Set(safeZone(b.board, null))
+            for (const m of b.board.mines) expect(piers.has(m)).toBe(false)
+            for (const p of b.board.piers) expect(b.board.treasures).not.toContain(p)
             if (b.pattern === null) fallback++
           }
           expect(fallback / SEEDS_200.length, `${cols}×${rows}, мины ${mines}`).toBeLessThanOrEqual(0.05)
@@ -373,6 +513,15 @@ describe('запись партии', () => {
     expect(parseTreasure(v1)).toBeNull()
     expect(staleTreasure(v1)).toBe(true)
     expect(staleTreasure({ ...before, rules: TREASURE_RULES - 1 })).toBe(true)
+  })
+
+  it('версия правил 3 (архипелаг); запись версии 2 (одна подсказка, один остров) — партии нет, признак сброса есть', () => {
+    expect(TREASURE_RULES).toBe(3)
+    const seed = SEEDS[5]
+    const first = firstOf(seed)
+    const v2 = { ...toSaved(seed, { board: makeBoard(seed, first).board, digs: [first] }, extra()), rules: 2 }
+    expect(parseTreasure(v2)).toBeNull()
+    expect(staleTreasure(v2)).toBe(true)
   })
 
   it('версия правил больше нынешней или испорчена — партии нет, признака сброса нет', () => {

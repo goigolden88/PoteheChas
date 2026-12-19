@@ -1,8 +1,8 @@
-// «Кладоискатель» (Р-21, Р-23): решатель «по исключению» — видит только то, что видит игрок (суша, подсказки
-// раскопок, первая раскопка), раскладок кладов и мин не перебирает и узора нераскопанных клеток не знает. Его
+// «Кладоискатель» (Р-21, Р-23): решатель «по исключению» — видит только то, что видит игрок (суша, причалы,
+// подсказки раскопок, первая раскопка), раскладок кладов и мин не перебирает и узора нераскопанных клеток не знает. Его
 // счёт — «норма» карты; им же генератор проверяет карту (src/games/treasure/island.ts): пройти, ни разу не
 // копнув клетку, где мина возможна.
-import { around, blasts, dig, distance, found, hintsOf, status, type Round } from './rules'
+import { around, blasts, dig, distance, found, hintsOf, status, type Board, type Round } from './rules'
 
 // Что известно по раскопкам: где клад ещё возможен, где точно, где мина возможна
 export type Knowledge = {
@@ -16,10 +16,19 @@ export function firstZone(cell: number, cols: number, rows: number): number[] {
   return [...around(cell, cols, rows), cell].sort((a, b) => a - b)
 }
 
+// Клетки без мин по правилу карты (игрок его знает): первая раскопка и причалы (Р-23 п. 2) — каждая с восемью
+// соседями. first null — до первой раскопки, только причалы
+export function safeZone(board: Pick<Board, 'cols' | 'rows' | 'piers'>, first: number | null): number[] {
+  const { cols, rows, piers } = board
+  const zone = new Set<number>(first === null ? [] : firstZone(first, cols, rows))
+  for (const p of piers) for (const c of firstZone(p, cols, rows)) zone.add(c)
+  return [...zone].sort((a, b) => a - b)
+}
+
 // Знание по раскопкам партии:
 // - клада нет ближе показанного «до клада» (числа — по ненайденным кладам);
 // - клад точно там, где из клеток на показанном расстоянии осталась одна возможная;
-// - мины точно нет: в зоне первой раскопки, где клад точно, среди соседей золотой клетки (у мины золота не
+// - мины точно нет: в зоне первой раскопки и у причалов (safeZone), где клад точно, среди соседей золотой клетки (у мины золота не
 //   бывает); у «мин рядом: K» (и у сундука: без числа — K = 0) — если K мин среди соседей уже известны
 //   (подорваны или выведены), остальные соседи чисты; если неизвестных соседей ровно K минус известные — все
 //   они мины. Правила — до неподвижной точки. Пустая клетка о минах не говорит ничего (может быть немой у мины)
@@ -43,7 +52,7 @@ export function knowledge(round: Round): Knowledge {
   }
 
   // Чистые (мины нет) и известные мины; раскопанные клетки — не мины, кроме подорванных
-  const clean = new Set<number>(digs.length ? firstZone(digs[0], cols, rows) : [])
+  const clean = new Set<number>(safeZone(board, digs.length ? digs[0] : null))
   for (const c of sure) clean.add(c)
   for (const c of dug) if (!exploded.has(c)) clean.add(c)
   for (const p of golds) for (const c of around(p.cell, cols, rows)) clean.add(c)

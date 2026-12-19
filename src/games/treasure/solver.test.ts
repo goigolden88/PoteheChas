@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { dig, type Board, type Round } from './rules'
-import { helperView, knowledge, pickMove, takeHint } from './solver'
+import { firstZone, helperView, knowledge, pickMove, safeZone, takeHint } from './solver'
 
-// Карта из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина; узор — все золотые, немых нет, кроме
-// клеток в списках empty (без мин рядом — пусто) и silent (у мины — пусто)
+// Карта из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина, 'P' — причал; узор — все золотые, немых нет,
+// кроме клеток в списках empty (без мин рядом — пусто) и silent (у мины — пусто)
 function board(rows: string[], pattern: { empty?: number[]; silent?: number[] } = {}): Board {
   const cols = rows[0].length
   const cells = rows.join('').split('')
@@ -12,6 +12,7 @@ function board(rows: string[], pattern: { empty?: number[]; silent?: number[] } 
     rows: rows.length,
     land: cells.map((ch) => ch !== '~'),
     treasures: cells.flatMap((ch, i) => (ch === 'T' ? [i] : [])),
+    piers: cells.flatMap((ch, i) => (ch === 'P' ? [i] : [])),
     gold: cells.map((_, i) => !pattern.empty?.includes(i)),
     silent: cells.map((_, i) => !!pattern.silent?.includes(i)),
     mines: cells.flatMap((ch, i) => (ch === 'M' ? [i] : [])),
@@ -76,6 +77,20 @@ describe('знание решателя (Р-23)', () => {
     const m = board(['.....', '.M...', 'T...T'])
     const near = knowledge(digAll(m, [at(4, 0), at(0, 2)]))
     expect(near.mine[at(1, 1)]).toBe(true)
+  })
+
+  it('причал и восемь клеток вокруг — чисты (Р-23 п. 2): о чужом острове раскопки молчат, причал — вход без риска', () => {
+    // Два острова через море; первая раскопка (0, 0) на левом. Справа — причал (4, 0) или его нет
+    const rows = ['..~P.', '..~..', 'T.~..', '..~.T']
+    const cols = 5
+    const withPier = knowledge(digAll(board(rows), [at(0, 0)]))
+    const nearPier = [at(3, 0), at(4, 0), at(3, 1), at(4, 1)]
+    for (const c of nearPier) expect(withPier.mine[c]).toBe(false)
+    expect(withPier.mine[at(3, 2)]).toBe(true) // вне зоны причала
+    const noPier = knowledge(digAll(board(rows.map((r) => r.replace('P', '.'))), [at(0, 0)]))
+    for (const c of nearPier) expect(noPier.mine[c]).toBe(true)
+    expect(safeZone({ cols, rows: rows.length, piers: [at(3, 0)] }, null)).toEqual(sorted([at(2, 0), at(3, 0), at(4, 0), at(2, 1), at(3, 1), at(4, 1)]))
+    expect(safeZone({ cols, rows: rows.length, piers: [] }, at(0, 0))).toEqual(firstZone(at(0, 0), cols, rows.length))
   })
 
   it('подорванная мина считается среди соседей «мин рядом»', () => {

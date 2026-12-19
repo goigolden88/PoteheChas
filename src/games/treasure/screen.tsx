@@ -87,7 +87,7 @@ function restore(saved: unknown): Play | null {
   const r = parseTreasure(saved)
   if (!r) return null
   const { board } = r.round
-  const island: Island = { cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures }
+  const island: Island = { cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures, piers: board.piers }
   return { seed: r.seed, setup: r.setup, share: r.share, island, round: r.round, par: r.par, marks: r.marks, hints: r.hints, ms: r.ms }
 }
 
@@ -596,14 +596,17 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
   const dug = !!round?.digs.includes(cell)
   const isMine = !!round?.board.mines.includes(cell)
   const isTreasure = island.treasures.includes(cell)
+  const isPier = island.piers.includes(cell)
   const lost = !!round && status(round) === 'lost'
+  // Причал (Р-23 п. 2) — в подписи клетки и до, и после раскопки
+  const pier = isPier ? ', причал' : ''
 
   if (!dug || !round) {
     const showTreasure = lost && isTreasure
     const showMine = lost && isMine
-    const what = showTreasure ? ', клад' : showMine ? ', мина' : ''
+    const what = (showTreasure ? ', клад' : showMine ? ', мина' : '') + pier
     const notes = [mark ? `пометка «${MARK_WORD[mark]}»` : '', dark ? 'клада нет' : '', frame ? 'может быть мина' : '', hinted ? 'подсказка' : ''].filter(Boolean)
-    const cls = ['tr-cell', 'land', showTreasure || showMine ? 'shown' : '', dark ? 'dark' : '', frame ? 'frame' : '', hinted ? 'hinted' : '', mark ? 'marked' : '']
+    const cls = ['tr-cell', 'land', showTreasure || showMine ? 'shown' : '', isPier ? 'pier' : '', dark ? 'dark' : '', frame ? 'frame' : '', hinted ? 'hinted' : '', mark ? 'marked' : '']
     return (
       <button
         type="button"
@@ -616,6 +619,7 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
         {showTreasure && <TreasureMark />}
         {showMine && <MineMark />}
         {!showTreasure && !showMine && mark && <MarkIcon mark={mark} />}
+        {!showTreasure && !showMine && !mark && isPier && <PierMark />}
       </button>
     )
   }
@@ -639,7 +643,7 @@ function Cell({ cell, island, round, over, busy, lit, mark, dark, frame, hinted,
           ? `до клада ${hint.n}`
           : 'пусто — подсказки нет'
   return (
-    <span className={`tr-cell dug ${hint.kind}` + (lit ? ' changed' : '') + (isTreasure ? ' found' : '')} role="img" aria-label={`Клетка ${x}, ${y}: ${label}`}>
+    <span className={`tr-cell dug ${hint.kind}` + (lit ? ' changed' : '') + (isTreasure ? ' found' : '')} role="img" aria-label={`Клетка ${x}, ${y}${pier}: ${label}`}>
       {hint.kind === 'chest' && <TreasureMark />}
       {hint.kind === 'chest' && hint.near > 0 && <span className="tr-red">{hint.near}</span>}
       {hint.kind === 'gold' && <span className="tr-num tr-gold-num">{hint.n}</span>}
@@ -695,7 +699,7 @@ function Message({ play, ms, noHint }: { play: Play; ms: number; noHint: boolean
   if (!round || par === null) {
     return (
       <p className="muted tr-note">
-        Копните любую клетку суши — первая раскопка безопасна.{timeMode ? ' Секундомер пойдёт с неё.' : ''} Долгое касание — пометка.
+        Копните любую клетку суши — первая раскопка безопасна, у причалов мин нет.{timeMode ? ' Секундомер пойдёт с неё.' : ''} Долгое касание — пометка.
       </p>
     )
   }
@@ -750,6 +754,16 @@ function TreasureMark() {
       <path className="tr-chest" d="M3 11h18v9H3z" />
       <path className="tr-chest-lid" d="M3 11c0-4 3-6 9-6s9 2 9 6z" />
       <path className="tr-chest-band" d="M3 11h18M10 11v3h4v-3" />
+    </svg>
+  )
+}
+
+// Причал (Р-23 п. 2) — мостки из досок на сваях: на нераскопанной клетке суши
+function PierMark() {
+  return (
+    <svg className="tr-pier" viewBox="0 0 24 24" aria-hidden="true">
+      <path className="tr-pier-post" d="M7 12v9M17 12v9" />
+      <path className="tr-pier-deck" d="M3 5h18v3.5H3zM3 10h18v3.5H3z" />
     </svg>
   )
 }
