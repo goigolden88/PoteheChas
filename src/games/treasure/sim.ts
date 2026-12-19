@@ -1,10 +1,11 @@
 // «Кладоискатель» (Р-23): пробник правил — симуляция на настоящем коде (makeIsland, placeMines, solve, hintsOf —
 // импортом, своих копий правил нет: острова, бонусы и прочее следующих задач попадают в пробу сами). Чистая
-// функция: карты-варианты × зёрна → строка на вариант (острова и причалы, тупики, перестройки узора, мины, норма, время, доли
+// функция: карты-варианты × зёрна → строка на вариант (острова и причалы, тупики, перестройки узора, мины — с бонусами и на
+// той же карте без них, норма, время, доли
 // подсказок, бонусы на карте и раскопанные решателем). Печатает таблицу тест src/games/treasure/sim.test.ts: npm test -- sim.
 import { seeded } from '../../random'
 import { TREASURE_SIZES } from './config'
-import { islandsOf, makeIsland, mineCount, newSeed, placeMines, specOf, type MapSpec, type Ready } from './island'
+import { islandsOf, makeIsland, mineCount, newSeed, placeBonuses, placeMines, specOf, type MapSpec, type Ready } from './island'
 import { defaultTreasures, hintsOf, maxTreasures, minesNear, type Mines, type Setup } from './rules'
 import { solve } from './solver'
 
@@ -21,6 +22,7 @@ export type SimRow = {
   перестроек: number // попыток узора сверх первой, в среднем
   запасной: number // % карт с запасным узором
   минЛегло: number // % мин против числа по доле (суммой по зёрнам)
+  минБезБонусов: number // то же на той же карте, где бонусы убраны
   норма: number // в среднем
   мсСред: number // время построения карты, мс
   мсХудш: number
@@ -38,13 +40,21 @@ export type SimOptions = {
   cases?: SimCase[] // по умолчанию — DEFAULT_CASES
   seeds?: number // зёрен на вариант
   spec?: Partial<Omit<MapSpec, 'cols' | 'rows'>> // перекрыть поля спецификации карты (доли, попытки, кладов)
+  pierUpTo?: number // перекрыть границу «бонус у причала» (TREASURE_BONUS_PIER_UPTO); 0 — правила нет
 }
 
 const SIZES = [TREASURE_SIZES.small, TREASURE_SIZES.medium, TREASURE_SIZES.large]
 const MINES: Mines[] = ['none', 'few', 'many']
 
 // Набор по умолчанию: готовые размеры × мины «Нет», «Мало», «Много» × клады по умолчанию и наибольшие;
-// свои 4×4, 4×20, 12×20 с наибольшим числом кладов и минами «Нет» и «Много»
+// свои 4×4, 4×20, 12×20 с наибольшим числом кладов и минами «Нет» и «Много»; свои малые — от 4×4 до 6×6 (без
+// готовой 6×6) с наибольшим числом кладов и минами «Много» (граница «бонус у причала», #29)
+export const SMALL_CASES: SimCase[] = [4, 5, 6].flatMap((cols) =>
+  [4, 5, 6]
+    .filter((rows) => !(cols === 4 && rows === 4) && !(cols === 6 && rows === 6))
+    .map((rows) => ({ cols, rows, mines: 'many' as Mines, treasures: maxTreasures(cols, rows) })),
+)
+
 export const DEFAULT_CASES: SimCase[] = [
   ...SIZES.flatMap(({ cols, rows }) =>
     MINES.flatMap((mines) => [...new Set([defaultTreasures(cols, rows), maxTreasures(cols, rows)])].map((treasures) => ({ cols, rows, mines, treasures }))),
@@ -54,6 +64,7 @@ export const DEFAULT_CASES: SimCase[] = [
     [4, 20],
     [12, 20],
   ].flatMap(([cols, rows]) => (['none', 'many'] as Mines[]).map((mines) => ({ cols, rows, mines, treasures: maxTreasures(cols, rows) }))),
+  ...SMALL_CASES,
 ]
 
 const MINES_WORD: Record<Mines, string> = { none: 'нет', few: 'мало', many: 'много' }
@@ -90,8 +101,10 @@ export function simulate(options: SimOptions = {}): SimRow[] {
     let piers = 0
     let bonuses = 0
     let bonusesDug = 0
+    let placedBare = 0
     for (const seed of seeds) {
-      const island = makeIsland(seed, spec)
+      const made = makeIsland(seed, spec)
+      const island = options.pierUpTo === undefined ? made : { ...made, bonuses: placeBonuses(seed, made, spec.mineShare === 0, options.pierUpTo) }
       parts += islandsOf(island.land, island.cols, island.rows).length
       piers += island.piers.length
       const land = island.land.flatMap((ok, cell) => (ok ? [cell] : []))
@@ -120,6 +133,7 @@ export function simulate(options: SimOptions = {}): SimRow[] {
       rebuilds += ready.pattern ?? spec.hintTries
       if (ready.pattern === null) fallback++
       placed += board.mines.length
+      placedBare += island.bonuses.length ? placeMines({ ...island, bonuses: [] }, seed, first, spec).board.mines.length : board.mines.length
       wanted += mineCount(island, spec.mineShare)
       par += ready.par
       const mines = new Set(board.mines)
@@ -149,6 +163,7 @@ export function simulate(options: SimOptions = {}): SimRow[] {
       перестроек: ran ? round1(rebuilds / ran) : 0,
       запасной: percent(fallback, ran),
       минЛегло: wanted ? percent(placed, wanted) : 100,
+      минБезБонусов: wanted ? percent(placedBare, wanted) : 100,
       норма: ran ? round1(par / ran) : 0,
       мсСред: round1(msSum / Math.max(1, timed)),
       мсХудш: round1(msMax),

@@ -11,6 +11,7 @@
 // подсказки, секундомер — Р-22; версия правил rules — Р-23; лопата shovel и миноискатель scans — Р-23 п. 3) и её проверка.
 import { randomBelow, shuffle, seeded, type RandomBytes } from '../../random'
 import {
+  TREASURE_BONUS_PIER_UPTO,
   TREASURE_BONUSES_BY_AREA,
   TREASURE_COLS,
   TREASURE_COLS_MAX,
@@ -282,7 +283,8 @@ export function makeIsland(seed: number, spec: MapSpec = DEFAULT_SPEC): Island {
         treasures.push(...shuffle(isl.filter((c) => c !== pier), random).slice(0, shares[i]))
       })
       treasures.sort((a, b) => a - b)
-      return { cols, rows, land, treasures, piers: piers.sort((a, b) => a - b), bonuses: placeBonuses(seed, land, treasures, cols, rows, spec.mineShare === 0) }
+      piers.sort((a, b) => a - b)
+      return { cols, rows, land, treasures, piers, bonuses: placeBonuses(seed, { cols, rows, land, treasures, piers }, spec.mineShare === 0) }
     }
   }
   // Один остров растёт всегда (соседей у него нет, до target суши хватает места) — сюда не дойти
@@ -301,12 +303,21 @@ const BONUS_SALT = 0xb0e5
 
 // Бонусы карты (Р-23 п. 3) — от зерна, до первой раскопки: bonusCount клеток суши мимо кладов (причал и рядом —
 // можно), виды — разные, каждый равновероятно из четырёх; без мин — только «Компас» (лопата, миноискатель и
-// сердце там бесполезны), число то же. По порядку клеток
-export function placeBonuses(seed: number, land: readonly boolean[], treasures: readonly number[], cols: number, rows: number, noMines: boolean): Bonus[] {
+// сердце там бесполезны), число то же. На картах до pierUpTo клеток (TREASURE_BONUS_PIER_UPTO, решение владельца
+// 19.12 в #29) — только в причале или в восьми клетках вокруг: там мин не бывает, бонус не отнимает место у мины.
+// По порядку клеток
+export function placeBonuses(
+  seed: number,
+  island: Pick<Island, 'land' | 'treasures' | 'piers' | 'cols' | 'rows'>,
+  noMines: boolean,
+  pierUpTo: number = TREASURE_BONUS_PIER_UPTO,
+): Bonus[] {
+  const { land, treasures, piers, cols, rows } = island
   const random = seeded(mix(seed, BONUS_SALT))
   const kinds = shuffle([...BONUS_KINDS], random)
+  const nearPier = cols * rows <= pierUpTo ? new Set(piers.flatMap((p) => [p, ...around(p, cols, rows)])) : null
   const cells = shuffle(
-    land.flatMap((ok, c) => (ok && !treasures.includes(c) ? [c] : [])),
+    land.flatMap((ok, c) => (ok && !treasures.includes(c) && (!nearPier || nearPier.has(c)) ? [c] : [])),
     random,
   ).slice(0, bonusCount(cols, rows))
   return cells

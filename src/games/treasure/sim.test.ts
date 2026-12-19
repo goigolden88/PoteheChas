@@ -22,6 +22,8 @@ describe('пробник правил', () => {
         expect(row.золотоУМин, at).toBe(0)
         if (withMines) {
           expect(row.минЛегло, at).toBeGreaterThanOrEqual(80)
+          // клетки бонусов отнимают у мин не больше 1 п. п. (граница «бонус у причала», #29)
+          expect(row.минЛегло, at).toBeGreaterThanOrEqual(row.минБезБонусов - 1)
           expect(row.красные, at).toBeGreaterThan(0)
           expect(row.немые, at).toBeGreaterThan(0)
           expect(row.немые, at).toBeLessThanOrEqual((TREASURE_SILENT + 0.1) * 100)

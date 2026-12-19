@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { seeded } from '../../random'
 import {
+  TREASURE_BONUS_PIER_UPTO,
   TREASURE_COLS_MAX,
   TREASURE_COLS_MIN,
   TREASURE_GOLD,
@@ -27,6 +28,7 @@ import {
   mineCount,
   newSeed,
   parseTreasure,
+  placeBonuses,
   placeMines,
   specOf,
   staleTreasure,
@@ -547,6 +549,37 @@ describe('бонусы в клетках (Р-23 п. 3)', () => {
       expect(none.bonuses.map((b) => b.cell)).toEqual(few.bonuses.map((b) => b.cell))
     }
     expect(makeIsland(SEEDS[0]).bonuses).not.toEqual(makeIsland(SEEDS[1]).bonuses)
+  })
+
+  it(`бонус у причала (#29): на своей карте до ${TREASURE_BONUS_PIER_UPTO} клеток — только в причале или в восьми клетках вокруг, мин столько же, сколько без бонусов; больше — где угодно на суше`, () => {
+    const nearPier = (island: ReturnType<typeof makeIsland>, c: number) => island.piers.some((p) => p === c || around(p, island.cols, island.rows).includes(c))
+    let farOnBigger = 0
+    for (const [cols, rows] of [[4, 4], [4, 5], [5, 4], [6, 4], [5, 5], [5, 6], [6, 5], [6, 6], [4, 8]]) {
+      const setup: Setup = { ...DEFAULT_SETUP, cols, rows, treasures: maxTreasures(cols, rows), mines: 'many' }
+      const spec = specOf(setup)
+      const small = cols * rows <= TREASURE_BONUS_PIER_UPTO
+      for (const seed of SEEDS) {
+        const island = makeIsland(seed, spec)
+        expect(island.bonuses).toHaveLength(bonusCount(cols, rows))
+        for (const { cell } of island.bonuses) {
+          if (small) expect(nearPier(island, cell), `${cols}×${rows}, зерно ${seed}, клетка ${cell}`).toBe(true)
+          else if (!nearPier(island, cell)) farOnBigger++
+        }
+        if (small) {
+          const land = island.land.flatMap((ok, c) => (ok ? [c] : []))
+          const first = land[seed % land.length]
+          expect(placeMines(island, seed, first, spec).board.mines).toEqual(placeMines({ ...island, bonuses: [] }, seed, first, spec).board.mines)
+        }
+      }
+    }
+    expect(farOnBigger).toBeGreaterThan(0)
+    // Без правила (граница 0) бонусы маленькой карты бывают и вдали от причала; суша, клады и причалы — те же
+    const spec = specOf({ ...DEFAULT_SETUP, cols: 5, rows: 5, treasures: maxTreasures(5, 5), mines: 'many' })
+    const far = SEEDS.filter((seed) => {
+      const island = makeIsland(seed, spec)
+      return placeBonuses(seed, island, false, 0).some((b) => !nearPier(island, b.cell))
+    })
+    expect(far.length).toBeGreaterThan(0)
   })
 
   it('мины в клетки бонусов не ложатся; карта с бонусами — та же, что у makeBoard по зерну', () => {
