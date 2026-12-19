@@ -1493,6 +1493,29 @@ button.chip.picked {
   }
 }
 
+/* Ребро монеты (Р-24 п. 2): упавшая монета подскакивает, встаёт на ребро и крутится на месте вокруг вертикальной
+   оси, покачиваясь и замедляясь (шесть оборотов), — и ложится лицом, как была. Идёт после anim-toss */
+@keyframes anim-edge {
+  from {
+    transform: perspective(30rem) translateY(0) rotateY(0deg) rotateZ(0deg);
+  }
+  10% {
+    transform: perspective(30rem) translateY(-1rem) rotateY(300deg) rotateZ(-10deg);
+  }
+  30% {
+    transform: perspective(30rem) translateY(0) rotateY(1000deg) rotateZ(8deg);
+  }
+  55% {
+    transform: perspective(30rem) translateY(0) rotateY(1600deg) rotateZ(-6deg);
+  }
+  80% {
+    transform: perspective(30rem) translateY(0) rotateY(1980deg) rotateZ(4deg);
+  }
+  to {
+    transform: perspective(30rem) translateY(0) rotateY(2160deg) rotateZ(0deg);
+  }
+}
+
 /* Надпись итога — проявляется, когда карты легли */
 .anim-appear {
   animation-name: anim-appear;
