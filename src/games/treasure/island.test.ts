@@ -770,10 +770,15 @@ describe('запись партии', () => {
 describe('партии сценария снимков', () => {
   it('подсказки (TR_HINTS_STATE): средняя, мины «мало» — золотое «до клада 4», «мин рядом: 1», пустые (одна у мины), сундук', () => {
     const seed = 2480398522
-    const digs = [40, 24, 33, 36, 45, 54, 46]
+    // Раскопки решателя, сундук — не последним: под картой подпись о числах, а не «Клад найден!»
+    const digs = [40, 24, 33, 36, 45, 46, 54]
     const { board } = makeBoard(seed, 40)
-    expect(solve(board, 40).digs.slice(0, 7)).toEqual(digs)
+    expect([...solve(board, 40).digs.slice(0, 7)].sort()).toEqual([...digs].sort())
     const hints = hintsOf({ board, digs })
+    const last = hints[hints.length - 1]
+    expect(['gold', 'near', 'empty']).toContain(last.hint.kind)
+    expect(board.bonuses.map((b) => b.cell)).not.toContain(last.cell)
+    expect(board.mines).not.toContain(last.cell)
     const mines = new Set(board.mines)
     expect(hints.some((h) => h.hint.kind === 'gold' && h.hint.n === 4)).toBe(true)
     expect(hints.some((h) => h.hint.kind === 'near' && h.hint.near === 1)).toBe(true)
