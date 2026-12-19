@@ -2,6 +2,7 @@
 // Ставка — «место» (Spot): строкой, чтобы повторный тап на ту же ставку прибавлял фишку и запись партии
 // оставалась JSON. Внутренние ставки — числа по возрастанию через «-» ('17', '17-18', '0-1-2', '1-2-4-5',
 // '1-2-3-4-5-6'), внешние — именем ('dozen1', 'column3', 'red', 'even', 'low').
+import { ROULETTE_BETS_MEDIUM, ROULETTE_BETS_SMALL } from '../../config'
 import { randomBelow, type RandomBytes } from '../../random'
 
 // Колесо по часовой стрелке, с зеро
@@ -235,6 +236,39 @@ export function parseSpin(raw: unknown): Spin | null {
   const entries = Object.entries(bets)
   if (!entries.length || !entries.every(([spot, n]) => isSpot(spot) && Number.isInteger(n) && n > 0)) return null
   return { bets: { ...bets }, number: number as number }
+}
+
+// ─── Зеро и счёт для «Статистики» (Р-24 п. 1, Р-25 п. 2) ─────────────────────────────────────────
+// Ставка накрывала 0: хотя бы одно место, чьи числа включают зеро («0», «0–1», «0–2», «0–3», «0–1–2»,
+// «0–2–3», «0–1–2–3»); внешние ставки зеро не накрывают
+export const coversZero = (bets: Bets): boolean => Object.keys(bets).some((spot) => spotNumbers(spot)?.includes(0) ?? false)
+
+// Надпись, когда выпало зеро
+export const zeroText = (bets: Bets): string => (coversZero(bets) ? 'Невероятное чутьё! Поздравляем!' : 'Зеро! Ты упустил свой шанс')
+
+export type BetSize = 'small' | 'medium' | 'large'
+
+// Размер ставок вращения по их сумме: до ROULETTE_BETS_SMALL включительно — малые, до ROULETTE_BETS_MEDIUM — средние
+export function betSize(total: number): BetSize {
+  if (total <= ROULETTE_BETS_SMALL) return 'small'
+  return total <= ROULETTE_BETS_MEDIUM ? 'medium' : 'large'
+}
+
+// Ключи общего счёта рулетки в counts итога (запись 'stats:roulette', суммы за вращения): n0…n36 — сколько раз
+// выпало число; small / medium / large — вращений с таким размером ставок; smallNet / mediumNet / largeNet —
+// их чистый итог (выплата минус ставки, бывает минусом)
+export const ROULETTE_COUNT = {
+  number: (n: number) => `n${n}`,
+  size: (size: BetSize) => size,
+  net: (size: BetSize) => `${size}Net`,
+}
+
+// Общий счёт вращения для итога (GameResult.counts): payout — выплата вращения (spinPayout)
+export function spinCounts(s: Spin, payout: number): Record<string, number> {
+  const total = betsTotal(s.bets)
+  const size = betSize(total)
+  const K = ROULETTE_COUNT
+  return { [K.number(s.number)]: 1, [K.size(size)]: 1, [K.net(size)]: payout - total }
 }
 
 // ─── Подписи ────────────────────────────────────────────────────────────────────────────────

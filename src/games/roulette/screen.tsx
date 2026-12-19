@@ -4,13 +4,19 @@
 // лунку с отскоками, число видно ≈ 0,8 с, крупный план уходит; тап или «Назад» телефона — сразу итог →
 // выплата в кошелёк, итог под полем, выигравшие ставки вспыхивают. Анимации выключены — сразу итог.
 // Ставки и выпавшее число — одной записью до вращения (bet договора), итог — finish. Закрыли во время
-// вращения — при открытии сразу итог того же числа. Последние 20 чисел — пока открыт экран, не хранятся
+// вращения — при открытии сразу итог того же числа. Последние 20 чисел — пока открыт экран, не хранятся.
+// Выпало зеро (Р-24 п. 1) — после итога фейерверк с зелёной вспышкой ≈ 2,5 с поверх экрана (только у вращения
+// на глазах и при включённых анимациях; касание — сразу конец), надпись — и в карточке итога. Итог шлёт
+// общий счёт для «Статистики» (Р-25 п. 2, spinCounts)
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { animTiming, flyFrom, GLOW } from '../../anim/fly'
+import { planFireworks } from '../../anim/fireworks'
+import { animTiming, flyFrom, GLOW, SPARK, ZERO_FLASH, ZERO_TEXT } from '../../anim/fly'
 import { motionEnabled } from '../../anim/motion'
 import {
   ANIM_CHIP_FLY,
   ANIM_WIN_FLASH,
+  ANIM_ZERO_FADE,
+  ANIM_ZERO_MS,
   ROULETTE_CHIPS,
   ROULETTE_CLOSE_FADE,
   ROULETTE_HISTORY,
@@ -35,11 +41,13 @@ import {
   pickSpot,
   rowOf,
   spin,
+  spinCounts,
   spinPayout,
   spotKind,
   spotLabel,
   spotNumbers,
   spotPayout,
+  zeroText,
   type Bets,
   type Mode,
   type Spin,
@@ -55,10 +63,14 @@ const withLayer = (layer: Layer) => ({ ...(history.state as object | null), roul
 
 type Phase =
   | { at: 'bet' } // ставки на поле
-  | { at: 'spin'; spin: Spin; speed: SpinSpeed } // колесо крутится; ставка снята, число известно
+  // колесо крутится; ставка снята, число известно; live — вращение на глазах (не восстановлено после закрытия)
+  | { at: 'spin'; spin: Spin; speed: SpinSpeed; live: boolean }
   | { at: 'done'; spin: Spin; payout: number; flash: boolean } // итог в кошельке; flash — выигрыш вспыхивает
 
 const NUMBERS = Array.from({ length: 37 }, (_, n) => n)
+
+// Фейерверк зеро — один план на все вращения (без случайности)
+const SPARKS = planFireworks()
 
 const MODE_HINTS: Record<Mode, string> = {
   1: 'Тап по числу — ставка на него.',
@@ -135,7 +147,10 @@ function markPlace(spot: Spot): MarkPlace | null {
 export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps) {
   // Закрыли во время вращения — то же число, сразу итог
   const [restored] = useState(() => parseSpin(saved))
-  const [phase, setPhase] = useState<Phase>(() => (restored ? { at: 'spin', spin: restored, speed: NORMAL_SPIN } : { at: 'bet' }))
+  const [phase, setPhase] = useState<Phase>(() =>
+    restored ? { at: 'spin', spin: restored, speed: NORMAL_SPIN, live: false } : { at: 'bet' },
+  )
+  const [fireworks, setFireworks] = useState(0) // идёт фейерверк зеро: номер (новый — с начала), 0 — нет
   const [skip, setSkip] = useState(restored !== null) // итог без (дальнейшего) вращения и крупного плана
   const [spinId, setSpinId] = useState(0)
   const [bets, setBets] = useState<Bets>(() => restored?.bets ?? {})
@@ -160,7 +175,7 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
   const lastTotal = betsTotal(last)
   const spinning = phase.at === 'spin'
   const done = phase.at === 'done' ? phase : null
-  const locked = spinning || busy
+  const locked = spinning || busy || fireworks > 0
   const closeUp = spinning && !skip && !stalled // крупный план колеса поверх экрана
 
   // Фишка поставлена тапом по полю — летит из выбранной в ряду фишек на своё место («Повторить» и «Удвоить» — без полёта)
@@ -188,7 +203,7 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
   useEffect(() => {
     if (phase.at !== 'spin' || stalled) return
     if (skip) {
-      void settle(phase.spin)
+      void settle(phase.spin, phase.live)
       return
     }
     const id = setTimeout(() => setSkip(true), phase.speed.ms + ROULETTE_SHOW_MS)
@@ -220,14 +235,29 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
     return () => removeEventListener('popstate', onPop)
   }, [asking, closeUp])
 
-  async function settle(s: Spin) {
+  // Фейерверк зеро сам уходит через ANIM_ZERO_MS; ушли с вкладки — сразу конец (кадры к концу — settleAll модуля)
+  useEffect(() => {
+    if (!fireworks) return
+    const id = setTimeout(() => setFireworks(0), ANIM_ZERO_MS)
+    const onHide = () => document.hidden && setFireworks(0)
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      clearTimeout(id)
+      document.removeEventListener('visibilitychange', onHide)
+    }
+  }, [fireworks])
+
+  // live — вращение было на глазах: выпало зеро — после итога фейерверк (анимации выключены — только надпись)
+  async function settle(s: Spin, live: boolean) {
     if (lock.current) return
     lock.current = true
     setBusy(true)
     const payout = spinPayout(s.bets, s.number)
-    if (await finish({ walletDelta: payout })) {
-      setPhase({ at: 'done', spin: s, payout, flash: motionEnabled() })
+    if (await finish({ walletDelta: payout, counts: spinCounts(s, payout) })) {
+      const motion = motionEnabled()
+      setPhase({ at: 'done', spin: s, payout, flash: motion })
       setRecent((h) => [s.number, ...h].slice(0, ROULETTE_HISTORY))
+      if (s.number === 0 && live && motion) setFireworks((n) => n + 1)
     } else setStalled(true)
     lock.current = false
     setBusy(false)
@@ -244,7 +274,7 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
       setNote('')
       setSkip(!motionEnabled()) // анимации выключены — без крупного плана, сразу итог
       setSpinId((id) => id + 1)
-      setPhase({ at: 'spin', spin: s, speed: table.long ? LONG_SPIN : NORMAL_SPIN })
+      setPhase({ at: 'spin', spin: s, speed: table.long ? LONG_SPIN : NORMAL_SPIN, live: true })
     }
     lock.current = false
     setBusy(false)
@@ -474,6 +504,7 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
                 Выпало <span className={`rl-ball rl-c-${colorOf(done.spin.number)}`}>{done.spin.number}</span> ·{' '}
                 {COLOR_LABELS[colorOf(done.spin.number)]}
               </p>
+              {done.spin.number === 0 && <p className="lead rl-center rl-zero-note">{zeroText(done.spin.bets)}</p>}
               <p className={done.payout > 0 ? 'lead win rl-center' : 'lead loss rl-center'}>
                 {done.payout > 0 ? `+${formatChips(done.payout)}` : 'Ставки проиграли'}
               </p>
@@ -542,6 +573,34 @@ export function RouletteScreen({ balance, saved, bet, finish }: GameScreenProps)
               <Wheel number={phase.spin.number} spinning spinId={spinId} speed={phase.speed} />
             </div>
             <span className="rl-close-hint">Тап — сразу итог</span>
+          </button>
+        </div>
+      )}
+
+      {fireworks > 0 && done && (
+        <div
+          key={fireworks}
+          className="rl-fx"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Зеро"
+          style={{ '--rl-fx-fade': `${ANIM_ZERO_FADE}ms`, '--rl-fx-leave': `${ANIM_ZERO_MS - ANIM_ZERO_FADE}ms` } as CSSProperties}
+        >
+          <button type="button" className="rl-fx-tap" onClick={() => setFireworks(0)}>
+            <span className={`rl-fx-flash ${ZERO_FLASH}`} style={animTiming(0, ANIM_ZERO_MS - ANIM_ZERO_FADE)} />
+            <span className="rl-fx-sky" aria-hidden="true">
+              {SPARKS.map((s) => (
+                <span key={s.key} className="rl-fx-burst" style={{ left: `${s.x}%`, top: `${s.y}%` }}>
+                  <span
+                    className={`rl-fx-spark rl-fx-c${s.burst % 3} ${SPARK}`}
+                    style={{ '--a': `${s.angle}deg`, '--reach': s.reach, ...animTiming(s.delay, s.duration) } as CSSProperties}
+                  />
+                </span>
+              ))}
+            </span>
+            <span className={`rl-fx-text ${ZERO_TEXT}`} style={animTiming(0, ANIM_WIN_FLASH)}>
+              {zeroText(done.spin.bets)}
+            </span>
           </button>
         </div>
       )}
