@@ -1,5 +1,6 @@
 // «Кладоискатель» (Р-10, Р-21, Р-23): карта по зерну. Архипелаг, причалы и клады — от зерна карты (одно зерно —
-// одна суша, те же причалы и клады на любом устройстве: seeded, Р-03). После первой раскопки — узор подсказок
+// одна суша, те же причалы и клады на любом устройстве: seeded, Р-03); бонусы (Р-23 п. 3) — тоже от зерна, через
+// mix, не трогая поток острова; мины в клетки бонусов не ложатся. После первой раскопки — узор подсказок
 // (какая клетка без мин рядом золотая, какая у мины немая — от зерна, номера клетки и номера попытки узора) и мины
 // (от зерна и её клетки: не в ней, не в восьми соседних, не в причалах и вокруг них, не в кладе). Узор проверяет решатель (solver.ts) без мин, не зная, что
 // их нет: застрял — следующая попытка узора; TREASURE_HINT_TRIES попыток не хватило — запасной узор (немых нет,
@@ -7,9 +8,10 @@
 // TREASURE_MINE_TRIES попыток не хватило — одной миной меньше (без мин годный узор уже пройден — генерация
 // конечна). «Норма» — ходы решателя от той же первой раскопки.
 // Здесь же — запись незаконченной партии 'game:treasure' ({ seed, first, digs, lives } и выбор карты, пометки,
-// подсказки, секундомер — Р-22; версия правил rules — Р-23) и её проверка.
+// подсказки, секундомер — Р-22; версия правил rules — Р-23; лопата shovel и миноискатель scans — Р-23 п. 3) и её проверка.
 import { randomBelow, shuffle, seeded, type RandomBytes } from '../../random'
 import {
+  TREASURE_BONUSES_BY_AREA,
   TREASURE_COLS,
   TREASURE_COLS_MAX,
   TREASURE_COLS_MIN,
@@ -31,8 +33,10 @@ import {
 } from './config'
 import {
   around,
+  BONUS_KINDS,
   canDig,
   defaultTreasures,
+  foundBonuses,
   lives,
   marksLeft,
   MARKS,
@@ -40,6 +44,7 @@ import {
   mineShareOf,
   status,
   type Board,
+  type Bonus,
   type Mark,
   type Marks,
   type Mines,
@@ -276,11 +281,37 @@ export function makeIsland(seed: number, spec: MapSpec = DEFAULT_SPEC): Island {
         piers.push(pier)
         treasures.push(...shuffle(isl.filter((c) => c !== pier), random).slice(0, shares[i]))
       })
-      return { cols, rows, land, treasures: treasures.sort((a, b) => a - b), piers: piers.sort((a, b) => a - b) }
+      treasures.sort((a, b) => a - b)
+      return { cols, rows, land, treasures, piers: piers.sort((a, b) => a - b), bonuses: placeBonuses(seed, land, treasures, cols, rows, spec.mineShare === 0) }
     }
   }
   // Один остров растёт всегда (соседей у него нет, до target суши хватает места) — сюда не дойти
   throw new Error('суша не сложилась')
+}
+
+// Бонусов на карте cols × rows (Р-23 п. 3): по площади (TREASURE_BONUSES_BY_AREA) — 1 / 2 / 3
+export function bonusCount(cols: number, rows: number): number {
+  const area = cols * rows
+  const step = TREASURE_BONUSES_BY_AREA.find((s) => area <= s.upTo) ?? TREASURE_BONUSES_BY_AREA[TREASURE_BONUSES_BY_AREA.length - 1]
+  return step.count
+}
+
+// Соль бонусов: от зерна карты через mix — поток острова не трогается (суша, причалы и клады те же)
+const BONUS_SALT = 0xb0e5
+
+// Бонусы карты (Р-23 п. 3) — от зерна, до первой раскопки: bonusCount клеток суши мимо кладов (причал и рядом —
+// можно), виды — разные, каждый равновероятно из четырёх; без мин — только «Компас» (лопата, миноискатель и
+// сердце там бесполезны), число то же. По порядку клеток
+export function placeBonuses(seed: number, land: readonly boolean[], treasures: readonly number[], cols: number, rows: number, noMines: boolean): Bonus[] {
+  const random = seeded(mix(seed, BONUS_SALT))
+  const kinds = shuffle([...BONUS_KINDS], random)
+  const cells = shuffle(
+    land.flatMap((ok, c) => (ok && !treasures.includes(c) ? [c] : [])),
+    random,
+  ).slice(0, bonusCount(cols, rows))
+  return cells
+    .map((cell, i): Bonus => ({ cell, kind: noMines ? 'compass' : kinds[i] }))
+    .sort((a, b) => a.cell - b.cell)
 }
 
 // Сколько мин по доле суши: округление, не меньше одной
@@ -333,6 +364,7 @@ export type Ready = { board: Board; par: number; pattern: number | null }
 export function placeMines(island: Island, seed: number, first: number, spec: MapSpec = DEFAULT_SPEC): Ready {
   const { pattern, attempt: patternAttempt } = choosePattern(island, seed, first, spec)
   const zone = new Set(safeZone(island, first))
+  for (const b of island.bonuses) zone.add(b.cell) // в клетки бонусов мины не ложатся (Р-23 п. 3)
   const free = island.land.flatMap((ok, c) => (ok && !zone.has(c) && !island.treasures.includes(c) ? [c] : []))
   for (let count = Math.min(mineCount(island, spec.mineShare), free.length); count >= 0; count--) {
     for (let attempt = 0; attempt < Math.max(1, spec.tries); attempt++) {
@@ -358,14 +390,17 @@ export function makeBoard(seed: number, first: number, spec: MapSpec = DEFAULT_S
 export type Extra = { setup: Setup; share: number; marks: Marks; hints: number; ms: number }
 
 // Запись незаконченной партии: версия правил (Р-23); зерно, первая раскопка, раскопки по порядку, жизни (Р-21);
-// выбор карты — режим, размер, кладов, мины и их доля, «Помощник»; пометки { клетка: 'no' | 'maybe' | 'mine' },
-// подсказки, секундомер в мс (Р-22)
+// бонусы (Р-23 п. 3) — shovel: после какой по счёту раскопки включена «Лопата» (null — не включена), scans — клетки
+// «Миноискателя»; выбор карты — режим, размер, кладов, мины и их доля, «Помощник»; пометки
+// { клетка: 'no' | 'maybe' | 'mine' }, подсказки, секундомер в мс (Р-22)
 export type SavedTreasure = {
   rules: number
   seed: number
   first: number
   digs: number[]
   lives: number
+  shovel: number | null
+  scans: number[]
   mode: Mode
   cols: number
   rows: number
@@ -386,6 +421,8 @@ export function toSaved(seed: number, round: Round, extra: Extra): SavedTreasure
     first: round.digs[0],
     digs: [...round.digs],
     lives: lives(round),
+    shovel: round.shovel ?? null,
+    scans: [...(round.scans ?? [])],
     ...setup,
     share,
     marks: { ...marksLeft(marks, round) },
@@ -434,8 +471,9 @@ export function staleTreasure(value: unknown): boolean {
 }
 
 // Проверка записи: версия правил — нынешняя, зерно — 32 бита, раскопки — по порядку копаемые клетки этой карты,
-// первая — first, жизни сходятся с подрывами, партия не окончена, размер и клады — в пределах выбора. Иное —
-// партии нет (null). Подсказки и секундомер испорчены — 0; пометки — только годные
+// первая — first, «Лопата» — после найденной лопаты, «Миноискатель» — только найденный и по клетке на бонус, жизни
+// сходятся с подрывами и сердцами, партия не окончена, размер и клады — в пределах выбора. Иное — партии нет (null).
+// Подсказки и секундомер испорчены — 0; пометки — только годные
 export function parseTreasure(value: unknown): Restored | null {
   if (typeof value !== 'object' || value === null) return null
   const v = value as Partial<Record<keyof SavedTreasure, unknown>>
@@ -450,11 +488,24 @@ export function parseTreasure(value: unknown): Restored | null {
   const island = makeIsland(seed, spec)
   if (!isInt(first) || first < 0 || first >= island.land.length || !island.land[first]) return null
   const { board, par } = placeMines(island, seed, first, spec)
-  let round: Round = { board, digs: [] }
+  // «Лопата» — после найденной лопаты, не дальше последней раскопки
+  const savedShovel = v.shovel ?? null
+  if (savedShovel !== null && !within(savedShovel, 1, digs.length)) return null
+  const shovel = savedShovel as number | null
+  let round: Round = { board, digs: [], shovel, scans: [] }
   for (const cell of digs) {
     if (!canDig(round, cell)) return null
-    round = { board, digs: [...round.digs, cell] }
+    round = { ...round, digs: [...round.digs, cell] }
   }
+  if (shovel !== null) {
+    const at = round.digs.findIndex((c) => board.bonuses.some((b) => b.cell === c && b.kind === 'shovel'))
+    if (at < 0 || shovel <= at) return null
+  }
+  // «Миноискатель» — только найденный, по клетке на бонус
+  const scans = v.scans ?? []
+  if (!Array.isArray(scans) || !scans.every((c) => within(c, 0, board.land.length - 1))) return null
+  if (scans.length > foundBonuses(round).filter((b) => b.kind === 'detector').length) return null
+  round = { ...round, scans: [...scans] }
   if (status(round) !== 'play' || lives(round) !== saved) return null
   return {
     seed,

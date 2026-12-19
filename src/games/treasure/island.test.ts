@@ -15,6 +15,7 @@ import {
   TREASURE_SIZES,
 } from './config'
 import {
+  bonusCount,
   choosePattern,
   DEFAULT_SETUP,
   DEFAULT_SPEC,
@@ -33,7 +34,31 @@ import {
   treasureShares,
   type Extra,
 } from './island'
-import { around, defaultTreasures, dig, distance, hintsOf, maxTreasures, mineShareOf, minesNear, type Marks, type Mines, type Round, type Setup } from './rules'
+import {
+  around,
+  BONUS_KINDS,
+  compassAt,
+  defaultTreasures,
+  defused,
+  detectedMines,
+  detectorsLeft,
+  dig,
+  distance,
+  foundBonuses,
+  hintsOf,
+  lives,
+  maxTreasures,
+  mineShareOf,
+  minesNear,
+  scan,
+  shovelLeft,
+  useShovel,
+  type BonusKind,
+  type Marks,
+  type Mines,
+  type Round,
+  type Setup,
+} from './rules'
 import { firstZone, knowledge, safeZone, solve } from './solver'
 
 const SEEDS = Array.from({ length: 50 }, (_, i) => newSeed(seeded(1000 + i)))
@@ -218,7 +243,7 @@ describe('мины после первой раскопки', () => {
     const first = firstOf(seed)
     const { board } = makeBoard(seed, first)
     const island = makeIsland(seed)
-    expect({ cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures, piers: board.piers }).toEqual(island)
+    expect({ cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures, piers: board.piers, bonuses: board.bonuses }).toEqual(island)
   })
 
   it('одна попытка на число мин и мин почти вся суша — генерация всё равно кончается (мин меньше)', () => {
@@ -475,6 +500,76 @@ describe('генератор строит любую карту (Р-23)', () => 
   }
 })
 
+describe('бонусы в клетках (Р-23 п. 3)', () => {
+  const PRESETS = [TREASURE_SIZES.small, TREASURE_SIZES.medium, TREASURE_SIZES.large]
+
+  it('сколько — по площади из config.ts: малая 1, средняя 2, большая 3; своя — до 36 клеток 1, до 100 — 2, больше — 3', () => {
+    expect(PRESETS.map(({ cols, rows }) => bonusCount(cols, rows))).toEqual([1, 2, 3])
+    expect([bonusCount(4, 4), bonusCount(4, 9), bonusCount(4, 10), bonusCount(10, 10), bonusCount(10, 11), bonusCount(12, 20)]).toEqual([1, 1, 2, 2, 3, 3])
+  })
+
+  for (const mines of ['none', 'few', 'many'] as Mines[]) {
+    it(`мины «${mines}», 50 зёрен на размер: число по площади, клетки — суша не клад, разные; виды разные, без мин — только «Компас»`, () => {
+      for (const { cols, rows } of PRESETS) {
+        const spec = specOf({ ...DEFAULT_SETUP, cols, rows, treasures: defaultTreasures(cols, rows), mines })
+        for (const seed of SEEDS) {
+          const island = makeIsland(seed, spec)
+          const cells = island.bonuses.map((b) => b.cell)
+          expect(cells).toHaveLength(bonusCount(cols, rows))
+          expect(new Set(cells).size).toBe(cells.length)
+          expect(cells).toEqual([...cells].sort((a, b) => a - b))
+          for (const c of cells) {
+            expect(island.land[c]).toBe(true)
+            expect(island.treasures).not.toContain(c)
+          }
+          const kinds = island.bonuses.map((b) => b.kind)
+          if (mines === 'none') expect(kinds.every((k) => k === 'compass')).toBe(true)
+          else expect(new Set(kinds).size).toBe(kinds.length)
+        }
+      }
+    })
+  }
+
+  it('виды — равновероятно из четырёх (200 зёрен, средняя: по 100 ± 30 каждого)', () => {
+    const spec = specOf(DEFAULT_SETUP)
+    const seen: Record<string, number> = {}
+    for (let i = 0; i < 200; i++) for (const b of makeIsland(newSeed(seeded(4000 + i)), spec).bonuses) seen[b.kind] = (seen[b.kind] ?? 0) + 1
+    expect(Object.keys(seen).sort()).toEqual([...BONUS_KINDS].sort())
+    for (const k of BONUS_KINDS) expect(Math.abs(seen[k] - 100), `${k}: ${seen[k]}`).toBeLessThanOrEqual(30)
+  })
+
+  it('от зерна, до первой раскопки, не трогая поток острова: суша, клады, причалы и клетки бонусов те же при любых минах', () => {
+    for (const seed of SEEDS.slice(0, 10)) {
+      const few = makeIsland(seed, specOf(DEFAULT_SETUP))
+      expect(makeIsland(seed, specOf(DEFAULT_SETUP))).toEqual(few)
+      const none = makeIsland(seed, specOf({ ...DEFAULT_SETUP, mines: 'none' }))
+      expect({ ...none, bonuses: [] }).toEqual({ ...few, bonuses: [] })
+      expect(none.bonuses.map((b) => b.cell)).toEqual(few.bonuses.map((b) => b.cell))
+    }
+    expect(makeIsland(SEEDS[0]).bonuses).not.toEqual(makeIsland(SEEDS[1]).bonuses)
+  })
+
+  it('мины в клетки бонусов не ложатся; карта с бонусами — та же, что у makeBoard по зерну', () => {
+    for (const setup of [DEFAULT_SETUP, { ...DEFAULT_SETUP, cols: 12, rows: 16, treasures: 10, mines: 'many' as const }]) {
+      for (const b of boards(setup, SEEDS)) {
+        for (const { cell } of b.board.bonuses) expect(b.board.mines).not.toContain(cell)
+        expect(b.board.bonuses).toEqual(b.island.bonuses)
+      }
+    }
+  })
+
+  it('норма — как без бонусов: решатель на той же карте с убранными бонусами даёт ту же норму', () => {
+    for (const setup of [DEFAULT_SETUP, { ...DEFAULT_SETUP, cols: 12, rows: 16, treasures: 6, mines: 'many' as const }, { ...DEFAULT_SETUP, mines: 'none' as const }]) {
+      for (const b of boards(setup, SEEDS.slice(0, 20))) {
+        const bare = solve({ ...b.board, bonuses: [] }, b.first)
+        expect(bare.ok).toBe(true)
+        expect(bare.digs.length).toBe(b.par)
+        expect(bare.digs).toEqual(solve(b.board, b.first).digs)
+      }
+    }
+  })
+})
+
 describe('запись партии', () => {
   const extra = (setup: Setup = DEFAULT_SETUP): Extra => ({ setup, share: mineShareOf(setup.mines, setup.cols, setup.rows), marks: {}, hints: 0, ms: 0 })
 
@@ -491,13 +586,15 @@ describe('запись партии', () => {
       first,
       digs: digs.slice(0, 3),
       lives: TREASURE_LIVES,
+      shovel: null,
+      scans: [],
       ...DEFAULT_SETUP,
       share: 0.08,
       marks: {},
       hints: 0,
       ms: 0,
     })
-    expect(parseTreasure(JSON.parse(JSON.stringify(saved)))).toEqual({ seed, round, par, ...extra() })
+    expect(parseTreasure(JSON.parse(JSON.stringify(saved)))).toEqual({ seed, round: { ...round, shovel: null, scans: [] }, par, ...extra() })
     expect(staleTreasure(saved)).toBe(false)
   })
 
@@ -515,13 +612,17 @@ describe('запись партии', () => {
     expect(staleTreasure({ ...before, rules: TREASURE_RULES - 1 })).toBe(true)
   })
 
-  it('версия правил 3 (архипелаг); запись версии 2 (одна подсказка, один остров) — партии нет, признак сброса есть', () => {
-    expect(TREASURE_RULES).toBe(3)
+  it('версия правил 4 (бонусы); записи версий 2 и 3 (без бонусов) — партии нет, признак сброса есть', () => {
+    expect(TREASURE_RULES).toBe(4)
     const seed = SEEDS[5]
     const first = firstOf(seed)
-    const v2 = { ...toSaved(seed, { board: makeBoard(seed, first).board, digs: [first] }, extra()), rules: 2 }
-    expect(parseTreasure(v2)).toBeNull()
-    expect(staleTreasure(v2)).toBe(true)
+    const good = toSaved(seed, { board: makeBoard(seed, first).board, digs: [first] }, extra())
+    for (const rules of [2, 3]) {
+      // Как писал toSaved версии 3: без полей лопаты и миноискателя
+      const { shovel: _shovel, scans: _scans, ...old } = { ...good, rules }
+      expect(parseTreasure(old)).toBeNull()
+      expect(staleTreasure(old)).toBe(true)
+    }
   })
 
   it('версия правил больше нынешней или испорчена — партии нет, признака сброса нет', () => {
@@ -548,7 +649,7 @@ describe('запись партии', () => {
     const state = { setup, share: spec.mineShare, marks, hints: 2, ms: 83_456.7 }
     const saved = JSON.parse(JSON.stringify(toSaved(seed, round, state)))
     expect(saved.ms).toBe(83_457)
-    expect(parseTreasure(saved)).toEqual({ seed, round, par, ...state, ms: 83_457 })
+    expect(parseTreasure(saved)).toEqual({ seed, round: { ...round, shovel: null, scans: [] }, par, ...state, ms: 83_457 })
   })
 
   it('пометка на раскопанной клетке, море или незнакомая — отбрасывается, партия цела', () => {
@@ -590,5 +691,115 @@ describe('запись партии', () => {
     expect(parseTreasure({ ...good, digs: [first, first] })).toBeNull()
     expect(parseTreasure({ ...good, lives: 2 })).toBeNull()
     expect(parseTreasure({ ...good, first: first + 1 })).toBeNull()
+  })
+
+  // Партия решателя, где бонус вида kind найден раскопкой номер at (не первой), а после неё ещё не меньше трёх ходов
+  const withBonus = (kind: BonusKind) => {
+    for (const b of boards(DEFAULT_SETUP, SEEDS)) {
+      const { digs } = solve(b.board, b.first)
+      const bonus = b.board.bonuses.find((x) => x.kind === kind)
+      const at = bonus ? digs.indexOf(bonus.cell) : -1
+      if (at >= 1 && at < digs.length - 4) return { ...b, digs, at }
+    }
+    throw new Error(`нет партии с бонусом ${kind}`)
+  }
+  const reopen = (seed: number, round: Round) => parseTreasure(JSON.parse(JSON.stringify(toSaved(seed, round, extra()))))
+
+  it('закрыли — открыли посреди действия «Лопаты»: та же партия, защиты осталось столько же; включённая, не начатая — тоже', () => {
+    const { seed, board, par, digs, at } = withBonus('shovel')
+    const found: Round = { board, digs: digs.slice(0, at + 1) }
+    const on = useShovel(found)!
+    expect(reopen(seed, on)).toEqual({ seed, round: { ...on, scans: [] }, par, ...extra() })
+    const mid = dig(on, digs[at + 1])!
+    expect(shovelLeft(mid)).toBe(2)
+    const back = reopen(seed, mid)!
+    expect(back.round).toEqual({ ...mid, scans: [] })
+    expect(shovelLeft(back.round)).toBe(2)
+    expect(toSaved(seed, mid, extra())).toMatchObject({ shovel: at + 1, scans: [] })
+  })
+
+  it('закрыли — открыли после «Миноискателя»: те же обведённые мины', () => {
+    const { seed, board, par, digs, at } = withBonus('detector')
+    const r = scan({ board, digs: digs.slice(0, at + 1) }, board.mines[0] ?? digs[0])!
+    const back = reopen(seed, r)!
+    expect(back).toEqual({ seed, round: { ...r, shovel: null }, par, ...extra() })
+    expect(detectedMines(back.round)).toEqual(detectedMines(r))
+    expect(detectorsLeft(back.round)).toBe(0)
+  })
+
+  it('«Лопата» — только после найденной лопаты, не дальше раскопок; иначе партии нет', () => {
+    const { seed, board, digs, at } = withBonus('shovel')
+    const good = toSaved(seed, useShovel({ board, digs: digs.slice(0, at + 1) })!, extra())
+    expect(parseTreasure(good)).not.toBeNull()
+    expect(parseTreasure({ ...good, shovel: at })).toBeNull() // включена до находки
+    expect(parseTreasure({ ...good, shovel: at + 2 })).toBeNull() // дальше раскопок
+    expect(parseTreasure({ ...good, shovel: 0 })).toBeNull()
+    expect(parseTreasure({ ...good, shovel: 'да' })).toBeNull()
+    const before = toSaved(seed, { board, digs: digs.slice(0, at) }, extra())
+    expect(parseTreasure({ ...before, shovel: at })).toBeNull() // лопата не найдена
+  })
+
+  it('«Миноискатель» — только найденный и по клетке на бонус; клетка — на карте; иначе партии нет', () => {
+    const { seed, board, digs, at } = withBonus('detector')
+    const round: Round = { board, digs: digs.slice(0, at + 1) }
+    const good = toSaved(seed, scan(round, 0)!, extra())
+    expect(parseTreasure(good)).not.toBeNull()
+    expect(parseTreasure({ ...good, scans: [0, 1] })).toBeNull() // два раза на один бонус
+    expect(parseTreasure({ ...good, scans: [board.land.length] })).toBeNull()
+    expect(parseTreasure({ ...good, scans: 'везде' })).toBeNull()
+    const before = toSaved(seed, { board, digs: digs.slice(0, at) }, extra())
+    expect(parseTreasure({ ...before, scans: [0] })).toBeNull() // миноискатель не найден
+  })
+
+  it('жизни сходятся с подрывами и сердцами по порядку: подрыв → сердце — жизни полные', () => {
+    const { seed, board, digs, at } = withBonus('heart')
+    const mine = board.mines.find((m) => !digs.includes(m))!
+    const round: Round = { board, digs: [digs[0], mine, ...digs.slice(1, at + 1)] }
+    expect(lives(round)).toBe(TREASURE_LIVES)
+    const saved = toSaved(seed, round, extra())
+    expect(saved.lives).toBe(TREASURE_LIVES)
+    expect(parseTreasure(saved)?.round.digs).toEqual(round.digs)
+    expect(parseTreasure({ ...saved, lives: TREASURE_LIVES - 1 })).toBeNull()
+    // Без сердца (до него) — жизнь ушла
+    const cut: Round = { board, digs: round.digs.slice(0, -1) }
+    expect(toSaved(seed, cut, extra()).lives).toBe(TREASURE_LIVES - 1)
+  })
+})
+
+// Партии для снимков (scripts/shots.ts) — зёрна подобраны здесь; правила поменялись — подобрать заново
+describe('партии сценария снимков', () => {
+  it('подсказки (TR_HINTS_STATE): средняя, мины «мало» — золотое «до клада 4», «мин рядом: 1», пустые (одна у мины), сундук', () => {
+    const seed = 2480398522
+    const digs = [40, 24, 33, 36, 45, 54, 46]
+    const { board } = makeBoard(seed, 40)
+    expect(solve(board, 40).digs.slice(0, 7)).toEqual(digs)
+    const hints = hintsOf({ board, digs })
+    const mines = new Set(board.mines)
+    expect(hints.some((h) => h.hint.kind === 'gold' && h.hint.n === 4)).toBe(true)
+    expect(hints.some((h) => h.hint.kind === 'near' && h.hint.near === 1)).toBe(true)
+    expect(hints.some((h) => h.hint.kind === 'chest')).toBe(true)
+    const empty = hints.filter((h) => h.hint.kind === 'empty')
+    expect(empty.length).toBeGreaterThanOrEqual(3)
+    expect(empty.some((h) => minesNear(board, h.cell, mines) > 0)).toBe(true)
+  })
+
+  it('бонусы (TR_BONUS_STATE): большая, мины «мало» — «Компас», «Лопата», «Миноискатель» найдены; мина 15 обезвреживается, миноискатель на 27 обводит 14 и 28', () => {
+    const setup: Setup = { ...DEFAULT_SETUP, cols: 12, rows: 16, treasures: 6, mines: 'few' }
+    const seed = 3327283414
+    const extra: Extra = { setup, share: mineShareOf('few', 12, 16), marks: {}, hints: 0, ms: 0 }
+    const saved = toSaved(seed, { board: makeBoard(seed, 81, specOf(setup)).board, digs: [81, 151, 19, 16] }, extra)
+    expect(saved).toMatchObject({ rules: 4, seed, first: 81, digs: [81, 151, 19, 16], lives: 3, shovel: null, scans: [], share: 0.08 })
+    const r = parseTreasure(saved)!
+    expect(r).not.toBeNull()
+    expect(foundBonuses(r.round).map((b) => b.kind)).toEqual(['compass', 'detector', 'shovel'])
+    expect(r.round.board.mines).toEqual(expect.arrayContaining([14, 15, 28]))
+    expect(compassAt(r.round, 151)).not.toBeNull()
+    const defusedRound = dig(useShovel(r.round)!, 15)!
+    expect(defused(defusedRound)).toEqual([15])
+    expect(lives(defusedRound)).toBe(TREASURE_LIVES)
+    expect(shovelLeft(defusedRound)).toBe(2)
+    const scanned = scan(defusedRound, 27)!
+    expect(detectedMines(scanned)).toEqual([14, 15, 28])
+    expect(parseTreasure(toSaved(seed, scanned, extra))?.round).toEqual(scanned)
   })
 })
