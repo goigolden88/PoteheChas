@@ -943,8 +943,9 @@ function HintsNote({ mines }: { mines: Mines }) {
   )
 }
 
-// Значки рисуются кодом (Р-13): сундук, мина, сердце, пометки, бонусы
-function TreasureMark() {
+// Значки рисуются кодом (Р-13): сундук, мина, сердце, пометки, бонусы. Экспорт — для карточки «Правила»
+// (help.tsx, Р-27): значки там те же, что на карте
+export function TreasureMark() {
   return (
     <svg className="tr-mark" viewBox="0 0 24 24" aria-hidden="true">
       <path className="tr-chest" d="M3 11h18v9H3z" />
@@ -955,7 +956,7 @@ function TreasureMark() {
 }
 
 // Причал (Р-23 п. 2) — мостки из досок на сваях: на нераскопанной клетке суши
-function PierMark() {
+export function PierMark() {
   return (
     <svg className="tr-pier" viewBox="0 0 24 24" aria-hidden="true">
       <path className="tr-pier-post" d="M7 12v9M17 12v9" />
@@ -965,7 +966,7 @@ function PierMark() {
 }
 
 // Маленькая мина в углу клетки «мин рядом» — отличие от золотого числа не только цветом
-function MineDot() {
+export function MineDot() {
   return (
     <svg className="tr-mine-dot" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M12 2v20M2 12h20M5 5l14 14M19 5 5 19" />
@@ -974,7 +975,7 @@ function MineDot() {
   )
 }
 
-function MineMark() {
+export function MineMark() {
   return (
     <svg className="tr-mark" viewBox="0 0 24 24" aria-hidden="true">
       <path className="tr-mine-spikes" d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" />
@@ -987,7 +988,7 @@ function MineMark() {
 // Значок бонуса (Р-23 п. 3, кодом — Р-13) — маленький, в правом нижнем углу раскопки: «Лопата» — лопата,
 // «Миноискатель» — кольцо на ручке, «Компас» — круг со стрелкой (arrow — сторона ближайшего клада; нет — без
 // стрелки), «Сердце» — сердце
-function BonusMark({ kind, arrow }: { kind: BonusKind; arrow: Direction | null }) {
+export function BonusMark({ kind, arrow }: { kind: BonusKind; arrow: Direction | null }) {
   return (
     <svg className={`tr-bonus tr-bonus-${kind}`} viewBox="0 0 24 24" aria-hidden="true">
       {kind === 'shovel' && (
@@ -1020,7 +1021,7 @@ function BonusMark({ kind, arrow }: { kind: BonusKind; arrow: Direction | null }
 }
 
 // «Обезврежена» — галочка в круге в правом верхнем углу мины под «Лопатой»
-function DefusedMark() {
+export function DefusedMark() {
   return (
     <svg className="tr-defused-mark" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="12" r="10" />
@@ -1050,7 +1051,7 @@ function MarkIcon({ mark }: { mark: Mark }) {
   )
 }
 
-function Heart({ full }: { full: boolean }) {
+export function Heart({ full }: { full: boolean }) {
   return (
     <svg className={full ? 'tr-heart' : 'tr-heart lost'} viewBox="0 0 24 24" aria-hidden="true">
       <path d="M12 20.5s-7.5-4.6-9.3-9.4C1.4 7.6 3.8 4.5 7 4.5c2.1 0 3.9 1.2 5 3 1.1-1.8 2.9-3 5-3 3.2 0 5.6 3.1 4.3 6.6-1.8 4.8-9.3 9.4-9.3 9.4z" />

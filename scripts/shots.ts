@@ -2245,7 +2245,8 @@ async function treasure(cdp: Cdp, size: Size): Promise<void> {
     if (choice?.size !== 'medium' || choice.mode !== 'moves' || choice.cols !== 10) throw new Error(`выбор в записи settings: ${JSON.stringify(choice)}`)
     await d.waitText('Клады: 0 из 3')
     await d.waitText('первая раскопка безопасна')
-    if ((await d.eval<number>('document.querySelectorAll(".tr-heart:not(.lost)").length')) !== 3) throw new Error('жизней не три')
+    // Жизни — в шапке карты (сердца-образцы есть и в карточке «Правила», Р-27)
+    if ((await d.eval<number>('document.querySelectorAll(".tr-lives .tr-heart:not(.lost)").length')) !== 3) throw new Error('жизней не три')
     await measureTreasure(d)
     await d.shot('night-22-klad-karta')
   })
@@ -2342,7 +2343,7 @@ async function treasure(cdp: Cdp, size: Size): Promise<void> {
     if (!countsOk || counted?.counted !== 1 || counted.since !== today) throw new Error(`общий счёт: ${JSON.stringify(counted)}, сегодня ${today}`)
     if (won ? balance !== 1050 && balance !== 1100 : balance !== 1000) throw new Error(`кошелёк ${balance}, победа: ${won}`)
     if (won) await d.waitText(`Фишки: +${balance - 1000}`)
-    else if ((await d.eval<number>('document.querySelectorAll(".tr-cell.blast").length')) < 3) throw new Error('подрывов на карте меньше трёх')
+    else if ((await d.eval<number>('document.querySelectorAll(".tr-map .tr-cell.blast").length')) < 3) throw new Error('подрывов на карте меньше трёх')
     await measureTreasure(d)
     await d.shot('night-24-klad-konec')
     await d.click('Ещё карта')
@@ -2511,16 +2512,17 @@ async function trHintsOk(d: Device): Promise<void> {
   }
   const problems = await d.eval<string[]>(`(() => {
     const out = []
-    for (const c of document.querySelectorAll('.tr-cell.dug')) {
+    // Только карта: клетки-образцы есть и в карточке «Правила» (Р-27)
+    for (const c of document.querySelectorAll('.tr-map .tr-cell.dug')) {
       if (c.querySelectorAll('.tr-num, .tr-red').length > 1) out.push('«' + c.getAttribute('aria-label') + '»: два числа в клетке')
     }
     const rgb = (s) => (s.match(/[\\d.]+/g) || []).slice(0, 3).map(Number)
     const lum = ([r, g, b]) => [r, g, b].map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0)
     const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
-    const empty = [...document.querySelectorAll('.tr-cell.dug.empty')]
+    const empty = [...document.querySelectorAll('.tr-map .tr-cell.dug.empty')]
     if (empty.length < 3 || empty.some((c) => c.textContent.trim() !== '')) out.push('пустых клеток ' + empty.length + ' или в них текст')
-    if (!document.querySelector('.tr-cell.dug.near .tr-mine-dot')) out.push('у «мин рядом» нет значка мины')
-    for (const n of document.querySelectorAll('.tr-gold-num, .tr-near-num')) {
+    if (!document.querySelector('.tr-map .tr-cell.dug.near .tr-mine-dot')) out.push('у «мин рядом» нет значка мины')
+    for (const n of document.querySelectorAll('.tr-map .tr-gold-num, .tr-map .tr-near-num')) {
       const cell = n.closest('.tr-cell')
       const k = ratio(rgb(getComputedStyle(n).color), rgb(getComputedStyle(cell).backgroundColor))
       if (k < 3) out.push('«' + cell.getAttribute('aria-label') + '»: контраст ' + k.toFixed(2))
@@ -2758,7 +2760,7 @@ async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
     await digCell(d, TR_BONUS_MINE, 5)
     await d.waitText('Лопата: мина обезврежена')
     await waitTrue(d, `document.querySelector('.tr-map .tr-cell:nth-child(${TR_BONUS_MINE + 1})').classList.contains('defused')`, 'клетка «обезврежена»')
-    if ((await d.eval<number>('document.querySelectorAll(".tr-heart:not(.lost)").length')) !== 3) throw new Error('обезвреженная мина отняла жизнь')
+    if ((await d.eval<number>('document.querySelectorAll(".tr-lives .tr-heart:not(.lost)").length')) !== 3) throw new Error('обезвреженная мина отняла жизнь')
     await d.waitText('Ходов: 5 · норма ')
     await waitTrue(d, `/Лопата: 2/.test(document.querySelector('.tr-bar').innerText)`, '«Лопата: 2» в шапке')
   })
@@ -2850,10 +2852,134 @@ async function trBonusesOk(d: Device): Promise<void> {
       const k = ratio(rgb(getComputedStyle(icon).stroke), rgb(getComputedStyle(c).backgroundColor))
       if (k < 3) out.push('«' + label + '»: контраст значка ' + k.toFixed(2))
     }
-    if (!document.querySelector('.tr-bonus-compass .tr-bonus-needle')) out.push('у компаса нет стрелки')
+    if (!document.querySelector('.tr-map .tr-bonus-compass .tr-bonus-needle')) out.push('у компаса нет стрелки')
     return out
   })()`)
   if (problems.length) throw new Error(`бонусы: ${problems.join('; ')}`)
+}
+
+// ─── Карточка «Правила» (Р-27) ────────────────────────────────────────────────
+
+// Игры и ключевая фраза правил каждой — её нет на экране, пока карточка свёрнута
+const RULES_GAMES: [string, string, string][] = [
+  ['roulette', 'Рулетка', 'одно зеро'],
+  ['blackjack', 'Блэкджек', 'до 17'],
+  ['treasure', 'Кладоискатель', 'до клада'],
+  ['coin', 'Монетка', 'Ребро'],
+]
+
+type RulesState = { open: boolean; text: string; height: number; lines: number; underTitle: boolean; turned: boolean } | null
+
+async function rulesState(d: Device): Promise<RulesState> {
+  return d.eval<RulesState>(`(() => {
+    const card = document.querySelector('details.help')
+    if (!card) return null
+    const summary = card.querySelector(':scope > summary')
+    const word = summary.querySelector('span')
+    return {
+      open: card.open,
+      text: card.innerText.trim(),
+      height: summary.getBoundingClientRect().height,
+      lines: word.getClientRects().length,
+      underTitle: document.querySelector('h1')?.nextElementSibling === card,
+      turned: getComputedStyle(summary.querySelector('.help-arrow')).transform !== 'none',
+    }
+  })()`)
+}
+
+// Свёрнута: одна строка «Правила» под названием игры, не ниже 44 px, стрелка не повёрнута
+async function rulesCollapsed(d: Device, title: string): Promise<void> {
+  await d.waitFor('details.help > summary')
+  const s = await rulesState(d)
+  if (!s) throw new Error(`у «${title}» нет карточки «Правила»`)
+  if (s.open) throw new Error('карточка «Правила» раскрыта при открытии игры')
+  if (s.text !== 'Правила') throw new Error(`свёрнутая карточка показывает больше строки: «${s.text.slice(0, 80)}»`)
+  if (s.height < 44) throw new Error(`строка «Правила» ниже 44 px: ${Math.round(s.height)}`)
+  if (s.lines !== 1) throw new Error(`«Правила» не одной строкой: ${s.lines}`)
+  if (!s.underTitle) throw new Error('карточка «Правила» не сразу под названием игры')
+  if (s.turned) throw new Error('стрелка свёрнутой карточки повёрнута')
+}
+
+// Раскрыть касанием строки и дождаться ключевой фразы внутри карточки (на экране игры она может быть и так)
+async function rulesOpen(d: Device, phrase: string): Promise<void> {
+  await tap(d, 'details.help > summary')
+  await waitTrue(d, `!!document.querySelector('details.help')?.open`, 'карточка «Правила» раскрылась')
+  await waitTrue(
+    d,
+    `document.querySelector('details.help .help-body').innerText.includes(${JSON.stringify(phrase)})`,
+    `в правилах «${phrase}»`,
+  )
+  await sleep(300) // поворот стрелки
+  const s = await rulesState(d)
+  if (!s?.turned) throw new Error('стрелка раскрытой карточки не повернулась')
+}
+
+// Раскрытая карточка в окне: правила не шире карточки, части внутри неё, карточка не шире колонки игры (h1);
+// плюс общий замер страницы — на 320, 360 и своей ширине телефона или на своей широкого окна
+async function rulesFit(d: Device): Promise<void> {
+  for (const width of fieldWidths(d)) {
+    await d.setWidth(width)
+    await d.fitsWidth()
+    await d.layoutOk()
+    const problems = await d.eval<string[]>(`(() => {
+      const out = []
+      const card = document.querySelector('details.help')
+      const box = card.getBoundingClientRect()
+      const column = document.querySelector('h1').getBoundingClientRect().width
+      if (box.width > column + 0.5) out.push('карточка шире колонки игры: ' + Math.round(box.width) + ' > ' + Math.round(column))
+      const body = card.querySelector('.help-body')
+      if (body.scrollWidth > body.clientWidth + 1) out.push('правила шире карточки: ' + body.scrollWidth + ' > ' + body.clientWidth)
+      for (const el of card.querySelectorAll('summary, h3, p, li, table, td, .help-sample > *')) {
+        if (el.offsetParent === null && el.tagName !== 'SUMMARY') continue
+        const r = el.getBoundingClientRect()
+        const name = '«' + el.innerText.trim().replace(/\\s+/g, ' ').slice(0, 40) + '»'
+        if (r.left < box.left - 0.5 || r.right > box.right + 0.5) out.push(name + ': вышло из карточки')
+        if (getComputedStyle(el).display !== 'inline' && el.scrollWidth > el.clientWidth + 1) out.push(name + ': надпись шире блока')
+      }
+      return out
+    })()`)
+    if (problems.length) throw new Error(`правила при окне ${width} px:\n  ${problems.join('\n  ')}`)
+  }
+  await d.setWidth()
+}
+
+// Каждая игра: свёрнута → касание — раскрыта, ключевая фраза, замер, снимок в трёх гаммах; «← Игры» и снова в игру —
+// свёрнута; касание ещё раз — свернулась
+async function rules(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Правила — главная', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+  })
+  for (const [id, label] of THEMES) {
+    if (id !== 'night') {
+      await screen(`Правила — гамма ${label}`, size, async () => {
+        await pickTheme(d, id, label)
+      })
+    }
+    for (const [game, title, phrase] of RULES_GAMES) {
+      await screen(`Правила — ${title}, гамма ${label}`, size, async () => {
+        await openTile(d, title)
+        await rulesCollapsed(d, title)
+        await rulesOpen(d, phrase)
+        if (id === 'night') await rulesFit(d)
+        await d.shot(`${id}-rules-${game}`)
+        if (id === 'night') {
+          // Снова касание — свернулась
+          await tap(d, 'details.help > summary')
+          await waitTrue(d, `!document.querySelector('details.help').open`, 'карточка свернулась')
+          await rulesOpen(d, phrase)
+        }
+        await d.click('← Игры')
+        await d.waitText('Кладоискатель')
+        // Раскрыта или нет — не хранится: снова в игру — свёрнута
+        await openTile(d, title)
+        await rulesCollapsed(d, title)
+        await d.click('← Игры')
+        await d.waitText('Кладоискатель')
+      })
+    }
+  }
 }
 
 type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Promise<void> }
@@ -2901,6 +3027,12 @@ const SCENARIOS: Scenario[] = [
     name: 'feedback',
     about: '«Сообщить об ошибке или идее»: форма в трёх гаммах, «Что приложится», ответ 503 и «Свернуть», черновик, 201 двойным касанием',
     run: feedback,
+  },
+  {
+    name: 'rules',
+    about:
+      'карточка «Правила» у четырёх игр: свёрнута одной строкой под названием (≥ 44 px), касание — раскрыта с ключевой фразой, замер на 320, 360 и своей ширине, снимки в трёх гаммах; снова касание — свёрнута; «← Игры» и снова в игру — свёрнута',
+    run: rules,
   },
 ]
 
