@@ -39,6 +39,8 @@ import {
   status,
   tapDig,
   TIME_VARIANT,
+  TREASURE_COUNT,
+  treasureCounts,
   variant,
   variantLabel,
   type Board,
@@ -335,6 +337,52 @@ describe('счёт «на ходы» и «на время», цена подск
     expect(formatClock(135)).toBe('2:15')
     expect(formatClock(5)).toBe('0:05')
     expect(formatClock(4000)).toBe('66:40')
+  })
+})
+
+describe('общий счёт для «Статистики» (Р-25)', () => {
+  const b = board(['T....', '.....', '..M..', '.....', '....T'])
+  const setup: Setup = { mode: 'moves', cols: 5, rows: 5, treasures: 2, mines: 'few', helper: false }
+  const won = digAll(b, [at(0, 0), at(2, 2), at(4, 4)]) // 3 раскопки, 1 подрыв
+
+  it('победа «на ходы» не хуже нормы: победа, норма, подрывы, подсказки; по варианту — победа и счёт', () => {
+    const total = movesTotal(won, 1) // 3 + штраф + подсказка
+    const v = variant(setup)
+    expect(treasureCounts(setup, won, 1, total, 0)).toEqual({
+      [TREASURE_COUNT.won]: 1,
+      [TREASURE_COUNT.wonMoves]: 1,
+      [TREASURE_COUNT.atPar]: 1,
+      [TREASURE_COUNT.blasts]: 1,
+      [TREASURE_COUNT.hints]: 1,
+      [TREASURE_COUNT.wins(v)]: 1,
+      [TREASURE_COUNT.score(v)]: total,
+    })
+    expect(TREASURE_COUNT.wins(v)).toBe(`wins:${v}`)
+    expect(TREASURE_COUNT.score(v)).toBe(`score:${v}`)
+    // Хуже нормы — atPar 0, прочее то же
+    expect(treasureCounts(setup, won, 1, total - 1, 0)[TREASURE_COUNT.atPar]).toBe(0)
+  })
+
+  it('победа «на время»: нормы нет, счёт — секунды', () => {
+    const time: Setup = { ...setup, mode: 'time' }
+    const v = variant(time)
+    expect(treasureCounts(time, won, 0, 99, 42_500)).toEqual({
+      won: 1,
+      wonMoves: 0,
+      atPar: 0,
+      blasts: 1,
+      hints: 0,
+      [`wins:${v}`]: 1,
+      [`score:${v}`]: 42 + TREASURE_BLAST_SECONDS,
+    })
+  })
+
+  it('проигрыш и брошенная карта: победа 0, ключей варианта нет; подрывы и подсказки считаются', () => {
+    const three = board(['T.M..', '.....', '..M..', '.....', 'M...T'])
+    const lost = digAll(three, [at(2, 0), at(2, 2), at(0, 4)])
+    expect(treasureCounts(setup, lost, 2, 10, 0)).toEqual({ won: 0, wonMoves: 0, atPar: 0, blasts: 3, hints: 2 })
+    const left = digAll(b, [at(1, 1)]) // партия идёт — «Новая карта»
+    expect(treasureCounts(setup, left, 0, null, 0)).toEqual({ won: 0, wonMoves: 0, atPar: 0, blasts: 0, hints: 0 })
   })
 })
 

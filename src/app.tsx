@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { gameById, GAMES } from './games'
-import { parseStats, recordGame, statsKey } from './games/stats'
+import { localDay, parseStats, recordGame, statsKey } from './games/stats'
 import { parseSaved, type GameModule, type GameResult, type SavedGame } from './games/types'
 import { GameHost } from './screens/GameHost'
 import { Home, SETTINGS, STATS } from './screens/Home'
@@ -130,7 +130,7 @@ export function App() {
       const wallet = settle(d.wallet, result.walletDelta)
       if (!wallet) return null
       const prev = parseStats(await (await store()).get(statsKey(game.id)))
-      const stats = recordGame(prev, game, d.games[game.id]?.stake ?? 0, result)
+      const stats = recordGame(prev, game, d.games[game.id]?.stake ?? 0, result, localDay(new Date()))
       const games = { ...d.games }
       delete games[game.id]
       return {
