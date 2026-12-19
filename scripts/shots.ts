@@ -859,7 +859,7 @@ async function coinSessionMatches(d: Device): Promise<CoinSessionData> {
     s.throws === 0
       ? ['Сессия только началась']
       : [
-          `Бросков: ${chips(s.throws)} · орлов ${pct(s.heads)} · решек ${pct(s.tails)}`,
+          `Бросков: ${chips(s.throws)} · орлов ${pct(s.heads)} · решек ${pct(s.tails)}`,
           `Подряд: ${run}`,
           `рекорд: ${chips(s.bestRun)} · рёбер: ${chips(s.edges)}`,
         ]

@@ -412,7 +412,7 @@ type SessionProps = {
 // Карточка «Сессия» (Р-24 п. 5) — тем же видом, что у блэкджека: броски, орлы и решки числом и долей (проценты
 // целыми, от всех бросков), сколько подряд выпала одна сторона и рекорд сессии, рёбра; «Начать заново»
 function SessionCard({ session: s, failed, restartFailed, busy, onRestart }: SessionProps) {
-  // Число и его доля не разрываются переносом: «решек 18 (45 %)»
+  // Слово, число и доля не разрываются переносом: «решек 18 (45 %)»
   const pct = (n: number) => `${formatChips(n)} (${percentOf(n, s.throws)} %)`
   return (
     <section className="card coin-session">
@@ -424,7 +424,7 @@ function SessionCard({ session: s, failed, restartFailed, busy, onRestart }: Ses
       ) : (
         <>
           <p className="stats-line">
-            {`Бросков: ${formatChips(s.throws)} · орлов ${pct(s.heads)} · решек ${pct(s.tails)}`}
+            {`Бросков: ${formatChips(s.throws)} · орлов ${pct(s.heads)} · решек ${pct(s.tails)}`}
           </p>
           <p className="stats-line">
             {`Подряд: ${s.side ? sideCount(s.run, s.side) : 0} · рекорд: ${formatChips(s.bestRun)} · рёбер: ${formatChips(s.edges)}`}
