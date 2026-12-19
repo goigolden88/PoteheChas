@@ -82,6 +82,9 @@
   --on-tr-safe: #ffffff;
   /* Отзыв: «Спасибо, отправлено» */
   --sent: #3ecf7a;
+  /* «Статистика»: график «Кошелёк по дням» — линия и заливка под ней */
+  --chart-line: #5b9dff;
+  --chart-fill: rgba(91, 157, 255, 0.18);
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 18px;
@@ -158,6 +161,8 @@
   --tr-safe: #1f7a3a;
   --on-tr-safe: #ffffff;
   --sent: #3ecf7a;
+  --chart-line: #e7b84a;
+  --chart-fill: rgba(231, 184, 74, 0.18);
   color-scheme: dark;
 }
 
@@ -228,6 +233,8 @@
   --tr-safe: #1d6b34;
   --on-tr-safe: #ffffff;
   --sent: #147a3a;
+  --chart-line: #13754a;
+  --chart-fill: rgba(19, 117, 74, 0.14);
   color-scheme: light;
 }
 
@@ -1373,6 +1380,48 @@ button.chip.picked {
 
 .stats-line {
   margin: 4px 0;
+}
+
+/* График «Кошелёк по дням» (Р-25): во всю ширину карточки (карточка — в колонке экрана не шире 640 px),
+   высота — постоянная; подписи дат — по краям под графиком */
+.stats-chart {
+  margin: 12px 0 0;
+  min-width: 0;
+}
+
+.stats-chart-title {
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.stats-chart-plot {
+  display: block;
+  width: 100%;
+  height: 7rem;
+}
+
+.stats-chart-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.stats-chart-fill {
+  fill: var(--chart-fill);
+}
+
+.stats-chart-line {
+  fill: none;
+  stroke: var(--chart-line);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.stats-chart-dates {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
 }
 
 .gain {

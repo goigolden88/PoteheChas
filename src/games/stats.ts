@@ -28,8 +28,8 @@ export function localDay(date: Date): string {
   return `${String(date.getFullYear()).padStart(4, '0')}${pad(date.getMonth() + 1)}${pad(date.getDate())}`
 }
 
-// «ГГГГММДД» настоящей даты: восемь цифр, месяц и число есть в календаре
-function isDay(x: unknown): x is string {
+// «ГГГГММДД» настоящей даты: восемь цифр, месяц и число есть в календаре (и ключи записи 'days', src/days.ts)
+export function isDay(x: unknown): x is string {
   if (typeof x !== 'string' || !/^\d{8}$/.test(x)) return false
   const y = Number(x.slice(0, 4))
   const m = Number(x.slice(4, 6))

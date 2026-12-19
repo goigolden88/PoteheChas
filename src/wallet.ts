@@ -1,23 +1,26 @@
-// Кошелёк (Р-05, Р-14): чистые функции — старт, «Пополнить», ставка, итог партии, запись числа.
+// Кошелёк (Р-05, Р-14, Р-25): чистые функции — старт, «Пополнить», ставка, итог партии, запись числа.
 // Хранится записью 'wallet' (docs/02-Архитектура.md, «Модель»); пишет её только главная (src/app.tsx).
 import { START_CHIPS } from './config'
 
 export type Wallet = {
   balance: number // фишек сейчас, целое ≥ 0
   refills: number // сколько раз нажимали «Пополнить»
+  refilled: number // сколько фишек добавило «Пополнить» (Р-25) — с выкатки, до неё не считалось
 }
 
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
 
 export function startWallet(): Wallet {
-  return { balance: START_CHIPS, refills: 0 }
+  return { balance: START_CHIPS, refills: 0, refilled: 0 }
 }
 
-// Запись из хранилища; нет её или она испорчена — старт
+// Запись из хранилища; нет её или баланс и пополнения испорчены — старт.
+// refilled нет (запись до Р-25) или испорчен — 0: кошелёк из-за него не сбрасывается
 export function parseWallet(value: unknown): Wallet {
   if (typeof value !== 'object' || value === null) return startWallet()
-  const { balance, refills } = value as Partial<Wallet>
-  return isCount(balance) && isCount(refills) ? { balance, refills } : startWallet()
+  const { balance, refills, refilled } = value as Partial<Wallet>
+  if (!isCount(balance) || !isCount(refills)) return startWallet()
+  return { balance, refills, refilled: isCount(refilled) ? refilled : 0 }
 }
 
 // «Пополнить» видна, пока баланс ниже старта
@@ -25,9 +28,11 @@ export function canRefill(w: Wallet): boolean {
   return w.balance < START_CHIPS
 }
 
-// Сразу до старта, refills + 1; при старте и выше — без изменений
+// Сразу до старта, refills + 1, refilled — плюс добавленное (до старта — поэтому каждый раз разное);
+// при старте и выше — без изменений
 export function refill(w: Wallet): Wallet {
-  return canRefill(w) ? { balance: START_CHIPS, refills: w.refills + 1 } : w
+  if (!canRefill(w)) return w
+  return { balance: START_CHIPS, refills: w.refills + 1, refilled: w.refilled + (START_CHIPS - w.balance) }
 }
 
 // Ставка — целое ≥ 1 и не больше баланса
