@@ -9,6 +9,7 @@ import { Settings } from './screens/Settings'
 import { Stats } from './screens/Stats'
 import { store, type Batch } from './store/db'
 import { canRefill, parseWallet, placeBet, refill, settle, startWallet, type Wallet } from './wallet'
+import { DAYS_KEY, parseDays, withDay, type Days } from './days'
 
 // Приложение: кошелёк и незаконченные партии в памяти, запись — в хранилище (Р-14).
 // Экран — в адресе после #: '#coin' — игра, '#stats' — «Статистика», '#settings' — «Настройки», пусто — главная;
@@ -16,11 +17,15 @@ import { canRefill, parseWallet, placeBet, refill, settle, startWallet, type Wal
 
 type Data = {
   wallet: Wallet
+  days: Days // кошелёк по дням (Р-25): читается при старте, пишется вместе с 'wallet'
   games: Record<string, SavedGame> // незаконченные партии по id игры
 }
 
 const WALLET_KEY = 'wallet'
 const gameKey = (id: string) => `game:${id}`
+
+// Запись дня рядом с кошельком: net — к итогу дня, end — кошелёк после записи; день — местная дата сейчас
+const dayAfter = (d: Data, net: number, wallet: Wallet): Days => withDay(d.days, localDay(new Date()), net, wallet.balance)
 
 // Изменение: что записать одной транзакцией и что станет в памяти; null — отказ без записи
 type Step = { batch: Batch; next: Data } | null
@@ -34,12 +39,13 @@ function routeOf(hash: string): string | null {
 async function load(): Promise<Data> {
   const db = await store()
   const wallet = parseWallet(await db.get(WALLET_KEY))
+  const days = parseDays(await db.get(DAYS_KEY))
   const games: Record<string, SavedGame> = {}
   for (const g of GAMES) {
     const saved = parseSaved(await db.get(gameKey(g.id)))
     if (saved) games[g.id] = saved
   }
-  return { wallet, games }
+  return { wallet, days, games }
 }
 
 export function App() {
@@ -61,7 +67,7 @@ export function App() {
       (d) => alive && show(d),
       () => {
         if (!alive) return
-        show({ wallet: startWallet(), games: {} })
+        show({ wallet: startWallet(), days: {}, games: {} })
         setNoStore(true)
       },
     )
@@ -100,22 +106,26 @@ export function App() {
     return run
   }
 
+  // «Пополнить» в итог дня не входит (Р-25): день пишется только кошельком после
   const onRefill = () =>
     void commit((d) => {
       if (!canRefill(d.wallet)) return null
       const wallet = refill(d.wallet)
-      return { batch: { put: { [WALLET_KEY]: wallet } }, next: { ...d, wallet } }
+      const days = dayAfter(d, 0, wallet)
+      return { batch: { put: { [WALLET_KEY]: wallet, [DAYS_KEY]: days } }, next: { ...d, wallet, days } }
     })
 
-  // Ставка и запись партии — одной транзакцией: закрытие между ними не теряет и не дарит ставку
+  // Ставка и запись партии — одной транзакцией: закрытие между ними не теряет и не дарит ставку.
+  // Итог дня ставка не меняет — он считается по окончённым партиям (finish); день — кошельком после
   const bet = (id: string) => (amount: number, state: unknown) =>
     commit((d) => {
       const wallet = placeBet(d.wallet, amount)
       if (!wallet) return null
       const saved: SavedGame = { stake: (d.games[id]?.stake ?? 0) + amount, state }
+      const days = dayAfter(d, 0, wallet)
       return {
-        batch: { put: { [WALLET_KEY]: wallet, [gameKey(id)]: saved } },
-        next: { wallet, games: { ...d.games, [id]: saved } },
+        batch: { put: { [WALLET_KEY]: wallet, [DAYS_KEY]: days, [gameKey(id)]: saved } },
+        next: { wallet, days, games: { ...d.games, [id]: saved } },
       }
     })
 
@@ -125,19 +135,22 @@ export function App() {
       return { batch: { put: { [gameKey(id)]: saved } }, next: { ...d, games: { ...d.games, [id]: saved } } }
     })
 
-  // Итог: кошелёк, статистика, записи игры (сессия, журнал — Р-24) и удаление партии — одной транзакцией
+  // Итог: кошелёк, день (Р-25), статистика, записи игры (сессия, журнал — Р-24) и удаление партии — одной
+  // транзакцией. Итог дня — выплата минус ставки партии (у приносящей — принесённое), как итог в статистике
   const finish = (game: GameModule) => (result: GameResult) =>
     commit(async (d) => {
       const wallet = settle(d.wallet, result.walletDelta)
       if (!wallet) return null
+      const stake = d.games[game.id]?.stake ?? 0
       const prev = parseStats(await (await store()).get(statsKey(game.id)))
-      const stats = recordGame(prev, game, d.games[game.id]?.stake ?? 0, result, localDay(new Date()))
+      const stats = recordGame(prev, game, stake, result, localDay(new Date()))
+      const days = dayAfter(d, result.walletDelta - stake, wallet)
       const games = { ...d.games }
       delete games[game.id]
-      const put: Record<string, unknown> = { [WALLET_KEY]: wallet, [statsKey(game.id)]: stats }
+      const put: Record<string, unknown> = { [WALLET_KEY]: wallet, [DAYS_KEY]: days, [statsKey(game.id)]: stats }
       if (result.records?.session !== undefined) put[sessionKey(game.id)] = result.records.session
       if (result.records?.journal !== undefined) put[journalKey(game.id)] = result.records.journal
-      return { batch: { put, delete: [gameKey(game.id)] }, next: { wallet, games } }
+      return { batch: { put, delete: [gameKey(game.id)] }, next: { wallet, days, games } }
     })
 
   function open(id: string) {
@@ -159,7 +172,7 @@ export function App() {
 
   if (!data) return <main className="screen" />
 
-  if (route === STATS) return <Stats wallet={data.wallet} onLeave={leave} />
+  if (route === STATS) return <Stats wallet={data.wallet} days={data.days} onLeave={leave} />
   if (route === SETTINGS) return <Settings onLeave={leave} />
 
   const game = route ? gameById(route) : undefined

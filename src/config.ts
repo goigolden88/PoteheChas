@@ -77,6 +77,13 @@ export const ROULETTE_HISTORY = 20 // последних выпавших чис
 export const ROULETTE_BETS_SMALL = 50
 export const ROULETTE_BETS_MEDIUM = 250
 
+// «Статистика» (Р-25): дней в записи 'days' (старые отбрасываются), дней с записью на графике «Кошелёк по дням»;
+// горячих и холодных чисел рулетки — по столько, и не раньше стольких вращений
+export const STATS_DAYS_KEPT = 60
+export const STATS_CHART_DAYS = 14
+export const STATS_HOT_COUNT = 3
+export const STATS_HOT_MIN_SPINS = 37
+
 // Отзывы (Р-26, задача #18): форма «Сообщить об ошибке или идее» в «Настройках» шлёт отзыв общему Воркеру
 // отзывов `otzyv` (Cloudflare), тот заводит issue в приватном репо владельца. Единственный запрос приложения
 // в сеть — только по нажатию «Отправить». Адрес — только здесь; Воркер принимает лишь с goigolden88.github.io

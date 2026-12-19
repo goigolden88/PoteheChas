@@ -3,49 +3,58 @@ import { canRefill, formatChips, isValidBet, parseWallet, placeBet, refill, sett
 
 describe('кошелёк', () => {
   it('старт — 1 000 фишек, пополнений не было', () => {
-    expect(startWallet()).toEqual({ balance: 1000, refills: 0 })
+    expect(startWallet()).toEqual({ balance: 1000, refills: 0, refilled: 0 })
   })
 
   it('запись из хранилища: нет или испорчена — старт', () => {
     expect(parseWallet(undefined)).toEqual(startWallet())
     expect(parseWallet({ balance: 12.5, refills: 0 })).toEqual(startWallet())
     expect(parseWallet({ balance: -1, refills: 0 })).toEqual(startWallet())
-    expect(parseWallet({ balance: 300, refills: 2 })).toEqual({ balance: 300, refills: 2 })
+    expect(parseWallet({ balance: 300, refills: 2, refilled: 1500 })).toEqual({ balance: 300, refills: 2, refilled: 1500 })
   })
 
-  it('«Пополнить» ниже 1 000 — сразу до 1 000, refills + 1', () => {
-    const w = { balance: 40, refills: 3 }
+  it('запись до «Пополнено всего» (Р-25): без refilled — тот же кошелёк и 0, а не старт', () => {
+    expect(parseWallet({ balance: 300, refills: 2 })).toEqual({ balance: 300, refills: 2, refilled: 0 })
+    // Испорченный refilled кошелёк не сбрасывает
+    for (const refilled of [-5, 2.5, 'много', null]) {
+      expect(parseWallet({ balance: 300, refills: 2, refilled })).toEqual({ balance: 300, refills: 2, refilled: 0 })
+    }
+  })
+
+  it('«Пополнить» ниже 1 000 — сразу до 1 000, refills + 1, refilled — плюс добавленное', () => {
+    const w = { balance: 40, refills: 3, refilled: 200 }
     expect(canRefill(w)).toBe(true)
-    expect(refill(w)).toEqual({ balance: 1000, refills: 4 })
-    expect(refill({ balance: 0, refills: 0 })).toEqual({ balance: 1000, refills: 1 })
+    expect(refill(w)).toEqual({ balance: 1000, refills: 4, refilled: 1160 })
+    expect(refill({ balance: 0, refills: 0, refilled: 0 })).toEqual({ balance: 1000, refills: 1, refilled: 1000 })
+    expect(refill({ balance: 999, refills: 1, refilled: 1000 })).toEqual({ balance: 1000, refills: 2, refilled: 1001 })
   })
 
   it('«Пополнить» при ровно 1 000 и выше — нет кнопки и без изменений', () => {
     for (const balance of [1000, 12500]) {
-      const w = { balance, refills: 1 }
+      const w = { balance, refills: 1, refilled: 300 }
       expect(canRefill(w)).toBe(false)
       expect(refill(w)).toEqual(w)
     }
   })
 
   it('ставка — целое от 1 до баланса: баланс уменьшается', () => {
-    const w = { balance: 100, refills: 0 }
-    expect(placeBet(w, 1)).toEqual({ balance: 99, refills: 0 })
-    expect(placeBet(w, 100)).toEqual({ balance: 0, refills: 0 })
+    const w = { balance: 100, refills: 0, refilled: 0 }
+    expect(placeBet(w, 1)).toEqual({ balance: 99, refills: 0, refilled: 0 })
+    expect(placeBet(w, 100)).toEqual({ balance: 0, refills: 0, refilled: 0 })
   })
 
   it('ставка 0, дробная, отрицательная или больше баланса — отказ без изменений', () => {
-    const w = { balance: 100, refills: 0 }
+    const w = { balance: 100, refills: 0, refilled: 0 }
     for (const amount of [0, -5, 10.5, 101, Number.NaN]) {
       expect(isValidBet(w, amount)).toBe(false)
       expect(placeBet(w, amount)).toBeNull()
     }
-    expect(w).toEqual({ balance: 100, refills: 0 })
+    expect(w).toEqual({ balance: 100, refills: 0, refilled: 0 })
   })
 
   it('итог партии: выплата прибавляется; проигрыш — 0; дробное и минус — отказ', () => {
-    const w = { balance: 950, refills: 1 }
-    expect(settle(w, 100)).toEqual({ balance: 1050, refills: 1 })
+    const w = { balance: 950, refills: 1, refilled: 50 }
+    expect(settle(w, 100)).toEqual({ balance: 1050, refills: 1, refilled: 50 })
     expect(settle(w, 0)).toEqual(w)
     expect(settle(w, -50)).toBeNull()
     expect(settle(w, 2.5)).toBeNull()
