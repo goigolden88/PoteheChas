@@ -8,22 +8,37 @@ import {
   TREASURE_MINES,
   TREASURE_RECORD_RULES,
   TREASURE_RULES,
+  TREASURE_SHOVEL_DIGS,
   TREASURE_SIZES,
 } from './config'
 import {
   around,
   blasts,
+  bonusAt,
   canDig,
+  canUseShovel,
   changed,
+  compassAt,
   defaultTreasures,
+  defused,
+  detectedMines,
+  detectorsLeft,
   dig,
+  directionOf,
   distance,
   formatClock,
   found,
+  foundBonuses,
   goldAt,
+  heartWasted,
   hintAt,
   hintsOf,
   lives,
+  scan,
+  scanned,
+  shovelLeft,
+  useShovel,
+  type BonusKind,
   marksLeft,
   maxTreasures,
   mineShareOf,
@@ -48,8 +63,11 @@ import {
   type Setup,
 } from './rules'
 
-// Карта 5×5 из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина; узор — все золотые, немых нет,
-// кроме клеток в списках empty (без мин рядом — пусто) и silent (у мины — пусто)
+// Карта 5×5 из строк: '.' — суша, '~' — море, 'T' — клад, 'M' — мина; бонусы — 'S' «Лопата», 'D' «Миноискатель»,
+// 'C' «Компас», 'H' «Сердце»; узор — все золотые, немых нет, кроме клеток в списках empty (без мин рядом — пусто)
+// и silent (у мины — пусто)
+const BONUS: Record<string, BonusKind> = { S: 'shovel', D: 'detector', C: 'compass', H: 'heart' }
+
 function board(rows: string[], pattern: { empty?: number[]; silent?: number[] } = {}): Board {
   const cols = rows[0].length
   const cells = rows.join('').split('')
@@ -59,6 +77,7 @@ function board(rows: string[], pattern: { empty?: number[]; silent?: number[] } 
     land: cells.map((ch) => ch !== '~'),
     treasures: cells.flatMap((ch, i) => (ch === 'T' ? [i] : [])),
     piers: [],
+    bonuses: cells.flatMap((ch, i) => (BONUS[ch] ? [{ cell: i, kind: BONUS[ch] }] : [])),
     gold: cells.map((_, i) => !pattern.empty?.includes(i)),
     silent: cells.map((_, i) => !!pattern.silent?.includes(i)),
     mines: cells.flatMap((ch, i) => (ch === 'M' ? [i] : [])),
@@ -67,9 +86,9 @@ function board(rows: string[], pattern: { empty?: number[]; silent?: number[] } 
 
 const at = (x: number, y: number, cols = 5) => y * cols + x
 
-// Копнуть по очереди; ход должен состояться
-function digAll(b: Board, cells: number[]): Round {
-  let round: Round = { board: b, digs: [] }
+// Копнуть по очереди (на чистой карте или дальше в партии); ход должен состояться
+function digAll(b: Board | Round, cells: number[]): Round {
+  let round: Round = 'board' in b ? b : { board: b, digs: [] }
   for (const c of cells) {
     const next = dig(round, c)
     if (!next) throw new Error(`не копается ${c}`)
@@ -263,8 +282,8 @@ describe('вариант рекорда (Р-22)', () => {
     expect(variantLabel(old + ' · с помощником')).toBe(old + ' · с помощником (прежние правила)')
   })
 
-  it('архипелаг (версия правил 3) рекорды ещё раз не делит: ключ — метка #2, как у одной подсказки', () => {
-    expect(TREASURE_RULES).toBe(3)
+  it('архипелаг и бонусы (версии правил 3 и 4) рекорды ещё раз не делят: ключ — метка #2, как у одной подсказки', () => {
+    expect(TREASURE_RULES).toBe(4)
     expect(TREASURE_RECORD_RULES).toBe(2)
     expect(variant(base)).toBe('на ходы · 9×9 · 3 клада · мины мало #2')
     expect(variantLabel('на ходы · 9×9 · 3 клада · мины мало #2')).toBe('на ходы · 9×9 · 3 клада · мины мало')
@@ -344,6 +363,8 @@ describe('общий счёт для «Статистики» (Р-25)', () => {
   const b = board(['T....', '.....', '..M..', '.....', '....T'])
   const setup: Setup = { mode: 'moves', cols: 5, rows: 5, treasures: 2, mines: 'few', helper: false }
   const won = digAll(b, [at(0, 0), at(2, 2), at(4, 4)]) // 3 раскопки, 1 подрыв
+  // Бонусов не найдено (Р-25 п. 4): ключи есть, нули
+  const NO_BONUS = { bonuses: 0, 'bonus:shovel': 0, 'bonus:detector': 0, 'bonus:compass': 0, 'bonus:heart': 0 }
 
   it('победа «на ходы» не хуже нормы: победа, норма, подрывы, подсказки; по варианту — победа и счёт', () => {
     const total = movesTotal(won, 1) // 3 + штраф + подсказка
@@ -354,6 +375,7 @@ describe('общий счёт для «Статистики» (Р-25)', () => {
       [TREASURE_COUNT.atPar]: 1,
       [TREASURE_COUNT.blasts]: 1,
       [TREASURE_COUNT.hints]: 1,
+      ...NO_BONUS,
       [TREASURE_COUNT.wins(v)]: 1,
       [TREASURE_COUNT.score(v)]: total,
     })
@@ -372,6 +394,7 @@ describe('общий счёт для «Статистики» (Р-25)', () => {
       atPar: 0,
       blasts: 1,
       hints: 0,
+      ...NO_BONUS,
       [`wins:${v}`]: 1,
       [`score:${v}`]: 42 + TREASURE_BLAST_SECONDS,
     })
@@ -380,9 +403,154 @@ describe('общий счёт для «Статистики» (Р-25)', () => {
   it('проигрыш и брошенная карта: победа 0, ключей варианта нет; подрывы и подсказки считаются', () => {
     const three = board(['T.M..', '.....', '..M..', '.....', 'M...T'])
     const lost = digAll(three, [at(2, 0), at(2, 2), at(0, 4)])
-    expect(treasureCounts(setup, lost, 2, 10, 0)).toEqual({ won: 0, wonMoves: 0, atPar: 0, blasts: 3, hints: 2 })
+    expect(treasureCounts(setup, lost, 2, 10, 0)).toEqual({ won: 0, wonMoves: 0, atPar: 0, blasts: 3, hints: 2, ...NO_BONUS })
     const left = digAll(b, [at(1, 1)]) // партия идёт — «Новая карта»
-    expect(treasureCounts(setup, left, 0, null, 0)).toEqual({ won: 0, wonMoves: 0, atPar: 0, blasts: 0, hints: 0 })
+    expect(treasureCounts(setup, left, 0, null, 0)).toEqual({ won: 0, wonMoves: 0, atPar: 0, blasts: 0, hints: 0, ...NO_BONUS })
+  })
+
+  it('бонусы (Р-25 п. 4): найдено всего и по видам; ненайденные не считаются; обезвреженная мина — не подрыв', () => {
+    const map = board(['T.S..', 'H....', '..M..', '..D..', 'C...T'])
+    const r = useShovel(digAll(map, [at(2, 0), at(0, 1), at(0, 4)]))!
+    const played = dig(r, at(2, 2))! // мина под лопатой
+    const counts = treasureCounts(setup, played, 0, null, 0)
+    expect(counts).toMatchObject({ blasts: 0, bonuses: 3, 'bonus:shovel': 1, 'bonus:heart': 1, 'bonus:compass': 1, 'bonus:detector': 0 })
+    expect(TREASURE_COUNT.bonus('detector')).toBe('bonus:detector')
+  })
+})
+
+describe('бонусы (Р-23 п. 3)', () => {
+  // Клады (0, 0) и (4, 4); мины (2, 2) и (4, 2); бонусы: лопата (2, 0), сердце (0, 1), миноискатель (2, 3), компас (0, 4)
+  const map = board(['T.S..', 'H....', '..M.M', '..D..', 'C...T'])
+
+  it('до раскопки бонус не найден; раскопанная клетка бонуса — обычная подсказка (золото, «мин рядом» или пусто)', () => {
+    const r = digAll(map, [at(1, 0)])
+    expect(foundBonuses(r)).toEqual([])
+    const dug = digAll(map, [at(2, 0), at(2, 3)])
+    expect(foundBonuses(dug).map((b) => b.kind)).toEqual(['shovel', 'detector'])
+    expect(hintAt(dug, at(2, 0))).toEqual({ kind: 'gold', n: 2 })
+    expect(hintAt(dug, at(2, 3))).toEqual({ kind: 'near', near: 1 })
+    expect(bonusAt(map, at(0, 4))).toEqual({ cell: at(0, 4), kind: 'compass' })
+    expect(bonusAt(map, at(1, 1))).toBeUndefined()
+  })
+
+  it('«Лопата»: только после находки и включения; ровно 3 раскопки защищены, мина обезврежена — ни жизни, ни штрафа', () => {
+    expect(TREASURE_SHOVEL_DIGS).toBe(3)
+    const before = digAll(map, [at(1, 0)])
+    expect(canUseShovel(before)).toBe(false)
+    expect(useShovel(before)).toBeNull()
+    const got = digAll(map, [at(2, 0)])
+    expect(canUseShovel(got)).toBe(true)
+    // Найдена, но не включена — мина взрывается
+    const raw = dig(got, at(2, 2))!
+    expect(blasts(raw)).toEqual([at(2, 2)])
+    expect(lives(raw)).toBe(TREASURE_LIVES - 1)
+    // Включена после 1 раскопки: защищены 2-я, 3-я, 4-я
+    const on = useShovel(got)!
+    expect(on.shovel).toBe(1)
+    expect(shovelLeft(on)).toBe(3)
+    expect(useShovel(on)).toBeNull() // второй раз — нельзя
+    const one = dig(on, at(2, 2))!
+    expect(defused(one)).toEqual([at(2, 2)])
+    expect(blasts(one)).toEqual([])
+    expect(lives(one)).toBe(TREASURE_LIVES)
+    expect(moves(one)).toBe(2) // сама раскопка — ход, штрафа нет
+    expect(hintAt(one, at(2, 2))).toEqual({ kind: 'defused' })
+    expect(shovelLeft(one)).toBe(2)
+    // Обезвреженная — для «мин рядом» мина как мина
+    const three = digAll(one, [at(1, 1), at(3, 1)])
+    expect(hintAt(three, at(1, 1))).toEqual({ kind: 'near', near: 1 })
+    expect(hintAt(three, at(3, 1))).toEqual({ kind: 'near', near: 2 })
+    expect(shovelLeft(three)).toBe(0)
+    // Четвёртая после включения — без защиты
+    const four = dig(three, at(4, 2))!
+    expect(blasts(four)).toEqual([at(4, 2)])
+    expect(defused(four)).toEqual([at(2, 2)])
+    expect(lives(four)).toBe(TREASURE_LIVES - 1)
+    expect(moves(four)).toBe(5 + TREASURE_BLAST_PENALTY)
+    expect(secondsTotal(four, 0, 0)).toBe(TREASURE_BLAST_SECONDS)
+  })
+
+  it('обезвреженная мина не считается подрывом: три мины под лопатой — партия идёт', () => {
+    const mined = board(['T.S..', '.....', 'MM.M.', '.....', '....T'])
+    const r = digAll(useShovel(digAll(mined, [at(2, 0)]))!, [at(0, 2), at(1, 2), at(3, 2)])
+    expect(defused(r)).toHaveLength(3)
+    expect(blasts(r)).toEqual([])
+    expect(lives(r)).toBe(TREASURE_LIVES)
+    expect(status(r)).toBe('play')
+  })
+
+  it('«Миноискатель»: только найденный, один раз; обводит ровно мины в 3×3 вокруг клетки (и моря); ход не тратится', () => {
+    expect(scan(digAll(map, [at(1, 0)]), at(3, 2))).toBeNull()
+    const got = digAll(map, [at(2, 3)])
+    expect(detectorsLeft(got)).toBe(1)
+    const r = scan(got, at(3, 2))!
+    expect(r.digs).toEqual(got.digs)
+    expect(moves(r)).toBe(moves(got))
+    expect(detectedMines(r)).toEqual([at(2, 2), at(4, 2)])
+    expect([...scanned(r)].sort((a, b) => a - b)).toEqual([at(2, 1), at(3, 1), at(4, 1), at(2, 2), at(3, 2), at(4, 2), at(2, 3), at(3, 3), at(4, 3)])
+    expect(detectorsLeft(r)).toBe(0)
+    expect(scan(r, at(0, 0))).toBeNull()
+    // Угол: только мины среди соседей
+    expect(detectedMines(scan(got, at(0, 0))!)).toEqual([])
+    expect(detectedMines(scan(got, at(1, 1))!)).toEqual([at(2, 2)])
+    expect(scan(got, 25)).toBeNull()
+    expect(scan(got, -1)).toBeNull()
+  })
+
+  it('«Компас»: стрелка к ближайшему ненайденному кладу; нашёлся — к следующему; все найдены — нет', () => {
+    const r = digAll(map, [at(0, 4)])
+    // (0, 4) → (4, 4): 4 шага, (0, 0): 4 шага — при равных первый по порядку клеток, клад (0, 0) — на севере
+    expect(compassAt(r, at(0, 4))).toBe('n')
+    const next = dig(r, at(0, 0))!
+    expect(compassAt(next, at(0, 4))).toBe('e')
+    const all = dig(next, at(4, 4))!
+    expect(compassAt(all, at(0, 4))).toBeNull()
+  })
+
+  it('стороны — восемь, север вверх карты', () => {
+    const c = at(2, 2)
+    expect([at(2, 0), at(4, 0), at(4, 2), at(4, 4), at(2, 4), at(0, 4), at(0, 2), at(0, 0)].map((t) => directionOf(c, t, 5))).toEqual([
+      'n',
+      'ne',
+      'e',
+      'se',
+      's',
+      'sw',
+      'w',
+      'nw',
+    ])
+    // Почти по горизонтали — восток, а не юго-восток
+    expect(directionOf(0, 9 * 1 + 8, 9)).toBe('e')
+    expect(directionOf(0, 9 * 3 + 4, 9)).toBe('se')
+  })
+
+  it('«Сердце»: +1 жизнь, не выше трёх; при полных — не пригодилось', () => {
+    const full = digAll(map, [at(0, 1)])
+    expect(lives(full)).toBe(TREASURE_LIVES)
+    expect(heartWasted(full, at(0, 1))).toBe(true)
+  })
+
+  it('порядок: подрыв → сердце — жизнь вернулась; сердце → подрыв — сердце пропало', () => {
+    const blastFirst = digAll(map, [at(2, 2), at(0, 1)])
+    expect(lives(blastFirst)).toBe(TREASURE_LIVES)
+    expect(heartWasted(blastFirst, at(0, 1))).toBe(false)
+    expect(blasts(blastFirst)).toEqual([at(2, 2)])
+    expect(moves(blastFirst)).toBe(2 + TREASURE_BLAST_PENALTY) // штраф ходов остаётся
+    const heartFirst = digAll(map, [at(0, 1), at(2, 2)])
+    expect(lives(heartFirst)).toBe(TREASURE_LIVES - 1)
+    expect(heartWasted(heartFirst, at(0, 1))).toBe(true)
+  })
+
+  it('с сердцем три подрыва не проигрыш; жизни кончились — проигрыш', () => {
+    const many = board(['T.M..', 'H....', '..M..', '.....', 'M..MT'])
+    const r = digAll(many, [at(2, 0), at(2, 2), at(0, 1), at(0, 4)])
+    expect(blasts(r)).toHaveLength(3)
+    expect(lives(r)).toBe(1)
+    expect(status(r)).toBe('play')
+    const end = dig(r, at(3, 4))!
+    expect(lives(end)).toBe(0)
+    expect(status(end)).toBe('lost')
+    expect(canDig(end, at(1, 1))).toBe(false)
   })
 })
 

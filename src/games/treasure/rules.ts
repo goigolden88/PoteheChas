@@ -4,8 +4,9 @@
 // |dx| + |dy| до ближайшего ненайденного клада, море не мешает) или пусто — по узору карты. Клад — сундук,
 // с маленьким красным K, если рядом мины. Нашёлся клад — «до клада» прежних раскопок считаются по оставшимся.
 // Подрыв — минус жизнь и штраф ходов; жизни кончились — партия проиграна. Все клады найдены — победа.
-// Карту (архипелаг с причалами, клады, узор подсказок, мины) строит src/games/treasure/island.ts, здесь она дана.
+// Карту (архипелаг с причалами, клады, бонусы, узор подсказок, мины) строит src/games/treasure/island.ts, здесь она дана.
 // Р-22: выбор карты (режим, размер, клады, мины, «Помощник»), счёт «на время», цена подсказки, пометки.
+// Р-23 п. 3: бонусы в клетках — «Лопата», «Миноискатель» (в запас, включает игрок), «Компас», «Сердце» (сразу).
 import {
   TREASURE_BIG_CELLS,
   TREASURE_BLAST_PENALTY,
@@ -21,7 +22,14 @@ import {
   TREASURE_MINES_MANY_BIG,
   TREASURE_PER_LAND,
   TREASURE_RECORD_RULES,
+  TREASURE_SHOVEL_DIGS,
 } from './config'
+
+// Бонусы (Р-23 п. 3): «Лопата», «Миноискатель», «Компас», «Сердце»
+export type BonusKind = 'shovel' | 'detector' | 'compass' | 'heart'
+export const BONUS_KINDS: readonly BonusKind[] = ['shovel', 'detector', 'compass', 'heart']
+// Бонус в клетке: суша, не клад, мин в ней нет; до раскопки клетка выглядит как обычная суша
+export type Bonus = { cell: number; kind: BonusKind }
 
 export type Board = {
   cols: number
@@ -29,13 +37,16 @@ export type Board = {
   land: boolean[] // суша — true, море — false; длина cols × rows
   treasures: number[] // клетки кладов
   piers: number[] // причалы — по одному на остров (Р-23 п. 2): видны до первой раскопки, вокруг мин нет; клада нет
+  bonuses: Bonus[] // бонусы (Р-23 п. 3) — от зерна карты, до первой раскопки; по порядку клеток
   gold: boolean[] // узор подсказок: клетка без мин рядом — «до клада» (true) или пусто (false)
   silent: boolean[] // узор подсказок: клетка у мины — пусто (true, немая) или «мин рядом» (false)
   mines: number[] // клетки мин (раскладываются после первой раскопки)
 }
 
-// Партия: карта и раскопки по порядку (первая — первая раскопка)
-export type Round = { board: Board; digs: number[] }
+// Партия: карта и раскопки по порядку (первая — первая раскопка). Бонусы (Р-23 п. 3): shovel — после какой по счёту
+// раскопки включена «Лопата» (защищены TREASURE_SHOVEL_DIGS следующих; нет — не включена), scans — клетки,
+// выбранные «Миноискателем», по порядку. Остальное выводится из карты и раскопок
+export type Round = { board: Board; digs: number[]; shovel?: number | null; scans?: number[] }
 
 export type Status = 'play' | 'won' | 'lost'
 
@@ -59,24 +70,150 @@ export function found(round: Round): number[] {
   return round.digs.filter((c) => round.board.treasures.includes(c))
 }
 
-// Подорванные мины — раскопанные клетки мин
+// Раскопка номер i (с нуля) защищена «Лопатой»: лопата включена после shovel раскопок — защищены следующие
+// TREASURE_SHOVEL_DIGS
+function shielded(round: Round, i: number): boolean {
+  const { shovel } = round
+  return shovel !== undefined && shovel !== null && i >= shovel && i < shovel + TREASURE_SHOVEL_DIGS
+}
+
+// Обезвреженные мины (Р-23 п. 3) — раскопанные «Лопатой» клетки мин: не подрыв, жизнь и штраф не уходят;
+// для «мин рядом» — мина как мина
+export function defused(round: Round): number[] {
+  const mines = new Set(round.board.mines)
+  return round.digs.filter((c, i) => mines.has(c) && shielded(round, i))
+}
+
+// Подорванные мины — раскопанные клетки мин без защиты «Лопаты»
 export function blasts(round: Round): number[] {
-  return round.digs.filter((c) => round.board.mines.includes(c))
+  const mines = new Set(round.board.mines)
+  return round.digs.filter((c, i) => mines.has(c) && !shielded(round, i))
+}
+
+// Бонус в клетке; нет — undefined
+export function bonusAt(board: Board, cell: number): Bonus | undefined {
+  return board.bonuses.find((b) => b.cell === cell)
+}
+
+// Найденные бонусы — раскопанные клетки бонусов, по порядку раскопок
+export function foundBonuses(round: Round): Bonus[] {
+  return round.digs.flatMap((c) => {
+    const b = bonusAt(round.board, c)
+    return b ? [b] : []
+  })
+}
+
+// Жизни по порядку раскопок (Р-23 п. 3): подрыв — минус жизнь, «Сердце» — плюс, но не выше TREASURE_LIVES
+// (сердце после подрыва вернёт жизнь, до — пропадёт); жизни кончились — дальше не считается.
+// wasted — клетки сердец, найденных при полных жизнях
+function lifeTrack(round: Round): { left: number; wasted: number[] } {
+  const mines = new Set(round.board.mines)
+  let left = TREASURE_LIVES
+  const wasted: number[] = []
+  round.digs.forEach((c, i) => {
+    if (left === 0) return
+    if (mines.has(c)) {
+      if (!shielded(round, i)) left--
+    } else if (bonusAt(round.board, c)?.kind === 'heart') {
+      if (left === TREASURE_LIVES) wasted.push(c)
+      else left++
+    }
+  })
+  return { left, wasted }
 }
 
 export function lives(round: Round): number {
-  return Math.max(0, TREASURE_LIVES - blasts(round).length)
+  return lifeTrack(round).left
 }
 
-// Ходов = раскопки + штрафы за подрывы
+// «Сердце» в клетке найдено при полных жизнях — не пригодилось
+export function heartWasted(round: Round, cell: number): boolean {
+  return lifeTrack(round).wasted.includes(cell)
+}
+
+// Ходов = раскопки + штрафы за подрывы (обезвреженная мина — не подрыв)
 export function moves(round: Round): number {
   return round.digs.length + TREASURE_BLAST_PENALTY * blasts(round).length
 }
 
 export function status(round: Round): Status {
-  if (blasts(round).length >= TREASURE_LIVES) return 'lost'
+  if (lives(round) === 0) return 'lost'
   if (found(round).length === round.board.treasures.length) return 'won'
   return 'play'
+}
+
+// ─── Бонусы в запасе: «Лопата», «Миноискатель» (Р-23 п. 3) ──────────────────────────────────────
+
+// «Лопата» в запасе: найдена, ещё не включена, партия идёт
+export function canUseShovel(round: Round): boolean {
+  return (round.shovel ?? null) === null && status(round) === 'play' && foundBonuses(round).some((b) => b.kind === 'shovel')
+}
+
+// Включить «Лопату»: защищены следующие TREASURE_SHOVEL_DIGS раскопок; нельзя — null
+export function useShovel(round: Round): Round | null {
+  return canUseShovel(round) ? { ...round, shovel: round.digs.length } : null
+}
+
+// Сколько раскопок ещё защищено (0 — лопата не включена или кончилась)
+export function shovelLeft(round: Round): number {
+  const { shovel } = round
+  if (shovel === undefined || shovel === null) return 0
+  return Math.max(0, Math.min(TREASURE_SHOVEL_DIGS, shovel + TREASURE_SHOVEL_DIGS - round.digs.length))
+}
+
+// «Миноискателей» в запасе: найдено минус использовано
+export function detectorsLeft(round: Round): number {
+  if (status(round) !== 'play') return 0
+  return foundBonuses(round).filter((b) => b.kind === 'detector').length - (round.scans?.length ?? 0)
+}
+
+// «Миноискатель» на клетку карты (любую, и море): мины в ней и восьми соседних обведены до конца партии.
+// Ход не тратится; нет в запасе или клетка не на карте — null
+export function scan(round: Round, cell: number): Round | null {
+  const ok = detectorsLeft(round) > 0 && Number.isInteger(cell) && cell >= 0 && cell < round.board.land.length
+  return ok ? { ...round, scans: [...(round.scans ?? []), cell] } : null
+}
+
+// Клетки, проверенные «Миноискателем»: выбранные и их соседи
+export function scanned(round: Round): Set<number> {
+  const { cols, rows } = round.board
+  const out = new Set<number>()
+  for (const s of round.scans ?? []) for (const c of [s, ...around(s, cols, rows)]) out.add(c)
+  return out
+}
+
+// Мины, обведённые «Миноискателем», по порядку клеток
+export function detectedMines(round: Round): number[] {
+  const zone = scanned(round)
+  return round.board.mines.filter((m) => zone.has(m))
+}
+
+// ─── «Компас» (Р-23 п. 3) ────────────────────────────────────────────────────────────────────────
+
+// Восемь сторон: север — вверх карты
+export type Direction = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw'
+// По ходу часовой стрелки от востока: угол atan2(вниз, вправо) / 45°
+const DIRECTIONS: readonly Direction[] = ['e', 'se', 's', 'sw', 'w', 'nw', 'n', 'ne']
+
+// Сторона от клетки from к клетке to: ближайшая из восьми по углу (границы — 22,5°, у целых клеток на них не попасть)
+export function directionOf(from: number, to: number, cols: number): Direction {
+  const dx = (to % cols) - (from % cols)
+  const dy = Math.floor(to / cols) - Math.floor(from / cols)
+  const step = Math.round(Math.atan2(dy, dx) / (Math.PI / 4))
+  return DIRECTIONS[(step + 8) % 8]
+}
+
+// Стрелка «Компаса» в клетке: к ближайшему ненайденному кладу (мерой игры — |dx| + |dy|; при равных — первый по
+// порядку клеток); все найдены — null
+export function compassAt(round: Round, cell: number): Direction | null {
+  const got = found(round)
+  const { cols } = round.board
+  let best: number | null = null
+  for (const t of round.board.treasures) {
+    if (got.includes(t)) continue
+    if (best === null || distance(cell, t, cols) < distance(cell, best, cols)) best = t
+  }
+  return best === null ? null : directionOf(cell, best, cols)
 }
 
 // Можно ли копнуть: партия идёт, клетка на карте, суша, ещё не раскопана
@@ -89,7 +226,7 @@ export function canDig(round: Round, cell: number): boolean {
 
 // Копнуть; море, раскопанная клетка, конец партии — null (ход не тратится)
 export function dig(round: Round, cell: number): Round | null {
-  return canDig(round, cell) ? { board: round.board, digs: [...round.digs, cell] } : null
+  return canDig(round, cell) ? { ...round, digs: [...round.digs, cell] } : null
 }
 
 // Клады, по которым считаются числа: ненайденные. Все найдены — числа остаются как до последней находки
@@ -129,13 +266,14 @@ export function minesNear(board: Board, cell: number, mines: ReadonlySet<number>
 }
 
 // Что показывает раскопанная клетка (Р-23) — одно:
-// - mine — подрыв;
+// - mine — подрыв; defused — мина, обезвреженная «Лопатой» (Р-23 п. 3);
 // - chest — клад; near — мин рядом (0 — числа нет: рядом мин нет; немым сундук не бывает);
 // - near — «мин рядом: K», K ≥ 1;
 // - gold — «до клада N» (мин рядом нет — у мины золота не бывает);
 // - empty — пусто, подсказки нет: немая клетка у мины или клетка без мин рядом не из золотых
 export type Hint =
   | { kind: 'mine' }
+  | { kind: 'defused' }
   | { kind: 'chest'; near: number }
   | { kind: 'near'; near: number }
   | { kind: 'gold'; n: number }
@@ -153,8 +291,9 @@ export function hintsOf(round: Round, cells: readonly number[] = round.digs): { 
   const mines = new Set(board.mines)
   const treasures = new Set(board.treasures)
   const counted = countedTreasures(round)
+  const safe = new Set(defused(round))
   return cells.map((cell): { cell: number; hint: Hint } => {
-    if (mines.has(cell)) return { cell, hint: { kind: 'mine' } }
+    if (mines.has(cell)) return { cell, hint: { kind: safe.has(cell) ? 'defused' : 'mine' } }
     const near = minesNear(board, cell, mines)
     if (treasures.has(cell)) return { cell, hint: { kind: 'chest', near } }
     if (near > 0) return { cell, hint: board.silent[cell] ? { kind: 'empty' } : { kind: 'near', near } }
@@ -172,7 +311,7 @@ export function goldAt(round: Round, cell: number): number | null {
 // «мин рядом» от находок не меняется
 export function changed(round: Round): number[] {
   if (round.digs.length < 2) return []
-  const before: Round = { board: round.board, digs: round.digs.slice(0, -1) }
+  const before: Round = { ...round, digs: round.digs.slice(0, -1) }
   const gold = (r: Round) => hintsOf(r, before.digs).map(({ hint }) => (hint.kind === 'gold' ? hint.n : null))
   const was = gold(before)
   const now = gold(round)
@@ -218,13 +357,16 @@ export function variant(setup: Setup): string {
 
 // Ключи общего счёта «Кладоискателя» в counts итога (Р-25; запись 'stats:treasure', суммы за партии):
 // won — победа 1, иначе 0; wonMoves — побед «на ходы»; atPar — из них не хуже нормы; blasts — подрывов;
-// hints — подсказок; по варианту рекорда (variant, с меткой правил) — побед и сумма их счёта (ходы или секунды)
+// hints — подсказок; bonuses — найдено бонусов, по видам — bonus:<вид> (Р-25 п. 4); по варианту рекорда (variant,
+// с меткой правил) — побед и сумма их счёта (ходы или секунды)
 export const TREASURE_COUNT = {
   won: 'won',
   wonMoves: 'wonMoves',
   atPar: 'atPar',
   blasts: 'blasts',
   hints: 'hints',
+  bonuses: 'bonuses',
+  bonus: (kind: BonusKind) => `bonus:${kind}`,
   wins: (v: string) => `wins:${v}`,
   score: (v: string) => `score:${v}`,
 } as const
@@ -243,6 +385,9 @@ export function treasureCounts(setup: Setup, round: Round, hints: number, par: n
     [K.blasts]: blasts(round).length,
     [K.hints]: hints,
   }
+  const bonuses = foundBonuses(round)
+  counts[K.bonuses] = bonuses.length
+  for (const kind of BONUS_KINDS) counts[K.bonus(kind)] = bonuses.filter((b) => b.kind === kind).length
   if (won) {
     const v = variant(setup)
     counts[K.wins(v)] = 1

@@ -2,7 +2,7 @@
 // подсказки раскопок, первая раскопка), раскладок кладов и мин не перебирает и узора нераскопанных клеток не знает. Его
 // счёт — «норма» карты; им же генератор проверяет карту (src/games/treasure/island.ts): пройти, ни разу не
 // копнув клетку, где мина возможна.
-import { around, blasts, dig, distance, found, hintsOf, status, type Board, type Round } from './rules'
+import { around, blasts, defused, detectedMines, dig, distance, found, hintsOf, scanned, status, type Board, type Round } from './rules'
 
 // Что известно по раскопкам: где клад ещё возможен, где точно, где мина возможна
 export type Knowledge = {
@@ -31,14 +31,16 @@ export function safeZone(board: Pick<Board, 'cols' | 'rows' | 'piers'>, first: n
 // - мины точно нет: в зоне первой раскопки и у причалов (safeZone), где клад точно, среди соседей золотой клетки (у мины золота не
 //   бывает); у «мин рядом: K» (и у сундука: без числа — K = 0) — если K мин среди соседей уже известны
 //   (подорваны или выведены), остальные соседи чисты; если неизвестных соседей ровно K минус известные — все
-//   они мины. Правила — до неподвижной точки. Пустая клетка о минах не говорит ничего (может быть немой у мины)
+//   они мины. Правила — до неподвижной точки. Пустая клетка о минах не говорит ничего (может быть немой у мины).
+// Бонусы (Р-23 п. 3): обезвреженная «Лопатой» мина — известная мина, как подорванная; «Миноискатель» — мины в
+// выбранной клетке и восьми соседних известны, остальные эти клетки чисты. Клетка бонуса — обычная суша
 export function knowledge(round: Round): Knowledge {
   const { board, digs } = round
   const { cols, rows, land } = board
-  const exploded = new Set(blasts(round))
+  const exploded = new Set([...blasts(round), ...defused(round)])
   const dug = new Set(digs)
   const open = (c: number) => land[c] && !dug.has(c)
-  const shown = hintsOf(round).filter((p) => p.hint.kind !== 'mine')
+  const shown = hintsOf(round).filter((p) => p.hint.kind !== 'mine' && p.hint.kind !== 'defused')
   const golds = shown.flatMap((p) => (p.hint.kind === 'gold' ? [{ cell: p.cell, n: p.hint.n }] : []))
 
   // Все клады найдены — искать нечего (числа тогда не пересчитываются и о кладах не говорят)
@@ -57,6 +59,11 @@ export function knowledge(round: Round): Knowledge {
   for (const c of dug) if (!exploded.has(c)) clean.add(c)
   for (const p of golds) for (const c of around(p.cell, cols, rows)) clean.add(c)
   const mines = new Set(exploded)
+  const detected = new Set(detectedMines(round))
+  for (const c of scanned(round)) {
+    if (detected.has(c)) mines.add(c)
+    else clean.add(c)
+  }
   const counts = shown.flatMap((p) =>
     p.hint.kind === 'near' || p.hint.kind === 'chest' ? [{ near: p.hint.near, cells: around(p.cell, cols, rows).filter((c) => land[c]) }] : [],
   )

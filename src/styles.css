@@ -70,6 +70,12 @@
   /* Причал (Р-23 п. 2): доски и сваи */
   --tr-pier: #d9a86a;
   --tr-pier-edge: #3a240d;
+  /* Бонусы (Р-23 п. 3): значок на раскопке, кольцо «Миноискателя» на суше, «обезврежена» */
+  --tr-bonus: #0b5d73;
+  --tr-bonus-hi: #bfe8f2;
+  --tr-scan: #5fd8ff;
+  --tr-safe: #1f7a3a;
+  --on-tr-safe: #ffffff;
   /* Отзыв: «Спасибо, отправлено» */
   --sent: #3ecf7a;
   color-scheme: dark;
@@ -139,6 +145,11 @@
   --tr-flag: #ff6b5e;
   --tr-pier: #d9a86a;
   --tr-pier-edge: #3a240d;
+  --tr-bonus: #0b5d73;
+  --tr-bonus-hi: #bfe8f2;
+  --tr-scan: #5fd8ff;
+  --tr-safe: #1f7a3a;
+  --on-tr-safe: #ffffff;
   --sent: #3ecf7a;
   color-scheme: dark;
 }
@@ -201,6 +212,11 @@
   --tr-flag: #c0392b;
   --tr-pier: #f3d29a;
   --tr-pier-edge: #4a2c0c;
+  --tr-bonus: #0a5468;
+  --tr-bonus-hi: #c9ecf5;
+  --tr-scan: #0b3d91;
+  --tr-safe: #1d6b34;
+  --on-tr-safe: #ffffff;
   --sent: #147a3a;
   color-scheme: light;
 }
@@ -1596,6 +1612,98 @@ button.chip.picked {
 .tr-cell.land.hinted {
   outline: 3px solid var(--tr-hint);
   outline-offset: -3px;
+}
+
+/* Бонусы (Р-23 п. 3). Значок бонуса — маленький, в правом нижнем углу раскопки (левый верхний — мина «мин рядом»,
+   правый верхний — красное число сундука); подсказка клетки остаётся крупной */
+.tr-bonus {
+  position: absolute;
+  right: 4%;
+  bottom: 4%;
+  width: 40%;
+  height: 40%;
+  fill: none;
+  stroke: var(--tr-bonus);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tr-bonus .tr-bonus-fill {
+  fill: var(--tr-bonus-hi);
+  stroke: var(--tr-bonus);
+  stroke-width: 1.8;
+}
+
+.tr-bonus .tr-bonus-line {
+  stroke-width: 3;
+}
+
+.tr-bonus .tr-bonus-ring {
+  stroke-width: 2.8;
+}
+
+.tr-bonus .tr-bonus-dot {
+  fill: var(--tr-bonus);
+  stroke: none;
+}
+
+.tr-bonus .tr-bonus-needle {
+  fill: var(--tr-red);
+  stroke: none;
+}
+
+.tr-bonus .tr-bonus-tail {
+  fill: var(--tr-bonus);
+  stroke: none;
+}
+
+.tr-bonus .tr-bonus-heart {
+  fill: var(--tr-red);
+  stroke: var(--tr-red);
+  stroke-width: 1.5;
+}
+
+/* Мина под «Лопатой» — на светлой раскопке (не красной), с галочкой «обезврежена» в правом верхнем углу */
+.tr-cell.dug.defused {
+  background: var(--tr-dug);
+}
+
+.tr-defused-mark {
+  position: absolute;
+  top: 4%;
+  right: 4%;
+  width: 42%;
+  height: 42%;
+  fill: none;
+  stroke: var(--on-tr-safe);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tr-defused-mark circle {
+  fill: var(--tr-safe);
+  stroke: none;
+}
+
+/* «Миноискатель»: найденная мина на нераскопанной суше — значком в сплошном кольце */
+.tr-cell.land.detected {
+  box-shadow: inset 0 0 0 3px var(--tr-scan);
+}
+
+/* Выбор клетки «Миноискателем» — карта обведена кольцом того же цвета */
+.tr-map.scanning {
+  outline: 3px solid var(--tr-scan);
+  outline-offset: 2px;
+}
+
+/* Направление «Компаса» под картой — по строке на компас */
+.tr-compass-note {
+  display: grid;
+  gap: 2px;
+  margin: 6px 0 0;
+  font-weight: 600;
 }
 
 /* Пометки: «Тут нет» — крестик, «Возможно тут» — вопрос, «Мина» — флажок */
