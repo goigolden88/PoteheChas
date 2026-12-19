@@ -720,6 +720,71 @@ button.chip {
   }
 }
 
+/* «Журнал» блэкджека (Р-24 п. 4): окно поверх экрана, список прокручивается внутри */
+.bj-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--tip-bg);
+}
+
+.bj-modal-card {
+  width: min(100%, 32rem);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  margin: 0;
+}
+
+.bj-modal-card h2 {
+  margin-top: 0;
+}
+
+.bj-journal {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Строка раунда — кнопка во всю ширину, текст переносится по словам */
+.bj-journal-row {
+  width: 100%;
+  padding: 8px 12px;
+  text-align: left;
+  background: transparent;
+  border: 2px solid var(--line);
+}
+
+.bj-journal-row[aria-expanded='true'] {
+  border-color: var(--gold);
+}
+
+.bj-journal-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 8px;
+  padding: 8px 0 4px;
+}
+
+.bj-journal-hand {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.bj-journal-hand .bj-value {
+  margin: 0 0 4px;
+}
+
+.bj-journal-hand .bj-bet {
+  margin-top: 4px;
+}
+
 /* Выбранный номинал (рулетка): сплошной край и подсветка */
 button.chip.picked {
   border-style: solid;

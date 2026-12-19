@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { gameById, GAMES } from './games'
 import { localDay, parseStats, recordGame, statsKey } from './games/stats'
-import { parseSaved, type GameModule, type GameResult, type SavedGame } from './games/types'
+import { sessionKey } from './games/session'
+import { journalKey, parseSaved, type GameModule, type GameResult, type SavedGame } from './games/types'
 import { GameHost } from './screens/GameHost'
 import { Home, SETTINGS, STATS } from './screens/Home'
 import { Settings } from './screens/Settings'
@@ -124,7 +125,7 @@ export function App() {
       return { batch: { put: { [gameKey(id)]: saved } }, next: { ...d, games: { ...d.games, [id]: saved } } }
     })
 
-  // Итог: кошелёк, статистика и удаление партии — одной транзакцией
+  // Итог: кошелёк, статистика, записи игры (сессия, журнал — Р-24) и удаление партии — одной транзакцией
   const finish = (game: GameModule) => (result: GameResult) =>
     commit(async (d) => {
       const wallet = settle(d.wallet, result.walletDelta)
@@ -133,10 +134,10 @@ export function App() {
       const stats = recordGame(prev, game, d.games[game.id]?.stake ?? 0, result, localDay(new Date()))
       const games = { ...d.games }
       delete games[game.id]
-      return {
-        batch: { put: { [WALLET_KEY]: wallet, [statsKey(game.id)]: stats }, delete: [gameKey(game.id)] },
-        next: { wallet, games },
-      }
+      const put: Record<string, unknown> = { [WALLET_KEY]: wallet, [statsKey(game.id)]: stats }
+      if (result.records?.session !== undefined) put[sessionKey(game.id)] = result.records.session
+      if (result.records?.journal !== undefined) put[journalKey(game.id)] = result.records.journal
+      return { batch: { put, delete: [gameKey(game.id)] }, next: { wallet, games } }
     })
 
   function open(id: string) {

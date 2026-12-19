@@ -973,6 +973,27 @@ async function blackjack(cdp: Cdp, size: Size): Promise<void> {
     await finishRound(d, await oneStake(d, before, 100))
     await d.reducedMotion(false)
   })
+  await screen('Блэкджек — «Сессия» после двух раундов', size, async () => {
+    await bjSessionMatches(d, 2)
+    await d.measure()
+    await d.shot('night-13-blackjack-sessiya')
+  })
+  await screen('Блэкджек — «Журнал» после двух раундов, «Назад» телефона', size, async () => {
+    await d.click('Журнал')
+    await d.waitFor('.bj-modal')
+    const rows = await d.eval<number>(`document.querySelectorAll('.bj-journal-row').length`)
+    if (rows !== 2) throw new Error(`в «Журнале» ${rows} раундов, а не 2`)
+    const journal = await getRecord<unknown[] | null>(d, 'journal:blackjack')
+    if (journal?.length !== 2) throw new Error(`в записи журнала ${journal?.length} раундов, а не 2`)
+    await d.measure()
+    // «Назад» телефона закрывает журнал, а не экран
+    await d.eval('history.back()')
+    await waitTrue(d, `!document.querySelector('.bj-modal')`, '«Назад» закрыл «Журнал»')
+    await sleep(300)
+    if (!(await d.eval<boolean>(`location.hash === '#blackjack' && document.body.innerText.includes('Сессия')`))) {
+      throw new Error('«Назад» из «Журнала» ушёл с экрана блэкджека')
+    }
+  })
   await screen('Блэкджек — галочка «Анимации» снята', size, async () => {
     await d.click('← Игры')
     await d.waitText('Кладоискатель')
@@ -1020,6 +1041,97 @@ async function blackjack(cdp: Cdp, size: Size): Promise<void> {
     await d.click('Хватит')
     await d.waitText('Новая ставка')
   })
+  // Четыре раунда: два, без «Анимаций», разделение (его ставки сняты записью партии, кошелёк без них — итог по
+  // сессии сверяем с записью, а не с кошельком)
+  await screen('Блэкджек — «Журнал»: раскрытый раунд с разделением', size, async () => {
+    await d.waitText('Раундов: 4')
+    for (const [id, label] of THEMES) {
+      if (id !== 'night') {
+        await d.click('← Игры')
+        await d.waitText('Кладоискатель')
+        await pickTheme(d, id, label)
+        await openTile(d, 'Блэкджек')
+        await d.waitText('Раундов: 4')
+        await d.shot(`${id}-13-blackjack-sessiya`)
+      }
+      await openSplitInJournal(d)
+      await d.measure()
+      await d.shot(`${id}-14-blackjack-zhurnal`)
+      await d.click('Назад')
+      await waitTrue(d, `!document.querySelector('.bj-modal')`, 'кнопка «Назад» закрыла «Журнал»')
+    }
+  })
+  await screen('Блэкджек — «Начать заново»', size, async () => {
+    const before = await getRecord<BjSessionRecord>(d, 'session:blackjack')
+    await sleep(20) // новая сессия — с нового мига
+    await d.click('Начать заново')
+    await d.waitText('Сессия только началась')
+    const after = await getRecord<BjSessionRecord>(d, 'session:blackjack')
+    if (!after || after.data.rounds !== 0 || after.start <= (before?.start ?? 0)) {
+      throw new Error(`после «Начать заново» запись сессии ${JSON.stringify(after)}`)
+    }
+    // Журнал не стирается
+    const journal = await getRecord<unknown[] | null>(d, 'journal:blackjack')
+    if (journal?.length !== 4) throw new Error(`после «Начать заново» в журнале ${journal?.length} раундов, а не 4`)
+    await d.measure()
+    await d.shot('day-15-blackjack-zanovo') // гамма — последняя из прохода по гаммам
+  })
+  await screen('Блэкджек — сессия старше 2 ч при открытии пустая', size, async () => {
+    const data = { rounds: 3, wins: 2, losses: 1, pushes: 0, blackjacks: 0, net: 100, streak: 0, bestStreak: 2 }
+    const hour = 60 * 60 * 1000
+    // Час назад — сессия идёт
+    await putRecord(d, 'session:blackjack', { start: Date.now() - 2 * hour, last: Date.now() - hour, data })
+    await d.reload()
+    await d.waitText('Раундов: 3')
+    // Больше 2 ч назад — пустая
+    await putRecord(d, 'session:blackjack', { start: Date.now() - 4 * hour, last: Date.now() - 2 * hour - 60_000, data })
+    await d.reload()
+    await d.waitText('Сессия только началась')
+    if (await d.eval<boolean>(`document.body.innerText.includes('Раундов: 3')`)) throw new Error('сессия старше 2 ч показана')
+  })
+}
+
+type BjSessionRecord = {
+  start: number
+  last: number
+  data: { rounds: number; wins: number; losses: number; pushes: number; blackjacks: number; net: number; bestStreak: number }
+} | null
+
+// Карточка «Сессия» после rounds раундов сходится с кошельком (старт 1 000, пополнений не было) и с записью сессии
+async function bjSessionMatches(d: Device, rounds: number): Promise<void> {
+  await d.waitText(`Раундов: ${rounds}`)
+  const wallet = await getRecord<{ balance: number }>(d, 'wallet')
+  const session = await getRecord<BjSessionRecord>(d, 'session:blackjack')
+  if (!session) throw new Error('нет записи session:blackjack')
+  const { data } = session
+  const net = wallet.balance - 1000
+  if (data.rounds !== rounds || data.wins + data.losses + data.pushes !== rounds || data.net !== net) {
+    throw new Error(`сессия ${JSON.stringify(data)} не сходится с кошельком ${wallet.balance}`)
+  }
+  const signed = net > 0 ? `+${chips(net)}` : net < 0 ? `−${chips(-net)}` : '0'
+  const card = await d.eval<string>(`document.querySelector('.bj-session').innerText.replace(/\\s+/g, ' ')`)
+  const want = [
+    `Раундов: ${rounds} · победы ${data.wins} · поражения ${data.losses} · ничьи ${data.pushes}`,
+    `Блэкджеков: ${data.blackjacks} · итог: ${signed} · лучшая серия: ${data.bestStreak}`,
+  ]
+  for (const line of want) if (!card.includes(line.replace(/\s+/g, ' '))) throw new Error(`в карточке «Сессия» нет «${line}»: ${card}`)
+}
+
+// Открыть «Журнал» и раскрыть первый раунд — раздачу с разделением: дилер и обе руки
+async function openSplitInJournal(d: Device): Promise<void> {
+  await d.click('Журнал')
+  await d.waitFor('.bj-modal')
+  const rows = await d.eval<string[]>(`[...document.querySelectorAll('.bj-journal-row')].map((r) => r.innerText)`)
+  if (rows.length !== 4) throw new Error(`в «Журнале» ${rows.length} раундов, а не 4`)
+  if (!rows[0].includes('Ставка 200') || !rows[0].includes('разделение')) throw new Error(`первый раунд не разделение: ${rows[0]}`)
+  await tap(d, '.bj-journal-row')
+  await d.waitFor('.bj-journal-detail')
+  const detail = await d.eval<string>(`document.querySelector('.bj-journal-detail').innerText`)
+  for (const text of ['Дилер:', 'Рука 1: 12', 'Рука 2: 16', 'Ставка 100']) {
+    if (!detail.includes(text)) throw new Error(`в раскрытом раунде нет «${text}»: ${detail}`)
+  }
+  const cards = await d.eval<number>(`document.querySelectorAll('.bj-journal-detail .playing-card.small').length`)
+  if (cards < 12) throw new Error(`в раскрытом раунде ${cards} карт, а не 10 у рук и 2+ у дилера`)
 }
 
 // Число фишек, как на экране: «1 800» с неразрывным пробелом (src/wallet.ts, formatChips)
@@ -2395,7 +2507,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'blackjack',
     about:
-      'блэкджек: ставка (фишка летит), «Сдать» двойным касанием (карты летят), перезагрузка, «Хватит», итог, «Повторить ставку» при «Уменьшить движение», без «Анимаций», две руки после разделения',
+      'блэкджек: ставка (фишка летит), «Сдать» двойным касанием (карты летят), перезагрузка, «Хватит», итог, «Повторить ставку» при «Уменьшить движение», «Сессия» и «Журнал» после двух раундов, без «Анимаций», две руки после разделения, «Журнал» с раскрытым разделением в трёх гаммах, «Начать заново», сессия старше 2 ч',
     run: blackjack,
   },
   {

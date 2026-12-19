@@ -24,7 +24,15 @@ export type GameResult = {
   // Общий счёт для «Статистики» (Р-25): целые (бывают минусом), ключи латиницей — свои у каждой игры;
   // прибавляются к counts записи 'stats:<id>'. Нет — партия в счёт не идёт
   counts?: Record<string, number>
+  // Записи игры (Р-24): главная кладёт их той же транзакцией, что кошелёк и статистику, — 'session:<id>' и
+  // 'journal:<id>'; что внутри — считает модуль (главная не разбирает). Не сохранилось — ни одна не записана
+  records?: GameRecords
 }
+
+export type GameRecords = { session?: unknown; journal?: unknown }
+
+// Ключ «Журнала» игры — последних раундов (у блэкджека, Р-24 п. 4); ключ сессии — sessionKey (session.ts)
+export const journalKey = (id: string) => `journal:${id}`
 
 // Что экран игры получает от главной. В хранилище кошелька экран сам не пишет
 export type GameScreenProps = {
