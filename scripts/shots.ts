@@ -17,7 +17,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build, preview } from 'vite'
-import { ANIM_ZERO_BURSTS, ANIM_ZERO_SPARKS, FEEDBACK_URL } from '../src/config.ts'
+import { ANIM_COIN_TOSS, ANIM_ZERO_BURSTS, ANIM_ZERO_SPARKS, FEEDBACK_URL } from '../src/config.ts'
 import { hourglassIcon } from './icons.ts'
 
 const OUT = 'shots'
@@ -623,7 +623,7 @@ async function feedback(cdp: Cdp, size: Size): Promise<void> {
 }
 
 // Партия «Монетки» в хранилище: серия, брошена ли монета; окончено партий; кошелёк
-type CoinRecord = { stake: number; state: { bet: number; pot?: number; streak?: number; toss?: unknown } } | null
+type CoinRecord = { stake: number; state: { bet: number; pot?: number; streak?: number; log?: ('heads' | 'tails' | 'edge')[]; toss?: unknown } } | null
 
 async function coinNow(d: Device): Promise<{ game: CoinRecord; streak: number; toss: boolean; played: number; balance: number }> {
   const game = await getRecord<CoinRecord>(d, 'game:coin')
@@ -660,7 +660,9 @@ async function coinOneScreen(d: Device): Promise<void> {
 
 // «Монетка» (Р-18): выбор 50 → «Орёл» одним касанием (ставка снята один раз, бросок показан) → брошенная монета
 // в записи (угадана) и перезагрузка — тот же итог без нового броска, «На кону» → «Назад» (пометка на плитке) →
-// «Рискнуть ещё» → «Забрать» (кошелёк сходится, рекорд серии) → старая запись { bet } до Р-18 открывается
+// «Рискнуть ещё» → «Забрать» (кошелёк сходится, рекорд серии) → старая запись { bet } до Р-18 открывается →
+// ребро записью партии (Р-24 п. 2) в трёх гаммах с карточкой «Сессия» → «Забрать» (сессия = счёт «Статистики»)
+// → «Начать заново»; затем ребро на глазах своим устройством (coinEdge)
 async function coin(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Монетка — ставка', size, async () => {
@@ -701,7 +703,7 @@ async function coin(cdp: Cdp, size: Size): Promise<void> {
     await d.waitText('Серия: 2')
     await d.waitText('Фишки: 950')
     const now = await coinNow(d)
-    if (JSON.stringify(now.game?.state) !== JSON.stringify({ bet: 50, pot: 200, streak: 2 })) {
+    if (JSON.stringify(now.game?.state) !== JSON.stringify({ bet: 50, pot: 200, streak: 2, log: ['tails'] })) {
       throw new Error(`после показа брошенной монеты в записи: ${JSON.stringify(now.game)}`)
     }
     await landed(d)
@@ -761,9 +763,163 @@ async function coin(cdp: Cdp, size: Size): Promise<void> {
     const won = await coinToss(d, 'Орёл')
     const now = await coinNow(d)
     if (now.balance !== before.balance) throw new Error(`фишек ${now.balance}, а должно ${before.balance}: ставка старой записи снята ещё раз`)
-    if (won && JSON.stringify(now.game?.state) !== JSON.stringify({ bet: 50, pot: 100, streak: 1 })) {
+    if (won && JSON.stringify(now.game?.state) !== JSON.stringify({ bet: 50, pot: 100, streak: 1, log: ['heads'] })) {
       throw new Error(`после угаданного по старой записи: ${JSON.stringify(now.game)}`)
     }
+  })
+  // Ребро (Р-24 п. 2) записью партии: монета брошена на второй ступени и встала на ребро — при открытии итог
+  // без нового броска: надпись, кон и серия прежние, кошелёк не тронут; карточка «Сессия» — в трёх гаммах
+  for (const [id, label] of THEMES) {
+    await screen(`Монетка — ребро из записи, гамма ${label}`, size, async () => {
+      if (id !== 'night') {
+        await d.eval('history.back()')
+        await d.waitText('Кладоискатель')
+        await pickTheme(d, id, label)
+      }
+      const before = await coinNow(d)
+      await putRecord(d, 'game:coin', { stake: 50, state: { bet: 50, pot: 200, streak: 2, toss: { pick: 'heads', landed: 'edge' } } })
+      await d.reload()
+      if (id !== 'night') {
+        await d.waitText('партия не закончена')
+        await d.click('Монетка')
+      }
+      await d.waitText('Ребро! Один бросок на тысячи')
+      await d.waitText('На кону: 200 — на месте')
+      await d.waitText('Серия: 2')
+      await d.waitText('Забрать 200')
+      const now = await coinNow(d)
+      if (now.balance !== before.balance) throw new Error(`фишек ${now.balance}, а должно ${before.balance}: ребро тронуло кошелёк`)
+      if (now.played !== before.played) throw new Error('ребро окончило партию')
+      if (JSON.stringify(now.game?.state) !== JSON.stringify({ bet: 50, pot: 200, streak: 2, log: ['edge'] })) {
+        throw new Error(`после ребра в записи: ${JSON.stringify(now.game)}`)
+      }
+      await d.waitText(`Фишки: ${chips(before.balance)}`)
+      await coinSessionMatches(d)
+      await landed(d)
+      await d.measure()
+      await coinOneScreen(d)
+      await d.shot(`${id}-09-monetka-rebro`)
+    })
+  }
+  await screen('Монетка — «Забрать» после ребра: «Сессия» и счёт «Статистики»', size, async () => {
+    const before = await coinNow(d)
+    await d.click('Забрать 200')
+    await d.waitText('Забрали 200')
+    const now = await coinNow(d)
+    if (now.balance !== before.balance + 200) throw new Error(`фишек ${now.balance}, а должно ${before.balance + 200}`)
+    // Все партии этого устройства — в одной сессии: её числа сходятся со счётом «Статистики» за всё время
+    const session = await coinSessionMatches(d)
+    const stats = await getRecord<{ counts?: Record<string, number>; counted?: number } | null>(d, 'stats:coin')
+    const counts = { heads: session.heads, tails: session.tails, edges: session.edges, throws: session.throws }
+    if (JSON.stringify(stats?.counts) !== JSON.stringify(counts) || stats?.counted !== now.played) {
+      throw new Error(`stats:coin ${JSON.stringify(stats)}, а сессия ${JSON.stringify(session)}, партий ${now.played}`)
+    }
+    if (session.edges < 1) throw new Error('ребро не вошло в сессию')
+    await landed(d)
+    await d.measure()
+    await d.shot('day-10-monetka-sessiya')
+  })
+  await screen('Монетка — «Начать заново»', size, async () => {
+    const at = Date.now()
+    await d.click('Начать заново')
+    await d.waitText('Сессия только началась')
+    const record = await getRecord<{ start: number; last: number; data: CoinSessionData } | null>(d, 'session:coin')
+    if (!record || record.start < at || record.last !== record.start || record.data.throws !== 0) {
+      throw new Error(`после «Начать заново» session:coin ${JSON.stringify(record)}`)
+    }
+  })
+  await coinEdge(cdp, size)
+}
+
+// Числа сессии «Монетки» (data записи 'session:coin', src/games/coin/rules.ts — CoinSession)
+type CoinSessionData = { throws: number; heads: number; tails: number; edges: number; run: number; side: 'heads' | 'tails' | null; bestRun: number }
+
+// Карточка «Сессия» под монетой сходится с записью 'session:coin' плюс журналом идущей серии из 'game:coin'
+// (серия сторон — по выпавшему, ребро её не обрывает). Ответ — числа, что должны быть на экране
+async function coinSessionMatches(d: Device): Promise<CoinSessionData> {
+  const record = await getRecord<{ data: CoinSessionData } | null>(d, 'session:coin')
+  const game = await getRecord<CoinRecord>(d, 'game:coin')
+  const s: CoinSessionData = { throws: 0, heads: 0, tails: 0, edges: 0, run: 0, side: null, bestRun: 0, ...record?.data }
+  for (const x of game?.state.log ?? []) {
+    s.throws++
+    if (x === 'edge') {
+      s.edges++
+      continue
+    }
+    s[x]++
+    s.run = x === s.side ? s.run + 1 : 1
+    s.side = x
+    s.bestRun = Math.max(s.bestRun, s.run)
+  }
+  if (s.heads + s.tails + s.edges !== s.throws) throw new Error(`в сессии не сходятся части: ${JSON.stringify(s)}`)
+  const card = await d.eval<string>(`(document.querySelector('.coin-session') || {}).innerText || ''`)
+  const pct = (n: number) => `${chips(n)} (${Math.round((n * 100) / s.throws)} %)`
+  const run = s.side === null ? '0' : `${s.run} ${s.side === 'heads' ? (s.run % 10 === 1 && s.run % 100 !== 11 ? 'орёл' : 'орл') : 'реш'}`
+  const want =
+    s.throws === 0
+      ? ['Сессия только началась']
+      : [
+          `Бросков: ${chips(s.throws)} · орлов ${pct(s.heads)} · решек ${pct(s.tails)}`,
+          `Подряд: ${run}`,
+          `рекорд: ${chips(s.bestRun)} · рёбер: ${chips(s.edges)}`,
+        ]
+  for (const w of want) if (!card.includes(w)) throw new Error(`в карточке «Сессия» нет «${w}»: ${card}`)
+  return s
+}
+
+// Ребро «на глазах»: crypto.getRandomValues подменён до загрузки нулями (ZERO_RANDOM) — у flip первая выборка 0,
+// это ребро. Ставка 50 → «Орёл»: монета летит и крутится на ребре (снимок посреди), затем надпись, ставка на месте
+// (кошелёк — один раз), в записи журнал серии; касание монеты — сразу итог; «Уменьшить движение» — сразу надпись
+async function coinEdge(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await d.beforeLoad(ZERO_RANDOM)
+  const spinning = `document.getAnimations().some((a) => a.animationName === 'anim-edge' && a.playState === 'running' && a.currentTime > ${ANIM_COIN_TOSS + 300})`
+  await screen('Монетка — ребро на глазах', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await d.click('Монетка')
+    await d.waitText('Сессия только началась')
+    await d.click('50')
+    await d.click('Орёл')
+    await waitTrue(d, spinning, 'монета крутится на ребре')
+    await d.shot('night-11-monetka-rebro-anim', false)
+    await d.waitText('Ребро! Один бросок на тысячи')
+    await d.waitText('Ставка 50 на месте · выберите сторону')
+    await d.waitText('Серия: 0')
+    await d.waitText('Фишки: 950')
+    const now = await coinNow(d)
+    if (JSON.stringify(now.game) !== JSON.stringify({ stake: 50, state: { bet: 50, pot: 50, streak: 0, log: ['edge'] } })) {
+      throw new Error(`после ребра в записи: ${JSON.stringify(now.game)}`)
+    }
+    await coinSessionMatches(d)
+    await landed(d)
+    await d.measure()
+    await coinOneScreen(d)
+    await d.shot('night-12-monetka-rebro-itog')
+  })
+  await screen('Монетка — ребро: касание монеты — сразу итог', size, async () => {
+    await d.click('Решка')
+    await d.waitText('Монета в воздухе…')
+    const started = Date.now()
+    await tap(d, '.coin')
+    await d.waitText('Ребро! Один бросок на тысячи')
+    if (Date.now() - started > 1000) throw new Error('после касания монеты итог ребра не сразу')
+    await landed(d)
+    const now = await coinNow(d)
+    if (now.balance !== 950 || JSON.stringify(now.game?.state.log) !== JSON.stringify(['edge', 'edge'])) {
+      throw new Error(`после второго ребра: фишек ${now.balance}, запись ${JSON.stringify(now.game)}`)
+    }
+  })
+  await screen('Монетка — ребро при «Уменьшить движение»: сразу надпись', size, async () => {
+    await d.reducedMotion(true)
+    await d.click('Орёл')
+    await d.waitText('Ребро! Один бросок на тысячи')
+    if (await d.eval<boolean>(`document.getAnimations().some((a) => a.animationName === 'anim-edge' || a.animationName === 'anim-toss')`)) {
+      throw new Error('при «Уменьшить движение» монета летит')
+    }
+    const now = await coinNow(d)
+    if (JSON.stringify(now.game?.state.log) !== JSON.stringify(['edge', 'edge', 'edge'])) throw new Error(`запись ${JSON.stringify(now.game)}`)
+    await d.reducedMotion(false)
   })
 }
 
@@ -2501,7 +2657,8 @@ const SCENARIOS: Scenario[] = [
   { name: 'home', about: 'главная в трёх гаммах (гамма — через «Настройки»)', run: home },
   {
     name: 'coin',
-    about: '«Монетка»: «Орёл» одним касанием, перезагрузка с брошенной монетой, «Назад», «Рискнуть ещё», «Забрать», старая запись',
+    about:
+      '«Монетка»: «Орёл» одним касанием, перезагрузка с брошенной монетой, «Назад», «Рискнуть ещё», «Забрать», старая запись; ребро из записи и карточка «Сессия» в трёх гаммах, «Забрать» после ребра (сессия и счёт «Статистики»), «Начать заново»; ребро на глазах (нули вместо случайности): снимок посреди, касание монеты, «Уменьшить движение»',
     run: coin,
   },
   {
