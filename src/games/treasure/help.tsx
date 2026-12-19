@@ -210,8 +210,8 @@ export function TreasureRules() {
             <td>+{formatChips(TREASURE_WIN_LARGE)}</td>
           </tr>
           <tr>
-            <td>«На ходы» не больше нормы</td>
-            <td>ещё столько же</td>
+            <td>«На ходы» не больше нормы — награда вдвое</td>
+            <td>×2</td>
           </tr>
           <tr>
             <td>Проигрыш или брошенная карта</td>

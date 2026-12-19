@@ -89,8 +89,8 @@ export function BlackjackRules() {
             <td>1:1</td>
           </tr>
           <tr>
-            <td>Ничья</td>
-            <td>ставка назад</td>
+            <td>Ничья — ставка назад</td>
+            <td>возврат</td>
           </tr>
           <tr>
             <td>Проигрыш, перебор</td>

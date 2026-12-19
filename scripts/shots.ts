@@ -2856,6 +2856,130 @@ async function trBonusesOk(d: Device): Promise<void> {
   if (problems.length) throw new Error(`бонусы: ${problems.join('; ')}`)
 }
 
+// ─── Карточка «Правила» (Р-27) ────────────────────────────────────────────────
+
+// Игры и ключевая фраза правил каждой — её нет на экране, пока карточка свёрнута
+const RULES_GAMES: [string, string, string][] = [
+  ['roulette', 'Рулетка', 'одно зеро'],
+  ['blackjack', 'Блэкджек', 'до 17'],
+  ['treasure', 'Кладоискатель', 'до клада'],
+  ['coin', 'Монетка', 'Ребро'],
+]
+
+type RulesState = { open: boolean; text: string; height: number; lines: number; underTitle: boolean; turned: boolean } | null
+
+async function rulesState(d: Device): Promise<RulesState> {
+  return d.eval<RulesState>(`(() => {
+    const card = document.querySelector('details.help')
+    if (!card) return null
+    const summary = card.querySelector(':scope > summary')
+    const word = summary.querySelector('span')
+    return {
+      open: card.open,
+      text: card.innerText.trim(),
+      height: summary.getBoundingClientRect().height,
+      lines: word.getClientRects().length,
+      underTitle: document.querySelector('h1')?.nextElementSibling === card,
+      turned: getComputedStyle(summary.querySelector('.help-arrow')).transform !== 'none',
+    }
+  })()`)
+}
+
+// Свёрнута: одна строка «Правила» под названием игры, не ниже 44 px, стрелка не повёрнута
+async function rulesCollapsed(d: Device, title: string): Promise<void> {
+  await d.waitFor('details.help > summary')
+  const s = await rulesState(d)
+  if (!s) throw new Error(`у «${title}» нет карточки «Правила»`)
+  if (s.open) throw new Error('карточка «Правила» раскрыта при открытии игры')
+  if (s.text !== 'Правила') throw new Error(`свёрнутая карточка показывает больше строки: «${s.text.slice(0, 80)}»`)
+  if (s.height < 44) throw new Error(`строка «Правила» ниже 44 px: ${Math.round(s.height)}`)
+  if (s.lines !== 1) throw new Error(`«Правила» не одной строкой: ${s.lines}`)
+  if (!s.underTitle) throw new Error('карточка «Правила» не сразу под названием игры')
+  if (s.turned) throw new Error('стрелка свёрнутой карточки повёрнута')
+}
+
+// Раскрыть касанием строки и дождаться ключевой фразы внутри карточки (на экране игры она может быть и так)
+async function rulesOpen(d: Device, phrase: string): Promise<void> {
+  await tap(d, 'details.help > summary')
+  await waitTrue(d, `!!document.querySelector('details.help')?.open`, 'карточка «Правила» раскрылась')
+  await waitTrue(
+    d,
+    `document.querySelector('details.help .help-body').innerText.includes(${JSON.stringify(phrase)})`,
+    `в правилах «${phrase}»`,
+  )
+  await sleep(300) // поворот стрелки
+  const s = await rulesState(d)
+  if (!s?.turned) throw new Error('стрелка раскрытой карточки не повернулась')
+}
+
+// Раскрытая карточка в окне: правила не шире карточки, части внутри неё, карточка не шире колонки игры (h1);
+// плюс общий замер страницы — на 320, 360 и своей ширине телефона или на своей широкого окна
+async function rulesFit(d: Device): Promise<void> {
+  for (const width of fieldWidths(d)) {
+    await d.setWidth(width)
+    await d.fitsWidth()
+    await d.layoutOk()
+    const problems = await d.eval<string[]>(`(() => {
+      const out = []
+      const card = document.querySelector('details.help')
+      const box = card.getBoundingClientRect()
+      const column = document.querySelector('h1').getBoundingClientRect().width
+      if (box.width > column + 0.5) out.push('карточка шире колонки игры: ' + Math.round(box.width) + ' > ' + Math.round(column))
+      const body = card.querySelector('.help-body')
+      if (body.scrollWidth > body.clientWidth + 1) out.push('правила шире карточки: ' + body.scrollWidth + ' > ' + body.clientWidth)
+      for (const el of card.querySelectorAll('summary, h3, p, li, table, td, .help-sample > *')) {
+        if (el.offsetParent === null && el.tagName !== 'SUMMARY') continue
+        const r = el.getBoundingClientRect()
+        const name = '«' + el.innerText.trim().replace(/\\s+/g, ' ').slice(0, 40) + '»'
+        if (r.left < box.left - 0.5 || r.right > box.right + 0.5) out.push(name + ': вышло из карточки')
+        if (getComputedStyle(el).display !== 'inline' && el.scrollWidth > el.clientWidth + 1) out.push(name + ': надпись шире блока')
+      }
+      return out
+    })()`)
+    if (problems.length) throw new Error(`правила при окне ${width} px:\n  ${problems.join('\n  ')}`)
+  }
+  await d.setWidth()
+}
+
+// Каждая игра: свёрнута → касание — раскрыта, ключевая фраза, замер, снимок в трёх гаммах; «← Игры» и снова в игру —
+// свёрнута; касание ещё раз — свернулась
+async function rules(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Правила — главная', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+  })
+  for (const [id, label] of THEMES) {
+    if (id !== 'night') {
+      await screen(`Правила — гамма ${label}`, size, async () => {
+        await pickTheme(d, id, label)
+      })
+    }
+    for (const [game, title, phrase] of RULES_GAMES) {
+      await screen(`Правила — ${title}, гамма ${label}`, size, async () => {
+        await openTile(d, title)
+        await rulesCollapsed(d, title)
+        await rulesOpen(d, phrase)
+        if (id === 'night') await rulesFit(d)
+        await d.shot(`${id}-rules-${game}`)
+        if (id === 'night') {
+          // Снова касание — свернулась
+          await tap(d, 'details.help > summary')
+          await waitTrue(d, `!document.querySelector('details.help').open`, 'карточка свернулась')
+          await rulesOpen(d, phrase)
+        }
+        await d.click('← Игры')
+        await d.waitText('Кладоискатель')
+        // Раскрыта или нет — не хранится: снова в игру — свёрнута
+        await openTile(d, title)
+        await rulesCollapsed(d, title)
+        await d.click('← Игры')
+        await d.waitText('Кладоискатель')
+      })
+    }
+  }
+}
+
 type Scenario = { name: string; about: string; run: (cdp: Cdp, size: Size) => Promise<void> }
 
 const SCENARIOS: Scenario[] = [
@@ -2901,6 +3025,12 @@ const SCENARIOS: Scenario[] = [
     name: 'feedback',
     about: '«Сообщить об ошибке или идее»: форма в трёх гаммах, «Что приложится», ответ 503 и «Свернуть», черновик, 201 двойным касанием',
     run: feedback,
+  },
+  {
+    name: 'rules',
+    about:
+      'карточка «Правила» у четырёх игр: свёрнута одной строкой под названием (≥ 44 px), касание — раскрыта с ключевой фразой, замер на 320, 360 и своей ширине, снимки в трёх гаммах; снова касание — свёрнута; «← Игры» и снова в игру — свёрнута',
+    run: rules,
   },
 ]
 
