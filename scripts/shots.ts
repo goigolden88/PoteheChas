@@ -349,9 +349,13 @@ async function stats(cdp: Cdp, size: Size): Promise<void> {
     await d.goto()
     await d.waitText(`Фишки: ${CHIPS_1000}`)
     await d.click('Статистика')
-    await d.waitText('Пополнений: 0')
+    await d.waitText('Пополнений: 0 · пополнено фишек: 0')
     await d.waitText('ещё не играли')
     await d.waitText(`Фишки: ${CHIPS_1000}`)
+    // Р-25: партий сегодня не было — «Сегодня: 0»; дней записи нет — вместо графика строка
+    await d.waitText('Сегодня: 0')
+    await d.waitText('График появится через пару дней игры')
+    if (await d.eval<boolean>('document.body.innerText.includes("Подробно")')) throw new Error('на пустой «Статистике» — «Подробно»')
     await d.measure()
     await d.shot('night-06-statistika-pustaya')
   })
@@ -388,12 +392,213 @@ async function stats(cdp: Cdp, size: Size): Promise<void> {
         `([...document.querySelectorAll('section.card')].find((s) => s.querySelector('h2')?.innerText.trim() === 'Монетка') || {}).innerText || ''`,
       )
       if (!coinCard.includes(`Партий: ${played}`) || !coinCard.includes('лучшая серия: 1')) throw new Error(`после партий у «Монетки»: ${coinCard}`)
-      // Итог: плюс — зелёным, минус — красным, ноль — без цвета
-      const total = await d.eval<string>(`(document.querySelector('.gain, .loss') || {}).className + ' ' + (document.querySelector('.gain, .loss') || {}).innerText`)
+      // Итог: плюс — зелёным, минус — красным, ноль — без цвета (в карточке «Монетки»: у кошелька свой «Сегодня»)
+      const total = await d.eval<string>(`(() => {
+        const card = [...document.querySelectorAll('section.card')].find((s) => s.querySelector('h2')?.innerText.trim() === 'Монетка')
+        const el = card && card.querySelector('.gain, .loss')
+        return el ? el.className + ' ' + el.innerText : 'undefined undefined'
+      })()`)
       const want = net > 0 ? `gain +${chips(net)}` : net < 0 ? `loss −${chips(-net)}` : 'undefined undefined'
       if (total !== want) throw new Error(`итог «Монетки» ${total}, а должно ${want}`)
+      // «Сегодня» (Р-25) — итог партий этого дня, тот же, что у «Монетки»
+      await d.waitText(`Сегодня: ${net > 0 ? '+' + chips(net) : net < 0 ? '−' + chips(-net) : '0'}`)
       if (id === 'night') await d.measure()
       await d.shot(`${id}-07-statistika`)
+      await d.click('← Главная')
+      await d.waitText('Кладоискатель')
+    })
+  }
+  await statsDetailed(d, size)
+}
+
+// Дата «ГГГГММДД» по местным часам — как localDay приложения (src/games/stats.ts); back — дней назад
+function dayKey(back: number): string {
+  const now = new Date()
+  const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back)
+  return `${date.getFullYear()}${String(date.getMonth() + 1).padStart(2, '0')}${String(date.getDate()).padStart(2, '0')}`
+}
+
+const dayShown = (day: string) => `${day.slice(6, 8)}.${day.slice(4, 6)}`
+const PCT = ' %' // доля на экране: «48 %» с неразрывным пробелом (statsLines.ts, percent)
+
+// Записи для «Статистики» подробно (Р-25): кошелёк с refilled, дни за 10 дней, stats:<id> с counts всех четырёх игр
+function detailedRecords(): Record<string, unknown> {
+  const first = dayKey(9)
+  const days: Record<string, { net: number; end: number }> = {}
+  const ends = [1000, 820, 1240, 960, 400, 1000, 1310, 1180, 1330, 1450]
+  ends.forEach((end, i) => (days[dayKey(9 - i)] = { net: i === 9 ? 120 : end - 1000, end }))
+  const hits: Record<string, number> = {}
+  for (let n = 0; n <= 36; n++) hits[`n${n}`] = 1
+  Object.assign(hits, { n17: 5, n32: 5, n5: 4, n7: 4 })
+  const vMoves = 'на ходы · 9×9 · 3 клада · мины мало #2'
+  const vTime = 'на время · 9×9 · 3 клада · мины мало #2'
+  return {
+    wallet: { balance: 1450, refills: 3, refilled: 2200 },
+    days,
+    'stats:roulette': {
+      played: 51,
+      total: 330,
+      bestWin: 900,
+      counts: { ...hits, small: 30, smallNet: -120, medium: 21, mediumNet: 450 },
+      counted: 51,
+      since: first,
+    },
+    'stats:blackjack': {
+      played: 100,
+      total: -250,
+      bestWin: 750,
+      counts: { win: 43, loss: 47, push: 10, hands: 110, bust: 20, bjPlayer: 5, bjDealer: 4, bjBoth: 0, doubles: 6, doublesNet: 200, splits: 2, splitsNet: -100 },
+      counted: 100,
+      since: dayKey(5),
+    },
+    'stats:treasure': {
+      played: 10,
+      best: { [vMoves]: 11, [vTime]: 120 },
+      counts: {
+        won: 7,
+        wonMoves: 5,
+        atPar: 2,
+        blasts: 8,
+        hints: 12,
+        bonuses: 5,
+        'bonus:shovel': 2,
+        'bonus:detector': 1,
+        'bonus:compass': 1,
+        'bonus:heart': 1,
+        [`wins:${vMoves}`]: 3,
+        [`score:${vMoves}`]: 42,
+        [`wins:${vTime}`]: 2,
+        [`score:${vTime}`]: 271,
+      },
+      counted: 10,
+      since: dayKey(3),
+    },
+    'stats:coin': {
+      played: 30,
+      total: -50,
+      bestWin: 400,
+      bestStreak: 7,
+      counts: { heads: 120, tails: 118, edges: 0, throws: 238 },
+      counted: 30,
+      since: dayKey(1),
+    },
+  }
+}
+
+// Строки «Статистики» подробно — по карточкам (заголовок карточки, текст строки); функцией — chips ниже по файлу
+const detailedLines = (): [string, string][] => [
+  ['', 'Сегодня: +120'],
+  ['', `Пополнений: 3 · пополнено фишек: ${chips(2200)} (с ${dayShown(dayKey(9))})`],
+  ['', 'Кошелёк по дням'],
+  ['', `Наибольшее: ${chips(1450)} · наименьшее: 400`],
+  ['Рулетка', 'Горячие: 17, 32, 5 · холодные: 0, 1, 2'],
+  ['Рулетка', `Красное 55${PCT} · чёрное 43${PCT} · зеро 2${PCT}`],
+  ['Рулетка', 'Малые ставки (до 50): 30 · итог −120'],
+  ['Рулетка', 'Средние (51–250): 21 · итог +450'],
+  ['Рулетка', 'Крупные (от 251): 0'],
+  ['Рулетка', `Подробно — с ${dayShown(dayKey(9))}`],
+  ['Блэкджек', `Победы 43${PCT} · переборы 18${PCT} рук`],
+  ['Блэкджек', `Блэкджек сразу: у вас 5 (5${PCT}) · у дилера 4 (4${PCT}) · у обоих 0`],
+  ['Блэкджек', 'Удвоений: 6 · итог +200 · разделений: 2 · итог −100'],
+  ['Блэкджек', `Подробно — с ${dayShown(dayKey(5))}`],
+  ['Кладоискатель', `Победы 70${PCT} · не хуже нормы 40${PCT}`],
+  ['Кладоискатель', 'На партию: подрывов 0,8 · подсказок 1,2'],
+  ['Кладоискатель', 'Бонусов найдено: 5'],
+  ['Кладоискатель', 'на время · 9×9 · 3 клада · мины мало — рекорд 2:00 · в среднем 2:16'],
+  ['Кладоискатель', 'на ходы · 9×9 · 3 клада · мины мало — рекорд 11 · в среднем 14'],
+  ['Кладоискатель', `Подробно — с ${dayShown(dayKey(3))}`],
+  ['Монетка', 'Орлов: 120 · решек: 118 · рёбер: 0'],
+  ['Монетка', 'Рекорд лесенки: 7'],
+  ['Монетка', `Подробно — с ${dayShown(dayKey(1))}`],
+]
+
+// Все строки на месте, каждая — в своей карточке; график нарисован (10 точек, первая и последняя дата)
+async function detailedShown(d: Device): Promise<void> {
+  const missing = await d.eval<string[]>(`(() => {
+    const want = ${JSON.stringify(detailedLines())}
+    const cards = [...document.querySelectorAll('section.card')]
+    const lines = (title) => {
+      const card = cards.find((s) => (s.querySelector('h2')?.innerText.trim() ?? '') === title)
+      return card ? [...card.querySelectorAll('.stats-line, figcaption')].map((p) => p.innerText.trim()) : []
+    }
+    return want.filter(([title, text]) => !lines(title).includes(text)).map(([title, text]) => (title || 'кошелёк') + ': ' + text)
+  })()`)
+  if (missing.length) {
+    const screen = await d.eval<string>('document.body.innerText')
+    throw new Error(`нет строк:\n  ${missing.join('\n  ')}\nНа экране:\n${screen.slice(0, 2500)}`)
+  }
+  const chart = await d.eval<{ points: number; dates: string } | null>(`(() => {
+    const line = document.querySelector('.stats-chart-line')
+    const dates = document.querySelector('.stats-chart-dates')
+    return line && dates ? { points: line.getAttribute('points').trim().split(/\\s+/).length, dates: dates.innerText.replace(/\\s+/g, ' ').trim() } : null
+  })()`)
+  const dates = `${dayShown(dayKey(9))} ${dayShown(dayKey(0))}`
+  if (chart?.points !== 10 || chart.dates !== dates) throw new Error(`график: ${JSON.stringify(chart)}, а должно 10 точек и «${dates}»`)
+}
+
+// Замер «Статистики» (правила вёрстки, п. 11): строки и график внутри своей карточки, надписи не вылезают,
+// график — во всю ширину карточки (без полей карточки)
+async function statsFits(d: Device): Promise<void> {
+  const problems = await d.eval<string[]>(`(() => {
+    const out = []
+    for (const card of document.querySelectorAll('section.card')) {
+      const c = card.getBoundingClientRect()
+      for (const el of card.querySelectorAll('.stats-line, .stats-chart-plot, .stats-chart-dates span, figcaption')) {
+        if (el.offsetParent === null && el.tagName !== 'svg') continue
+        const r = el.getBoundingClientRect()
+        const name = '«' + (el.textContent || el.getAttribute('class')).trim().slice(0, 60) + '»'
+        if (r.left < c.left - 0.5 || r.right > c.right + 0.5) out.push(name + ': вышло из карточки')
+        if (el.scrollWidth > el.clientWidth + 1) out.push(name + ': надпись шире блока')
+      }
+    }
+    const plot = document.querySelector('.stats-chart-plot')
+    if (plot) {
+      const p = plot.getBoundingClientRect()
+      const box = plot.closest('section.card')
+      const inner = box.clientWidth - parseFloat(getComputedStyle(box).paddingLeft) - parseFloat(getComputedStyle(box).paddingRight)
+      if (Math.abs(p.width - inner) > 1) out.push('график ' + Math.round(p.width) + ' px, а карточка внутри ' + Math.round(inner) + ' px')
+    }
+    return out
+  })()`)
+  if (problems.length) throw new Error(`«Статистика» при окне ${await d.eval<number>('innerWidth')} px:\n  ${problems.join('\n  ')}`)
+}
+
+// «Статистика» подробно (Р-25): записи в хранилище → строки всех четырёх игр, «Сегодня», «пополнено», график;
+// замер на 320, 360 и своей ширине; снимки в трёх гаммах
+async function statsDetailed(d: Device, size: Size): Promise<void> {
+  await screen('Статистика — подробно', size, async () => {
+    for (const [key, value] of Object.entries(detailedRecords())) await putRecord(d, key, value)
+    await d.reload()
+    await d.waitText('Кладоискатель')
+  })
+  for (const [id, label] of THEMES) {
+    await screen(`Статистика — подробно, гамма ${label}`, size, async () => {
+      // «Ночь» — без атрибута на <html> (src/screens/theme.ts), остальные — через pickTheme
+      if (id !== 'night') await pickTheme(d, id, label)
+      else {
+        await d.click('Настройки')
+        await d.waitText('Оформление')
+        await d.click(label)
+        await d.waitFor('html:not([data-theme])')
+        await d.click('← Главная')
+        await d.waitText('Кладоискатель')
+      }
+      await d.click('Статистика')
+      await d.waitText('Подробно — с')
+      await d.waitText(`Фишки: ${chips(1450)}`)
+      await detailedShown(d)
+      if (id === 'night') {
+        if (size.width < 600) {
+          for (const width of [NARROW, 360]) {
+            await d.setWidth(width)
+            await statsFits(d)
+          }
+          await d.setWidth()
+        }
+        await statsFits(d)
+        await d.measure()
+      }
+      await d.shot(`${id}-08-statistika-podrobno`)
       await d.click('← Главная')
       await d.waitText('Кладоискатель')
     })
@@ -2685,7 +2890,12 @@ const SCENARIOS: Scenario[] = [
       '«Кладоискатель»: большая карта с «Помощником» (клетки ≥ 24 px), «Подсказка», меню пометок, «Мина» защищает, «Новая карта», «На время»; бонусы — значки, компас, «Лопата» (мина обезврежена), «Миноискатель» (обводка), перезагрузка, гаммы',
     run: treasureChoices,
   },
-  { name: 'stats', about: '«Статистика»: пустая, «Назад», после партий «Монетки» (лучшая серия) в трёх гаммах', run: stats },
+  {
+    name: 'stats',
+    about:
+      '«Статистика»: пустая, «Назад», после партий «Монетки» (лучшая серия, «Сегодня») в трёх гаммах; подробно (Р-25) — записи четырёх игр с counts, кошелёк с «пополнено», дни за 10 дней: все строки, график, замер на 320 и 360, три гаммы',
+    run: stats,
+  },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
   {
     name: 'feedback',
