@@ -28,6 +28,14 @@ export const ANIM_CHIP_FLY = 320 // полёт фишки на ставку
 export const ANIM_WIN_FLASH = 700 // вспышка выигрыша
 export const ANIM_APPEAR = 250 // надпись итога проявляется, когда карты легли
 export const ANIM_COIN_TOSS = 900 // полёт монеты «Монетки»: взлёт с переворотами и падение
+// Фейерверк зеро рулетки (Р-24 п. 1; план — src/anim/fireworks.ts): весь, с зелёной вспышкой и уходом; залпы
+// по очереди через шаг (не влезают — шаг короче), частиц в залпе, полёт частицы, проявление и уход слоя
+export const ANIM_ZERO_MS = 2500
+export const ANIM_ZERO_BURSTS = 4
+export const ANIM_ZERO_SPARKS = 12
+export const ANIM_ZERO_STEP = 350
+export const ANIM_ZERO_SPARK_MS = 1100
+export const ANIM_ZERO_FADE = 300
 
 // Рулетка (Р-07, Р-16, Р-19): номиналы фишек — те же, что у блэкджека; вращение колеса и шарик (план —
 // src/games/roulette/spinPlan.ts); крупный план колеса; сколько выпавших чисел видно.
@@ -55,6 +63,10 @@ export const ROULETTE_BALL_RIDE_MS = 700 // шарик лёг в лунку — 
 export const ROULETTE_SHOW_MS = 800 // колесо встало — столько мс число видно крупным планом, потом итог на поле
 export const ROULETTE_CLOSE_FADE = 250 // крупный план появляется и уходит, мс
 export const ROULETTE_HISTORY = 20 // последних выпавших чисел над полем
+// Счёт для «Статистики» (Р-25 п. 2): размер ставок вращения по сумме — «малые» до этой суммы включительно,
+// «средние» — до следующей включительно, «крупные» — больше
+export const ROULETTE_BETS_SMALL = 50
+export const ROULETTE_BETS_MEDIUM = 250
 
 // Отзывы (Р-26, задача #18): форма «Сообщить об ошибке или идее» в «Настройках» шлёт отзыв общему Воркеру
 // отзывов `otzyv` (Cloudflare), тот заводит issue в приватном репо владельца. Единственный запрос приложения

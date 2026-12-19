@@ -45,6 +45,10 @@
   --rl-close-bg: rgba(8, 10, 14, 0.94);
   --rl-felt: #1d4a33;
   --rl-wheel-shadow: rgba(0, 0, 0, 0.75);
+  /* Фейерверк зеро (Р-24 п. 1): искры трёх цветов на затемнении (--rl-close-bg) и зелёной вспышке (--rl-green) */
+  --rl-spark-1: #ffd447;
+  --rl-spark-2: #8dffbf;
+  --rl-spark-3: #ffffff;
   /* «Кладоискатель» (Р-21, Р-23): море, суша, раскопанная клетка и текст на ней, красное «мин рядом»,
      золотое «до клада» (тёмное золото — от 3 : 1 к раскопке и подсветке), подсветка изменившегося числа,
      подрыв; сундук и мина значками */
@@ -124,6 +128,9 @@
   --rl-close-bg: rgba(6, 12, 9, 0.94);
   --rl-felt: #1f5a3c;
   --rl-wheel-shadow: rgba(0, 0, 0, 0.75);
+  --rl-spark-1: #ffd447;
+  --rl-spark-2: #8dffbf;
+  --rl-spark-3: #ffffff;
   --tr-sea: #0f3a48;
   --tr-sea-hi: #17505f;
   --tr-land: #3c6a3a;
@@ -191,6 +198,9 @@
   --rl-close-bg: rgba(10, 14, 18, 0.92);
   --rl-felt: #2a6a48;
   --rl-wheel-shadow: rgba(0, 0, 0, 0.7);
+  --rl-spark-1: #ffd447;
+  --rl-spark-2: #8dffbf;
+  --rl-spark-3: #ffffff;
   --tr-sea: #7fb6db;
   --tr-sea-hi: #9cc8e6;
   --tr-land: #6fa35b;
@@ -1142,6 +1152,101 @@ button.chip.picked {
   }
 }
 
+/* Фейерверк зеро (Р-24 п. 1) поверх экрана после итога: затемнение, зелёная вспышка (--rl-green), залпы искр
+   (план — src/anim/fireworks.ts: место залпа — % слоя, угол и дальность — --a и --reach) и крупная надпись
+   посередине; тап в любом месте — сразу конец. Появляется и уходит — opacity; уход — с задержкой --rl-fx-leave.
+   Радиус залпа — по меньшей стороне окна: залпы стоят не ближе 24 % от края (fireworks.ts, BURST_AT), искры
+   не выходят за окно (замер — scripts/shots.ts) */
+.rl-fx {
+  --rl-fx-r: min(8rem, 18vmin);
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  animation: rl-close-out var(--rl-fx-fade) var(--rl-fx-leave) ease-in forwards;
+}
+
+.rl-fx::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--rl-close-bg);
+  animation: anim-appear var(--rl-fx-fade) ease-out both;
+}
+
+.rl-fx-tap {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 16px;
+  border-radius: 0;
+  background: none;
+  color: var(--on-rl);
+}
+
+.rl-fx-flash,
+.rl-fx-sky {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.rl-fx-flash {
+  background: var(--rl-green);
+}
+
+/* Место залпа: точка, из которой разлетаются искры */
+.rl-fx-burst {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+/* Искра — луч с кружком на конце: растёт от точки залпа (верх луча), голова — внизу; поворот — в кадрах */
+.rl-fx-spark {
+  position: absolute;
+  top: 0;
+  left: -0.15rem;
+  width: 0.3rem;
+  height: 1rem;
+  border-radius: 0.15rem;
+  background: linear-gradient(transparent, var(--rl-fx-c));
+  transform-origin: 50% 0;
+}
+
+.rl-fx-spark::after {
+  content: '';
+  position: absolute;
+  bottom: -0.15rem;
+  left: -0.05rem;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--rl-fx-c);
+}
+
+.rl-fx-c0 {
+  --rl-fx-c: var(--rl-spark-1);
+}
+
+.rl-fx-c1 {
+  --rl-fx-c: var(--rl-spark-2);
+}
+
+.rl-fx-c2 {
+  --rl-fx-c: var(--rl-spark-3);
+}
+
+.rl-fx-text {
+  position: relative;
+  max-width: min(100%, 22rem);
+  font-size: clamp(1.6rem, 7vmin, 2.4rem);
+  font-weight: 800;
+  line-height: 1.2;
+  text-align: center;
+}
+
 .rl-center {
   text-align: center;
 }
@@ -1397,6 +1502,79 @@ button.chip.picked {
   }
   to {
     opacity: 0;
+  }
+}
+
+/* Фейерверк зеро рулетки (Р-24 п. 1): искра вылетает из точки залпа под углом --a на долю --reach радиуса
+   --rl-fx-r и гаснет; фон вспыхивает зелёным и мерцает; надпись проявляется с увеличением.
+   Задержка и длительность — в style элемента (план — src/anim/fireworks.ts) */
+.anim-spark {
+  opacity: 0;
+  animation-name: anim-spark;
+  animation-timing-function: cubic-bezier(0.1, 0.7, 0.3, 1);
+  animation-fill-mode: both;
+}
+
+@keyframes anim-spark {
+  from {
+    opacity: 0;
+    transform: rotate(calc(var(--a) + 180deg)) translateY(0) scaleY(0.2);
+  }
+  12% {
+    opacity: 1;
+  }
+  65% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: rotate(calc(var(--a) + 180deg)) translateY(calc(var(--rl-fx-r) * var(--reach))) scaleY(1);
+  }
+}
+
+.anim-zero-flash {
+  opacity: 0;
+  animation-name: anim-zero-flash;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+}
+
+@keyframes anim-zero-flash {
+  from {
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.9;
+  }
+  30% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.6;
+  }
+  to {
+    opacity: 0.3;
+  }
+}
+
+.anim-zero-text {
+  animation-name: anim-zero-text;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+}
+
+@keyframes anim-zero-text {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+  to {
+    opacity: 1;
+    transform: none;
   }
 }
 

@@ -20,6 +20,12 @@ const PREFIX = 'anim-'
 export const FLASH = 'anim-flash' // надпись выигрыша: проявляется с увеличением
 export const GLOW = 'anim-glow' // выигравшая рука: свечение псевдоэлементом (opacity, не анимация тени)
 export const APPEAR = 'anim-appear' // надпись: проявляется
+// Фейерверк зеро рулетки (Р-24 п. 1): частица разлетается из залпа (кадры anim-spark, план — fireworks.ts,
+// угол и дальность — переменными --a и --reach), фон вспыхивает зелёным (anim-zero-flash), надпись
+// проявляется с увеличением (anim-zero-text). Ушли с вкладки — к концу, как всё в модуле (settleAll)
+export const SPARK = 'anim-spark'
+export const ZERO_FLASH = 'anim-zero-flash'
+export const ZERO_TEXT = 'anim-zero-text'
 export const animTiming = (delay: number, duration: number) => ({
   animationDelay: `${delay}ms`,
   animationDuration: `${duration}ms`,

@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
+import { ROULETTE_BETS_MEDIUM, ROULETTE_BETS_SMALL } from '../../config'
 import { seeded } from '../../random'
 import {
   addChip,
   adjacent,
+  betSize,
   betsTotal,
   colorOf,
+  coversZero,
+  spinCounts,
+  zeroText,
   doubleBets,
   insideSpot,
   isSpot,
@@ -250,5 +255,63 @@ describe('рулетка: вращение', () => {
     expect(parseSpin({ bets: [10], number: 3 })).toBeNull()
     expect(parseSpin(null)).toBeNull()
     expect(parseSpin('17')).toBeNull()
+  })
+})
+
+describe('рулетка: зеро (Р-24 п. 1)', () => {
+  const ZERO_SPOTS = ['0', '0-1', '0-2', '0-3', '0-1-2', '0-2-3', '0-1-2-3']
+
+  it('каждое место с зеро накрывает 0, и надпись — «Невероятное чутьё!»', () => {
+    for (const spot of ZERO_SPOTS) {
+      expect(isSpot(spot)).toBe(true)
+      expect(coversZero({ [spot]: 10 })).toBe(true)
+      expect(coversZero({ red: 50, [spot]: 10, '17': 10 })).toBe(true)
+      expect(zeroText({ [spot]: 10 })).toBe('Невероятное чутьё! Поздравляем!')
+    }
+  })
+
+  it('внешние ставки и внутренние без зеро 0 не накрывают — «Зеро! Ты упустил свой шанс»', () => {
+    for (const spot of OUTSIDE) expect(coversZero({ [spot]: 10 })).toBe(false)
+    expect(coversZero(Object.fromEntries(OUTSIDE.map((s) => [s, 10])))).toBe(false)
+    for (const spot of ['1', '1-2', '1-2-3', '1-2-4-5', '1-2-3-4-5-6', '36']) expect(coversZero({ [spot]: 10 })).toBe(false)
+    expect(coversZero({})).toBe(false)
+    expect(zeroText({ red: 100 })).toBe('Зеро! Ты упустил свой шанс')
+  })
+})
+
+describe('рулетка: счёт для «Статистики» (Р-25 п. 2)', () => {
+  it('зеро со ставкой на него: n0, малые, чистый итог плюсом', () => {
+    const s = { bets: { '0': 10 }, number: 0 }
+    expect(spinCounts(s, spinPayout(s.bets, s.number))).toEqual({ n0: 1, small: 1, smallNet: 350 })
+  })
+
+  it('зеро и ставка на красное: итог минусом', () => {
+    const s = { bets: { red: 100 }, number: 0 }
+    expect(spinCounts(s, spinPayout(s.bets, s.number))).toEqual({ n0: 1, medium: 1, mediumNet: -100 })
+  })
+
+  it('красное выиграло: число, размер и выигрыш', () => {
+    const s = { bets: { red: 300, black: 100 }, number: 32 }
+    expect(spinCounts(s, spinPayout(s.bets, s.number))).toEqual({ n32: 1, large: 1, largeNet: 200 })
+  })
+
+  it('границы размеров — из config.ts, включительно', () => {
+    expect(ROULETTE_BETS_SMALL).toBe(50)
+    expect(ROULETTE_BETS_MEDIUM).toBe(250)
+    expect(betSize(1)).toBe('small')
+    expect(betSize(ROULETTE_BETS_SMALL)).toBe('small')
+    expect(betSize(ROULETTE_BETS_SMALL + 1)).toBe('medium')
+    expect(betSize(ROULETTE_BETS_MEDIUM)).toBe('medium')
+    expect(betSize(ROULETTE_BETS_MEDIUM + 1)).toBe('large')
+    expect(spinCounts({ bets: { '17': 50 }, number: 5 }, 0)).toEqual({ n5: 1, small: 1, smallNet: -50 })
+    expect(spinCounts({ bets: { '17': 50, red: 10 }, number: 5 }, 20)).toEqual({ n5: 1, medium: 1, mediumNet: -40 })
+    expect(spinCounts({ bets: { '17': 250 }, number: 36 }, 0)).toEqual({ n36: 1, medium: 1, mediumNet: -250 })
+    expect(spinCounts({ bets: { '17': 251 }, number: 17 }, 251 * 36)).toEqual({ n17: 1, large: 1, largeNet: 251 * 35 })
+  })
+
+  it('все значения — целые', () => {
+    const counts = spinCounts({ bets: { '0-1-2-3': 30, odd: 70 }, number: 3 }, spinPayout({ '0-1-2-3': 30, odd: 70 }, 3))
+    expect(Object.values(counts).every(Number.isInteger)).toBe(true)
+    expect(counts).toEqual({ n3: 1, medium: 1, mediumNet: 270 + 140 - 100 })
   })
 })
