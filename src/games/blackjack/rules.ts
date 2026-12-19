@@ -2,8 +2,9 @@
 // Стол — башмак и раздача. Незаконченная партия ('game:blackjack') — только раздача (Round): башмак между входами
 // не хранится (Р-15); восстановили раздачу — новый перетасованный башмак без карт со стола (shoeWithout).
 import { buildDeck, isCard, type Card } from '../../cards/cards'
-import { BLACKJACK_BONUS, BLACKJACK_DEALER_STANDS, BLACKJACK_DECKS, BLACKJACK_RESHUFFLE } from '../../config'
+import { BLACKJACK_BONUS, BLACKJACK_DEALER_STANDS, BLACKJACK_DECKS, BLACKJACK_JOURNAL, BLACKJACK_RESHUFFLE } from '../../config'
 import { shuffle, type RandomBytes } from '../../random'
+import { afterRound, type Session } from '../session'
 
 export type Hand = {
   cards: Card[]
@@ -290,4 +291,196 @@ export function parseRound(value: unknown): Round | null {
   if (!isCards(dealer) || dealer.length < 2) return null
   if (phase !== 'player' && phase !== 'dealer' && phase !== 'done') return null
   return { hands: parsed as Hand[], active, dealer, phase }
+}
+
+// ─── Сводка раунда: сессия, «Журнал», счёт для «Статистики» (Р-24 п. 4, Р-25 п. 3) ──────────────────────────
+
+// Итог раунда по сумме рук: выплата больше ставок раунда — победа, меньше — поражение, равно — ничья
+export type RoundResult = 'win' | 'loss' | 'push'
+
+// Рука в «Журнале»: карты, ставка (удвоили — уже вдвое), удвоена ли, итог и выплата руки
+export type JournalHand = { cards: Card[]; bet: number; doubled: boolean; outcome: Outcome; payout: number }
+
+// Раунд в «Журнале» ('journal:blackjack'): когда окончен (мс), карты дилера, руки (после разделения — две),
+// чистый итог раунда (выплаты минус ставки, бывает минусом)
+export type JournalRound = { at: number; dealer: Card[]; hands: JournalHand[]; net: number }
+
+// Сводка окончённой раздачи
+export type RoundSummary = {
+  result: RoundResult
+  stake: number // ставки раунда (с удвоением и разделением)
+  payout: number // выплата в кошелёк (walletDelta)
+  net: number // payout − stake
+  dealer: Card[]
+  hands: JournalHand[]
+  split: boolean // раунд с разделением
+  playerBlackjack: boolean // блэкджек сразу у игрока (после разделения — не блэкджек)
+  dealerBlackjack: boolean // блэкджек сразу у дилера
+  busts: number // рук с перебором
+  doubles: number // удвоенных рук
+  doublesNet: number // итог удвоенных рук: выплата минус ставка
+}
+
+// Сводка окончённой раздачи (phase 'done') — чистой функцией из рук, карт дилера и выплат handOutcome
+export function roundSummary(round: Round): RoundSummary {
+  const hands = round.hands.map((h): JournalHand => {
+    const { outcome, payout } = handOutcome(h, round.dealer)
+    return { cards: h.cards, bet: h.bet, doubled: h.doubled, outcome, payout }
+  })
+  const stake = roundStake(round)
+  const payout = roundPayout(round)
+  const doubled = hands.filter((h) => h.doubled)
+  const first = round.hands[0]
+  return {
+    result: payout > stake ? 'win' : payout < stake ? 'loss' : 'push',
+    stake,
+    payout,
+    net: payout - stake,
+    dealer: round.dealer,
+    hands,
+    split: round.hands.length > 1,
+    playerBlackjack: round.hands.length === 1 && isBlackjack(first.cards, first.split),
+    dealerBlackjack: isBlackjack(round.dealer),
+    busts: hands.filter((h) => h.outcome === 'bust').length,
+    doubles: doubled.length,
+    doublesNet: doubled.reduce((sum, h) => sum + h.payout - h.bet, 0),
+  }
+}
+
+// Ключи общего счёта блэкджека в counts записи 'stats:blackjack' (Р-25 п. 3; показ — задача «Статистика»):
+// win / loss / push — итог раунда (1 у одного); hands — рук в раунде; bust — рук с перебором; блэкджек сразу —
+// bjPlayer только у вас, bjDealer только у дилера, bjBoth у обоих; doubles / doublesNet — удвоенных рук и их итог;
+// splits / splitsNet — раунд с разделением (1) и его итог. Ключи есть и при нуле
+export const BLACKJACK_COUNT = [
+  'win',
+  'loss',
+  'push',
+  'hands',
+  'bust',
+  'bjPlayer',
+  'bjDealer',
+  'bjBoth',
+  'doubles',
+  'doublesNet',
+  'splits',
+  'splitsNet',
+] as const
+
+export function roundCounts(s: RoundSummary): Record<(typeof BLACKJACK_COUNT)[number], number> {
+  const one = (x: boolean) => (x ? 1 : 0)
+  return {
+    win: one(s.result === 'win'),
+    loss: one(s.result === 'loss'),
+    push: one(s.result === 'push'),
+    hands: s.hands.length,
+    bust: s.busts,
+    bjPlayer: one(s.playerBlackjack && !s.dealerBlackjack),
+    bjDealer: one(s.dealerBlackjack && !s.playerBlackjack),
+    bjBoth: one(s.playerBlackjack && s.dealerBlackjack),
+    doubles: s.doubles,
+    doublesNet: s.doublesNet,
+    splits: one(s.split),
+    splitsNet: s.split ? s.net : 0,
+  }
+}
+
+// Числа сессии блэкджека (data записи 'session:blackjack'): раунды, победы / поражения / ничьи, блэкджеки игрока,
+// итог в фишках (выплаты минус ставки), текущая серия побед подряд и лучшая серия сессии
+export type BlackjackSession = {
+  rounds: number
+  wins: number
+  losses: number
+  pushes: number
+  blackjacks: number
+  net: number
+  streak: number
+  bestStreak: number
+}
+
+export const EMPTY_BLACKJACK_SESSION: BlackjackSession = {
+  rounds: 0,
+  wins: 0,
+  losses: 0,
+  pushes: 0,
+  blackjacks: 0,
+  net: 0,
+  streak: 0,
+  bestStreak: 0,
+}
+
+const isInt = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x)
+const isCount = (x: unknown): x is number => isInt(x) && x >= 0
+
+// Числа сессии из записи; не целое (net) или не целое ≥ 0 (прочие) — испорчена: null
+export function parseBlackjackSession(data: unknown): BlackjackSession | null {
+  if (typeof data !== 'object' || data === null) return null
+  const v = data as Partial<Record<keyof BlackjackSession, unknown>>
+  const { rounds, wins, losses, pushes, blackjacks, net, streak, bestStreak } = v
+  if (!isCount(rounds) || !isCount(wins) || !isCount(losses) || !isCount(pushes) || !isCount(blackjacks)) return null
+  if (!isCount(streak) || !isCount(bestStreak) || !isInt(net)) return null
+  return { rounds, wins, losses, pushes, blackjacks, net, streak, bestStreak }
+}
+
+// Числа сессии после раунда; серия — побед подряд: поражение и ничья её обрывают
+export function addRoundToSession(data: BlackjackSession, s: RoundSummary): BlackjackSession {
+  const won = s.result === 'win'
+  const streak = won ? data.streak + 1 : 0
+  return {
+    rounds: data.rounds + 1,
+    wins: data.wins + (won ? 1 : 0),
+    losses: data.losses + (s.result === 'loss' ? 1 : 0),
+    pushes: data.pushes + (s.result === 'push' ? 1 : 0),
+    blackjacks: data.blackjacks + (s.playerBlackjack ? 1 : 0),
+    net: data.net + s.net,
+    streak,
+    bestStreak: Math.max(data.bestStreak, streak),
+  }
+}
+
+// (прежняя сессия, сводка, now) → новая: перерыв дольше 2 ч — раунд начинает новую (session.ts)
+export function sessionAfter(prev: Session<BlackjackSession> | null, s: RoundSummary, now: number): Session<BlackjackSession> {
+  return afterRound(prev, now, EMPTY_BLACKJACK_SESSION, (data) => addRoundToSession(data, s))
+}
+
+// Раунд для «Журнала»
+export function journalRound(s: RoundSummary, at: number): JournalRound {
+  return { at, dealer: s.dealer, hands: s.hands, net: s.net }
+}
+
+// «Журнал» с новым раундом первым; больше BLACKJACK_JOURNAL — самый старый вытесняется
+export function withJournalRound(journal: JournalRound[], round: JournalRound): JournalRound[] {
+  return [round, ...journal].slice(0, BLACKJACK_JOURNAL)
+}
+
+const OUTCOMES: readonly Outcome[] = ['bust', 'lose', 'push', 'win', 'blackjack']
+
+function parseJournalHand(value: unknown): JournalHand | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { cards, bet, doubled, outcome, payout } = value as Partial<Record<keyof JournalHand, unknown>>
+  if (!isCards(cards) || cards.length < 2) return null
+  if (!isInt(bet) || bet < 1 || !isCount(payout) || !isBool(doubled)) return null
+  if (!OUTCOMES.includes(outcome as Outcome)) return null
+  return { cards, bet, doubled, outcome: outcome as Outcome, payout }
+}
+
+function parseJournalRound(value: unknown): JournalRound | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { at, dealer, hands, net } = value as Partial<Record<keyof JournalRound, unknown>>
+  if (!isCount(at) || !isCards(dealer) || dealer.length < 2 || !isInt(net)) return null
+  if (!Array.isArray(hands) || hands.length < 1 || hands.length > 2) return null
+  const parsed = hands.map(parseJournalHand)
+  if (parsed.some((h) => h === null)) return null
+  const ok = parsed as JournalHand[]
+  // Итог раунда сходится с руками: выплаты минус ставки
+  if (net !== ok.reduce((sum, h) => sum + h.payout - h.bet, 0)) return null
+  return { at, dealer, hands: ok, net }
+}
+
+// «Журнал» из 'journal:blackjack': испорченные раунды отбрасываются, больше BLACKJACK_JOURNAL — обрезается
+export function parseJournal(value: unknown): JournalRound[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map(parseJournalRound)
+    .filter((r): r is JournalRound => r !== null)
+    .slice(0, BLACKJACK_JOURNAL)
 }

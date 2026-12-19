@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { RANKS, type Card } from '../../cards/cards'
 import { seeded } from '../../random'
+import { BLACKJACK_JOURNAL, SESSION_GAP_MS } from '../../config'
 import {
+  addRoundToSession,
+  BLACKJACK_COUNT,
   blackjackPayout,
+  EMPTY_BLACKJACK_SESSION,
+  journalRound,
+  parseBlackjackSession,
+  parseJournal,
+  roundCounts,
+  roundSummary,
+  sessionAfter,
+  withJournalRound,
+  type JournalRound,
   canDouble,
   canSplit,
   dealerPeeks,
@@ -349,5 +361,182 @@ describe('Блэкджек: сохранённая раздача', () => {
     expect(parseRound({ ...t.round, dealer: ['9s'] })).toBeNull()
     expect(parseRound({ ...t.round, hands: [{ ...t.round.hands[0], bet: 0 }] })).toBeNull()
     expect(parseRound({ ...t.round, hands: [{ ...t.round.hands[0], cards: ['1x'] }] })).toBeNull()
+  })
+})
+
+// Окончённая раздача: руки и карты дилера
+const over = (hands: Hand[], dealer: Card[]): Round => ({ hands, active: 0, dealer, phase: 'done' })
+const splitHand = (cards: Card[], bet = 100, extra: Partial<Hand> = {}) => hand(cards, bet, { split: true, ...extra })
+
+describe('Блэкджек: сводка раунда', () => {
+  it('одна рука: победа, поражение, ничья, перебор — по выплате против ставки', () => {
+    const win = roundSummary(over([hand(['Ts', '9h'])], ['Th', '8d']))
+    expect(win).toMatchObject({ result: 'win', stake: 100, payout: 200, net: 100, split: false, busts: 0 })
+    expect(win.hands).toEqual([{ cards: ['Ts', '9h'], bet: 100, doubled: false, outcome: 'win', payout: 200 }])
+    expect(roundSummary(over([hand(['Ts', '7h'])], ['Th', '8d']))).toMatchObject({ result: 'loss', net: -100 })
+    expect(roundSummary(over([hand(['Ts', '8h'])], ['Th', '8d']))).toMatchObject({ result: 'push', net: 0 })
+    const bust = roundSummary(over([hand(['Ts', '8h', '5c'])], ['Th', '6d']))
+    expect(bust).toMatchObject({ result: 'loss', net: -100, busts: 1 })
+    expect(roundCounts(bust)).toMatchObject({ loss: 1, win: 0, push: 0, hands: 1, bust: 1 })
+  })
+
+  it('разделение: одна рука выиграла, другая проиграла — итог по сумме рук', () => {
+    // 19 против 18 — +200, перебор — 0: выплата 200 при ставках 200 — ничья
+    const push = roundSummary(over([splitHand(['Ts', '9h']), splitHand(['Td', '5c', 'Kh'])], ['Th', '8d']))
+    expect(push).toMatchObject({ result: 'push', stake: 200, payout: 200, net: 0, split: true, busts: 1 })
+    expect(push.hands.map((h) => h.outcome)).toEqual(['win', 'bust'])
+    expect(roundCounts(push)).toMatchObject({ push: 1, hands: 2, bust: 1, splits: 1, splitsNet: 0 })
+
+    // Первая удвоена и выиграла (+400 при 200), вторая — перебор: 400 при ставках 300 — победа
+    const win = roundSummary(
+      over([splitHand(['5s', '6h', 'Td'], 200, { doubled: true }), splitHand(['Td', '5c', 'Kh'])], ['Th', '8d']),
+    )
+    expect(win).toMatchObject({ result: 'win', stake: 300, payout: 400, net: 100, doubles: 1, doublesNet: 200 })
+    expect(roundCounts(win)).toMatchObject({ win: 1, doubles: 1, doublesNet: 200, splits: 1, splitsNet: 100 })
+
+    // Ничья руки (18 на 18) и перебор: 100 при ставках 200 — поражение, итог разделения минусом
+    const loss = roundSummary(over([splitHand(['Ts', '8h']), splitHand(['Td', '5c', 'Kh'])], ['Th', '8d']))
+    expect(loss).toMatchObject({ result: 'loss', net: -100 })
+    expect(roundCounts(loss)).toMatchObject({ loss: 1, splits: 1, splitsNet: -100 })
+  })
+
+  it('удвоение: проигранная удвоенная рука — итог удвоений минусом', () => {
+    const s = roundSummary(over([hand(['5s', '6h', '2d'], 200, { doubled: true })], ['Th', '8d']))
+    expect(roundCounts(s)).toMatchObject({ loss: 1, doubles: 1, doublesNet: -200, splits: 0, splitsNet: 0 })
+  })
+
+  it('блэкджек сразу: у вас, у дилера, у обоих (блэкджек против блэкджека — ничья)', () => {
+    const mine = roundSummary(over([hand(['As', 'Kd'])], ['9h', '7c']))
+    expect(mine).toMatchObject({ result: 'win', payout: 250, playerBlackjack: true, dealerBlackjack: false })
+    expect(roundCounts(mine)).toMatchObject({ bjPlayer: 1, bjDealer: 0, bjBoth: 0 })
+
+    const dealers = roundSummary(over([hand(['9s', '9d'], 100, { done: false })], ['Ah', 'Kc']))
+    expect(dealers).toMatchObject({ result: 'loss', playerBlackjack: false, dealerBlackjack: true })
+    expect(roundCounts(dealers)).toMatchObject({ bjPlayer: 0, bjDealer: 1, bjBoth: 0 })
+
+    const both = roundSummary(over([hand(['As', 'Kd'])], ['Ah', 'Qc']))
+    expect(both).toMatchObject({ result: 'push', net: 0, playerBlackjack: true, dealerBlackjack: true })
+    expect(roundCounts(both)).toMatchObject({ push: 1, bjPlayer: 0, bjDealer: 0, bjBoth: 1 })
+    // В сессии блэкджек игрока считается и против блэкджека дилера
+    expect(addRoundToSession(EMPTY_BLACKJACK_SESSION, both)).toMatchObject({ rounds: 1, pushes: 1, blackjacks: 1, net: 0 })
+  })
+
+  it('после разделения туз и десятка — не блэкджек', () => {
+    const s = roundSummary(over([splitHand(['As', 'Kd']), splitHand(['Ah', '9c'])], ['Th', '7d']))
+    expect(s.playerBlackjack).toBe(false)
+    expect(roundCounts(s)).toMatchObject({ bjPlayer: 0, bjBoth: 0, win: 1 })
+  })
+
+  it('счёт для «Статистики» — все ключи, и при нуле', () => {
+    const counts = roundCounts(roundSummary(over([hand(['Ts', '9h'])], ['Th', '8d'])))
+    expect(Object.keys(counts).sort()).toEqual([...BLACKJACK_COUNT].sort())
+    expect(counts).toEqual({
+      win: 1,
+      loss: 0,
+      push: 0,
+      hands: 1,
+      bust: 0,
+      bjPlayer: 0,
+      bjDealer: 0,
+      bjBoth: 0,
+      doubles: 0,
+      doublesNet: 0,
+      splits: 0,
+      splitsNet: 0,
+    })
+  })
+})
+
+describe('Блэкджек: итоги сессии', () => {
+  const WIN = roundSummary(over([hand(['Ts', '9h'])], ['Th', '8d']))
+  const LOSS = roundSummary(over([hand(['Ts', '7h'])], ['Th', '8d']))
+  const PUSH = roundSummary(over([hand(['Ts', '8h'])], ['Th', '8d']))
+
+  it('раунды, победы / поражения / ничьи, итог в фишках', () => {
+    const data = [WIN, LOSS, LOSS, PUSH].reduce(addRoundToSession, EMPTY_BLACKJACK_SESSION)
+    expect(data).toEqual({ rounds: 4, wins: 1, losses: 2, pushes: 1, blackjacks: 0, net: -100, streak: 0, bestStreak: 1 })
+  })
+
+  it('серия — побед подряд; поражение и ничья обрывают; лучшая — наибольшая', () => {
+    const data = [WIN, WIN, LOSS, WIN, WIN, WIN, PUSH, WIN].reduce(addRoundToSession, EMPTY_BLACKJACK_SESSION)
+    expect(data.streak).toBe(1)
+    expect(data.bestStreak).toBe(3)
+    expect(data.wins).toBe(6)
+  })
+
+  it('(прежняя сессия, сводка, now) → новая; перерыв дольше 2 ч — новая сессия с этого раунда', () => {
+    const t = 1_766_000_000_000
+    const first = sessionAfter(null, WIN, t)
+    expect(first).toEqual({ start: t, last: t, data: { ...EMPTY_BLACKJACK_SESSION, rounds: 1, wins: 1, net: 100, streak: 1, bestStreak: 1 } })
+    const second = sessionAfter(first, LOSS, t + SESSION_GAP_MS)
+    expect(second).toMatchObject({ start: t, last: t + SESSION_GAP_MS, data: { rounds: 2, net: 0 } })
+    const later = t + 2 * SESSION_GAP_MS + 1
+    expect(sessionAfter(second, LOSS, later)).toEqual({
+      start: later,
+      last: later,
+      data: { ...EMPTY_BLACKJACK_SESSION, rounds: 1, losses: 1, net: -100 },
+    })
+  })
+
+  it('числа сессии: годные — как есть, испорченные — null', () => {
+    const data = [WIN, LOSS].reduce(addRoundToSession, EMPTY_BLACKJACK_SESSION)
+    expect(parseBlackjackSession(JSON.parse(JSON.stringify(data)))).toEqual(data)
+    expect(parseBlackjackSession({ ...data, extra: 1 })).toEqual(data)
+    expect(parseBlackjackSession(null)).toBeNull()
+    expect(parseBlackjackSession({ ...data, rounds: -1 })).toBeNull()
+    expect(parseBlackjackSession({ ...data, net: 1.5 })).toBeNull()
+    expect(parseBlackjackSession({ ...data, wins: undefined })).toBeNull()
+  })
+})
+
+describe('Блэкджек: «Журнал»', () => {
+  const split = roundSummary(
+    over([splitHand(['5s', '6h', 'Td'], 200, { doubled: true }), splitHand(['Td', '5c', 'Kh'])], ['Th', '8d']),
+  )
+  const entry = (at: number): JournalRound => journalRound(split, at)
+
+  it('раунд — { at, dealer, hands: [{ cards, bet, doubled, outcome, payout }], net }', () => {
+    expect(entry(5)).toEqual({
+      at: 5,
+      dealer: ['Th', '8d'],
+      hands: [
+        { cards: ['5s', '6h', 'Td'], bet: 200, doubled: true, outcome: 'win', payout: 400 },
+        { cards: ['Td', '5c', 'Kh'], bet: 100, doubled: false, outcome: 'bust', payout: 0 },
+      ],
+      net: 100,
+    })
+  })
+
+  it('новый первым; 51-й раунд вытесняет самый старый', () => {
+    let journal: JournalRound[] = []
+    for (let at = 1; at <= BLACKJACK_JOURNAL; at++) journal = withJournalRound(journal, entry(at))
+    expect(journal).toHaveLength(50)
+    expect(journal[0].at).toBe(50)
+    expect(journal[49].at).toBe(1)
+    journal = withJournalRound(journal, entry(51))
+    expect(journal).toHaveLength(50)
+    expect(journal[0].at).toBe(51)
+    expect(journal[49].at).toBe(2)
+  })
+
+  it('разбор записи: годные — как есть, испорченные раунды отбрасываются, больше 50 — обрезается', () => {
+    const good = [entry(3), entry(2), entry(1)]
+    expect(parseJournal(JSON.parse(JSON.stringify(good)))).toEqual(good)
+    expect(parseJournal(null)).toEqual([])
+    expect(parseJournal({ 0: entry(1) })).toEqual([])
+    const bad = [
+      null,
+      { ...entry(9), at: -1 },
+      { ...entry(9), dealer: ['Th'] },
+      { ...entry(9), net: 999 }, // итог не сходится с руками
+      { ...entry(9), hands: [] },
+      { ...entry(9), hands: [{ ...split.hands[0], outcome: 'jackpot' }] },
+      { ...entry(9), hands: [{ ...split.hands[0], cards: ['1x', '2y'] }, split.hands[1]] },
+    ]
+    expect(parseJournal([entry(3), ...bad, entry(1)])).toEqual([entry(3), entry(1)])
+    const long = Array.from({ length: 60 }, (_, i) => entry(60 - i))
+    const parsed = parseJournal(long)
+    expect(parsed).toHaveLength(50)
+    expect(parsed[0].at).toBe(60)
   })
 })
