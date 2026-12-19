@@ -550,6 +550,128 @@ button.tile {
   font-weight: 400;
 }
 
+/* Карточка «Правила» под названием игры (Р-27, src/screens/GameHost.tsx): свёрнута — одна строка под палец,
+   стрелка кодом поворачивается при раскрытии (только transform; анимации выключены — .still, без перехода).
+   Внутри — подзаголовки, короткие списки, таблицы в две колонки и образцы значков игры; ширина — карточки */
+.help {
+  padding-block: 0;
+}
+
+.help > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 0;
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+}
+
+.help > summary::-webkit-details-marker {
+  display: none;
+}
+
+.help-arrow {
+  flex: none;
+  width: 1.2rem;
+  height: 1.2rem;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s ease;
+}
+
+.help[open] .help-arrow {
+  transform: rotate(90deg);
+}
+
+.help.still .help-arrow {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .help-arrow {
+    transition: none;
+  }
+}
+
+.help-body {
+  min-width: 0;
+  padding-bottom: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.help-body h3 {
+  font-size: 1.05rem;
+  margin: 14px 0 6px;
+}
+
+.help-body p {
+  margin: 6px 0;
+}
+
+.help-body ul {
+  margin: 6px 0;
+  padding-left: 1.2em;
+}
+
+.help-body li {
+  margin: 4px 0;
+}
+
+/* Таблица в две колонки: слева — что (или образец), справа — выплата или пояснение; переносится по словам */
+.help-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0;
+}
+
+.help-table td {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.help-table tr:first-child td {
+  border-top: none;
+}
+
+.help-table td + td {
+  padding-left: 12px;
+}
+
+/* Выплаты и числа — справа, жирно */
+.help-table.pay td + td {
+  text-align: right;
+  font-weight: 700;
+  color: var(--gold);
+}
+
+/* Образец слева (клетка карты, карты, шарики чисел) — по своей ширине */
+.help-table td.help-sample {
+  width: 1%;
+}
+
+.help-sample .card-row,
+.help-sample .rl-balls {
+  flex-wrap: nowrap;
+}
+
+/* Клетка «Кладоискателя» тем же видом, что на карте (классы .tr-cell), — своим размером */
+.help-cell {
+  width: 2.6rem;
+}
+
+.help-hearts {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: middle;
+}
+
 .lead {
   font-size: 1.15rem;
   font-weight: 600;

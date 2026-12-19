@@ -1,5 +1,6 @@
 // Договор модуля игры (Р-12, Р-14; docs/02-Архитектура.md, «Договор модуля игры»).
-// Игра — папка src/games/<id>/: rules.ts (чистые функции) + screen.tsx; строка в GAMES (src/games/index.ts).
+// Игра — папка src/games/<id>/: rules.ts (чистые функции) + screen.tsx + help.tsx (правила словами, Р-27);
+// строка в GAMES (src/games/index.ts).
 import type { ComponentType, ReactNode } from 'react'
 
 // Азартная (ставит фишки кошелька) или приносит фишки
@@ -10,6 +11,7 @@ export type GameModule = {
   title: string // «Блэкджек»
   note?: string // пометка на плитке под названием (сейчас ни у одной игры)
   icon: () => ReactNode // значок плитки, рисуется кодом
+  rules: () => ReactNode // правила игры — в карточке «Правила» под названием (Р-27; src/games/<id>/help.tsx)
   kind: GameKind
   better?: 'less' | 'more' // приносящие: что лучше в score — меньше (раскопок) или больше (банк забега)
   Screen: ComponentType<GameScreenProps>
