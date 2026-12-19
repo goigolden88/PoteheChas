@@ -272,13 +272,14 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   function toPanel() {
     if (!play) return
     const p = play
-    if (!p.round || over) {
+    const left = p.round
+    if (!left || over) {
       setPlay(null)
       setConfirming(false)
       return
     }
     void withLock(async () => {
-      const counts = treasureCounts(p.setup, p.round, p.hints, p.par, clockNow(clock.current))
+      const counts = treasureCounts(p.setup, left, p.hints, p.par, clockNow(clock.current))
       const lost: GameResult = { walletDelta: 0, variant: variant(p.setup), counts }
       if (!(await finish(lost))) return
       clock.current = { base: 0, since: null }

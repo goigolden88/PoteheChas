@@ -1696,7 +1696,20 @@ async function treasure(cdp: Cdp, size: Size): Promise<void> {
     // Ключ рекорда — с меткой версии правил в конце (Р-23, TREASURE_RULES в src/games/treasure/config.ts)
     const variant = 'на ходы · 9×9 · 3 клада · мины мало #2'
     if (stats?.played !== 1 || (won && !stats.best?.[variant]) || (!won && stats.best)) throw new Error(`статистика: ${JSON.stringify(stats)}`)
+    // Общий счёт (Р-25): counts партии, counted 1, since — местная дата устройства «ГГГГММДД»
+    const counted = await getRecord<{ counts?: Record<string, number>; counted?: number; since?: string } | null>(d, 'stats:treasure')
+    const today = await d.eval<string>(`(() => { const t = new Date(); return String(t.getFullYear()) + String(t.getMonth() + 1).padStart(2, '0') + String(t.getDate()).padStart(2, '0') })()`)
     const balance = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance ?? 1000
+    const c = counted?.counts
+    const countsOk =
+      c?.won === (won ? 1 : 0) &&
+      c.wonMoves === (won ? 1 : 0) &&
+      c.atPar === (balance === 1100 ? 1 : 0) && // не хуже нормы — награда 50 + 50
+      Number.isInteger(c.blasts) &&
+      (won || c.blasts === 3) &&
+      c.hints === 0 &&
+      (won ? c[`wins:${variant}`] === 1 && c[`score:${variant}`] === stats.best?.[variant] : !(`wins:${variant}` in c))
+    if (!countsOk || counted?.counted !== 1 || counted.since !== today) throw new Error(`общий счёт: ${JSON.stringify(counted)}, сегодня ${today}`)
     if (won ? balance !== 1050 && balance !== 1100 : balance !== 1000) throw new Error(`кошелёк ${balance}, победа: ${won}`)
     if (won) await d.waitText(`Фишки: +${balance - 1000}`)
     else if ((await d.eval<number>('document.querySelectorAll(".tr-cell.blast").length')) !== 3) throw new Error('подрывов на карте не три')
