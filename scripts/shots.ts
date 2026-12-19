@@ -17,7 +17,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build, preview } from 'vite'
-import { FEEDBACK_URL } from '../src/config.ts'
+import { ANIM_ZERO_BURSTS, ANIM_ZERO_SPARKS, FEEDBACK_URL } from '../src/config.ts'
 import { hourglassIcon } from './icons.ts'
 
 const OUT = 'shots'
@@ -1248,9 +1248,14 @@ const FIELD_SPOTS = [
 const MODAL_GONE = `!document.querySelector('.rl-modal')`
 const CLOSE_UP = '.rl-close .rl-wheel3d.spinning' // крупный план, колесо крутится
 
-// Итог вращения на экране: выпавшее число и выплата («+1 800» или 0 — «Ставки проиграли»)
+const ZERO_FX = '.rl-fx' // фейерверк зеро поверх экрана (Р-24 п. 1)
+const ZERO_FX_GONE = `!document.querySelector('${ZERO_FX}')`
+
+// Итог вращения на экране: выпавшее число и выплата («+1 800» или 0 — «Ставки проиграли»). Выпало зеро — сначала
+// фейерверк уходит сам (≈ 2,5 с): пока он идёт, поле и кнопки не нажимаются
 async function rouletteResult(d: Device): Promise<{ number: number; payout: number }> {
   await d.waitText('Выпало')
+  await waitTrue(d, ZERO_FX_GONE, 'фейерверк зеро ушёл')
   const number = Number(await d.eval<string>(`document.querySelector('.rl-wheel-result').textContent.trim()`))
   const text = await d.eval<string>(`document.querySelector('.rl-spin').innerText`)
   const won = /\+([\d ]+)/.exec(text)
@@ -1499,6 +1504,156 @@ async function roulette(cdp: Cdp, size: Size): Promise<void> {
       await d.shot(`${id}-14-ruletka-stavki`)
     })
   }
+  await rouletteZero(cdp, size)
+}
+
+// Выпадение подменено до загрузки страницы: crypto.getRandomValues даёт нули — randomBelow(37) выдаёт 0
+const ZERO_RANDOM = `(() => {
+  crypto.getRandomValues = (bytes) => { bytes.fill(0); return bytes }
+})()`
+
+// Счёт рулетки в 'stats:roulette' (Р-25 п. 2)
+type RouletteStats = { played: number; counts?: Record<string, number>; counted?: number } | null
+
+// Фейерверк идёт: все частицы плана и зелёная вспышка — анимациями, поле и «Крутить» не нажимаются
+async function zeroFxRunning(d: Device, text: string): Promise<void> {
+  await d.waitFor(ZERO_FX)
+  const r = await d.eval<{ sparks: number; flash: number; field: boolean; spin: boolean; text: string }>(`(() => {
+    const running = (name) => document.getAnimations().filter((a) => a.animationName === name && a.playState === 'running').length
+    return {
+      sparks: running('anim-spark'),
+      flash: running('anim-zero-flash'),
+      field: document.querySelector('[data-n="17"]').disabled,
+      spin: [...document.querySelectorAll('.choices button.primary')].every((b) => b.disabled),
+      text: document.querySelector('${ZERO_FX} .rl-fx-text').innerText.trim(),
+    }
+  })()`)
+  const want = ANIM_ZERO_BURSTS * ANIM_ZERO_SPARKS
+  if (r.sparks !== want) throw new Error(`у фейерверка идут ${r.sparks} анимаций частиц, а не ${want}`)
+  if (r.flash !== 1) throw new Error('у фейерверка нет зелёной вспышки')
+  if (!r.field || !r.spin) throw new Error('во время фейерверка поле или «Крутить» нажимаются')
+  if (r.text !== text) throw new Error(`надпись фейерверка «${r.text}», а не «${text}»`)
+}
+
+// Фейерверк в окне: частицы в конце полёта (самом дальнем месте) и надпись — внутри окна, надпись не вылезла,
+// страница не шире окна; на телефоне — 320, 360 и своя ширина. Анимации частиц после замера стоят в конце
+async function zeroFxFits(d: Device): Promise<void> {
+  for (const width of fieldWidths(d)) {
+    await d.setWidth(width)
+    await d.fitsWidth()
+    const problems = await d.eval<string[]>(`(() => {
+      const out = []
+      for (const a of document.getAnimations()) {
+        if (a.animationName !== 'anim-spark') continue
+        a.pause()
+        a.currentTime = a.effect.getComputedTiming().endTime - 1
+      }
+      const inside = (r) => r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
+      const sparks = [...document.querySelectorAll('${ZERO_FX} .rl-fx-spark')].map((s) => s.getBoundingClientRect())
+      const out1 = sparks.filter((r) => !inside(r))
+      if (out1.length) out.push(out1.length + ' частиц за краем окна, первая ' + [out1[0].left, out1[0].top, out1[0].right, out1[0].bottom].map(Math.round).join(' '))
+      const t = document.querySelector('${ZERO_FX} .rl-fx-text')
+      if (!inside(t.getBoundingClientRect())) out.push('надпись за краем окна')
+      if (t.scrollWidth > t.clientWidth + 1) out.push('надпись шире блока')
+      return out
+    })()`)
+    if (problems.length) throw new Error(`фейерверк при окне ${width} px:\n  ${problems.join('\n  ')}`)
+  }
+  await d.setWidth()
+}
+
+// Касание — фейерверк сразу уходит (не дожидаясь своих ≈ 2,5 с)
+async function zeroFxTap(d: Device): Promise<void> {
+  const started = Date.now()
+  await tap(d, `${ZERO_FX} .rl-fx-tap`)
+  await waitTrue(d, ZERO_FX_GONE, 'фейерверк ушёл после касания')
+  if (Date.now() - started > 1000) throw new Error('после касания фейерверк ушёл не сразу')
+}
+
+// Ставки с поля и одна новая; «Крутить» → «Крутить» в окне «Ваши ставки»
+async function zeroSpin(d: Device, spot: string, line: string): Promise<void> {
+  if (await d.eval<boolean>(`!document.body.innerText.includes('На поле: 0')`)) {
+    await d.click('Убрать')
+    await d.waitText('На поле: 0')
+  }
+  await tap(d, spot)
+  await d.waitText(line)
+  await d.click('Крутить')
+  await d.waitText('Ваши ставки')
+  await tap(d, '.rl-modal button.primary')
+  await waitTrue(d, MODAL_GONE, 'окно закрылось после «Крутить»')
+}
+
+// Рулетка, зеро (Р-24 п. 1, Р-25 п. 2): выпадение подменено (ZERO_RANDOM). Ставка на «0» → колесо докрутилось →
+// фейерверк (идут анимации частиц и вспышки, снимок посреди), касание — ушёл, «Невероятное чутьё! Поздравляем!»
+// в карточке итога; ставка на красное, тап по колесу («сразу итог») — фейерверк после итога, «Зеро! Ты упустил
+// свой шанс»; «Уменьшить движение» — без фейерверка, надпись есть. В 'stats:roulette' — counts по вращениям
+async function rouletteZero(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await d.beforeLoad(ZERO_RANDOM)
+  const lucky = 'Невероятное чутьё! Поздравляем!'
+  const missed = 'Зеро! Ты упустил свой шанс'
+  await screen('Рулетка — зеро: ставка на 0, фейерверк', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await openTile(d, 'Рулетка')
+    await d.waitText('Чисел в ставке')
+    await zeroSpin(d, '[data-n="0"]', 'Зеро — 10')
+    await d.waitFor(CLOSE_UP)
+    // колесо докрутилось само — после итога фейерверк
+    await zeroFxRunning(d, lucky)
+    await sleep(600) // посреди: залпы разлетаются, фон вспыхнул
+    await d.shot('night-22-ruletka-zero-feyerverk', false)
+    await zeroFxTap(d)
+    const { number, payout } = await rouletteResult(d)
+    if (number !== 0 || payout !== 360) throw new Error(`выпало ${number}, выплата ${payout}, а не зеро и 360`)
+    const card = await d.eval<string>(`document.querySelector('.rl-spin').innerText`)
+    if (!card.includes(lucky)) throw new Error(`в карточке итога нет «${lucky}»: ${card}`)
+    await d.waitText(`Фишки: ${chips(1350)}`)
+    const stats = await getRecord<RouletteStats>(d, 'stats:roulette')
+    const want = { n0: 1, small: 1, smallNet: 350 }
+    if (JSON.stringify(stats?.counts) !== JSON.stringify(want) || stats?.counted !== 1) {
+      throw new Error(`в stats:roulette ${JSON.stringify(stats)}, а counts должен быть ${JSON.stringify(want)}`)
+    }
+    await measureRoulette(d)
+    await d.shot('night-23-ruletka-zero-itog')
+  })
+  await screen('Рулетка — зеро: ставка на красное, «сразу итог»', size, async () => {
+    await zeroSpin(d, '[data-spot="red"]', 'Красное — 10')
+    await d.waitFor(CLOSE_UP)
+    await tap(d, '.rl-close-tap') // тап по колесу — сразу итог, фейерверк — после него
+    await zeroFxRunning(d, missed)
+    await zeroFxFits(d)
+    await zeroFxTap(d)
+    const { number, payout } = await rouletteResult(d)
+    if (number !== 0 || payout !== 0) throw new Error(`выпало ${number}, выплата ${payout}, а не зеро и 0`)
+    const card = await d.eval<string>(`document.querySelector('.rl-spin').innerText`)
+    if (!card.includes(missed) || !card.includes('Ставки проиграли')) throw new Error(`в карточке итога нет «${missed}»: ${card}`)
+    const stats = await getRecord<RouletteStats>(d, 'stats:roulette')
+    if (stats?.counts?.n0 !== 2 || stats.counts.small !== 2 || stats.counts.smallNet !== 340 || stats.counted !== 2) {
+      throw new Error(`в stats:roulette после второго зеро ${JSON.stringify(stats)}`)
+    }
+    await d.shot('night-24-ruletka-zero-krasnoe')
+  })
+  await screen('Рулетка — зеро при «Уменьшить движение»: только надпись', size, async () => {
+    await d.reducedMotion(true)
+    const balls = `document.querySelectorAll('.rl-history .rl-ball').length`
+    const before = await d.eval<number>(balls)
+    await zeroSpin(d, '[data-n="0"]', 'Зеро — 10')
+    const started = Date.now()
+    while ((await d.eval<number>(balls)) === before) {
+      if (await d.eval<boolean>(`!!document.querySelector('.rl-close, ${ZERO_FX}')`)) throw new Error('при «Уменьшить движение» крупный план или фейерверк')
+      if (Date.now() - started > TIMEOUT) throw new Error('при «Уменьшить движение» нет итога')
+      await sleep(50)
+    }
+    await sleep(500)
+    if (!(await d.eval<boolean>(ZERO_FX_GONE))) throw new Error('при «Уменьшить движение» фейерверк')
+    const card = await d.eval<string>(`document.querySelector('.rl-spin').innerText`)
+    if (!card.includes(lucky)) throw new Error(`при «Уменьшить движение» в карточке нет «${lucky}»: ${card}`)
+    const stats = await getRecord<RouletteStats>(d, 'stats:roulette')
+    if (stats?.counts?.n0 !== 3 || stats.counted !== 3) throw new Error(`в stats:roulette после третьего зеро ${JSON.stringify(stats)}`)
+    await d.reducedMotion(false)
+  })
 }
 
 // ─── «Кладоискатель» ─────────────────────────────────────────────────────────
