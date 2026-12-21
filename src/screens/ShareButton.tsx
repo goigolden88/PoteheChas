@@ -49,7 +49,7 @@ export function ShareButton({ line, children }: { line: string; children?: React
       {shown === 'manual' && (
         <label>
           <span className="field-label">Скопируйте строку</span>
-          <textarea className="field" readOnly rows={3} value={text} onFocus={(e) => e.currentTarget.select()} />
+          <textarea className="field" readOnly rows={4} value={text} onFocus={(e) => e.currentTarget.select()} />
         </label>
       )}
     </>

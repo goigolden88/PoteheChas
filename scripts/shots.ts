@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build, preview } from 'vite'
 import { ANIM_COIN_TOSS, ANIM_ZERO_BURSTS, ANIM_ZERO_SPARKS, FEEDBACK_URL } from '../src/config.ts'
+import { daySeed } from '../src/random.ts'
 import { hourglassIcon } from './icons.ts'
 
 const OUT = 'shots'
@@ -2435,6 +2436,172 @@ async function treasure(cdp: Cdp, size: Size): Promise<void> {
   })
 }
 
+// ─── «Уровень дня» и «Поделиться» (Р-30) ─────────────────────────────────────
+
+const APP_URL = 'https://goigolden88.github.io/PoteheChas/' // адрес в тексте «Поделиться» (src/games/daily.ts)
+const TODAY = `(() => { const t = new Date(); return String(t.getFullYear()) + String(t.getMonth() + 1).padStart(2, '0') + String(t.getDate()).padStart(2, '0') })()`
+
+// Подмена «Поделиться» телефона (navigator.share): записывает, с чем вызвана; off — как на компьютере, его нет
+const SHARE_STUB = `Object.defineProperty(navigator, 'share', { configurable: true, value: (data) => { window.__shared = data; return Promise.resolve() } })`
+const SHARE_OFF = `Object.defineProperty(navigator, 'share', { configurable: true, value: undefined })`
+// Буфер обмена: пишет — записывает текст; недоступен — отказ
+const CLIPBOARD_OK = `Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => { window.__copied = t; return Promise.resolve() } } })`
+const CLIPBOARD_FAIL = `Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.reject(new Error('нет буфера')) } })`
+
+type DailyRecord = { at: number; line: string } | null
+type DailyGame = { stake: number; state: { seed: number; digs: number[]; cols: number; rows: number; treasures: number; mines: string; helper: boolean; mode: string; daily?: { day: string; counted: boolean } } } | null
+
+// «Поделиться» с подменой navigator.share: вызван ровно с текстом «строка + адрес»
+async function sharedWith(d: Device, line: string): Promise<void> {
+  await d.eval(`window.__shared = null; ${SHARE_STUB}`)
+  await d.click('Поделиться')
+  await waitTrue(d, '!!window.__shared', 'вызов navigator.share')
+  const data = await d.eval<{ text?: string }>('window.__shared')
+  if (data.text !== `${line}\n${APP_URL}`) throw new Error(`navigator.share вызван с ${JSON.stringify(data)}`)
+}
+
+// Выбор игрока перед картой не тронут уровнем дня: «Начать» в этом сценарии не нажимали — части treasure в settings нет
+async function choiceUntouched(d: Device): Promise<void> {
+  const choice = await treasureChoice(d)
+  if (choice) throw new Error(`уровень дня записал выбор игрока: ${JSON.stringify(choice)}`)
+}
+
+// «Уровень дня» «Кладоискателя»: панель с кнопкой → карта дня с шапкой «Уровень дня · ДД.ММ» (зерно дня, выбор
+// 9×9 · 3 · мало · на ходы) → раскопка и перезагрузка — та же карта → до конца партии: зачёт в daily:treasure:<сегодня>,
+// «Поделиться» рядом с «Ещё карта» (navigator.share — текст и адрес) → панель «Уровень дня ✓» и «Поделиться»
+// в трёх гаммах; без navigator.share — «Скопировано»; без буфера — поле «Скопируйте строку» → повтор: подпись, без
+// фишек, зачёт прежний → запись дня putRecord — её строка на панели; страница не шире окна на 320
+async function daily(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  let today = ''
+  const head = () => `Уровень дня · ${dayShown(today)}`
+  await screen('Уровень дня — панель', size, async () => {
+    await d.goto()
+    await d.waitText('Кладоискатель')
+    today = await d.eval<string>(TODAY)
+    await openTile(d, 'Кладоискатель')
+    await treasurePanel(d)
+    await d.waitText('Уровень дня — одна карта на всех в этот день: 9×9, 3 клада')
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Уровень дня' && !b.disabled)`, 'кнопка «Уровень дня»')
+    if (await d.eval<boolean>(`document.body.innerText.includes('Поделиться')`)) throw new Error('«Поделиться» до партии дня')
+    await d.measure()
+    await d.shot('night-40-den-panel')
+  })
+  let dugBefore = ''
+  await screen('Уровень дня — карта дня', size, async () => {
+    await d.click('Уровень дня')
+    await d.waitText(head())
+    await d.waitText('Ходов: 0 · норма —')
+    await d.waitText('Клады: 0 из 3')
+    if (await d.eval<boolean>(`document.body.innerText.includes('Повтор — без фишек')`)) throw new Error('у партии в зачёт подпись повтора')
+    await treasureMapOk(d, 9, 9)
+    const land = await d.eval<number[]>(TR_LAND)
+    await digCell(d, land[0], 1)
+    const record = await getRecord<DailyGame>(d, 'game:treasure')
+    const s = record?.state
+    if (!s || s.seed !== daySeed(today, 'treasure') || s.daily?.day !== today || s.daily.counted !== true) throw new Error(`запись партии дня: ${JSON.stringify(s)}`)
+    if (s.cols !== 9 || s.rows !== 9 || s.treasures !== 3 || s.mines !== 'few' || s.helper || s.mode !== 'moves') throw new Error(`выбор карты дня: ${JSON.stringify(s)}`)
+    await choiceUntouched(d)
+    dugBefore = await d.eval<string>(TR_DUG)
+    await measureTreasure(d)
+    await d.shot('night-41-den-karta')
+  })
+  await screen('Уровень дня — перезагрузка: та же карта', size, async () => {
+    await d.reload()
+    await d.waitText(head())
+    await d.waitText('Ходов: 1 · норма ')
+    if ((await d.eval<string>(TR_DUG)) !== dugBefore) throw new Error('после перезагрузки другая карта дня')
+  })
+  let line = ''
+  await screen('Уровень дня — итог в зачёт и «Поделиться»', size, async () => {
+    for (let i = 0; i < 81; i++) {
+      if (await d.eval<boolean>(`document.body.innerText.includes('Ещё карта')`)) break
+      const land = await d.eval<number[]>(TR_LAND)
+      if (!land.length) break
+      await tap(d, `.tr-map .tr-cell:nth-child(${land[0] + 1})`)
+      await waitTrue(d, `!document.querySelector('.tr-map .tr-cell:nth-child(${land[0] + 1})').matches('button')`, `раскопка клетки ${land[0]}`)
+    }
+    await d.waitText('Ещё карта')
+    await d.waitText('Поделиться')
+    const record = await getRecord<DailyRecord>(d, `daily:treasure:${today}`)
+    line = record?.line ?? ''
+    const prefix = `Потехе час · Кладоискатель · ${dayShown(today)} · `
+    if (!record || !Number.isInteger(record.at) || !line.startsWith(prefix) || !/(\d+ ход\S* \(норма \d+\)|клады \d+ из 3)$/.test(line)) {
+      throw new Error(`зачёт дня: ${JSON.stringify(record)}`)
+    }
+    const text = await d.eval<string>('document.body.innerText')
+    const won = text.includes('Все клады найдены')
+    if (won !== /ход/.test(line.slice(prefix.length))) throw new Error(`строка «${line}» не по итогу партии`)
+    if ((await getRecord<DailyGame>(d, 'game:treasure')) !== null) throw new Error('после итога осталась запись партии')
+    await d.measure()
+    await d.shot('night-42-den-itog')
+    await sharedWith(d, line)
+  })
+  for (const [id, label] of THEMES) {
+    await screen(`Уровень дня — сыгран, гамма ${label}`, size, async () => {
+      if (id === 'night') await d.click('Ещё карта')
+      else {
+        await d.click('← Игры')
+        await pickTheme(d, id, label)
+        await openTile(d, 'Кладоискатель')
+      }
+      await d.waitText('Уровень дня ✓')
+      await d.waitText('Поделиться')
+      await d.measure()
+      await d.shot(`${id}-43-den-sygran`)
+    })
+  }
+  await screen('Уровень дня — «Поделиться» на панели и без окна телефона', size, async () => {
+    await sharedWith(d, line)
+    // Без navigator.share (компьютер) — копия в буфер и подтверждение
+    await d.eval(`window.__copied = null; ${SHARE_OFF}; ${CLIPBOARD_OK}`)
+    await d.click('Поделиться')
+    await d.waitText('Скопировано — вставьте в чат')
+    const copied = await d.eval<string>('window.__copied')
+    if (copied !== `${line}\n${APP_URL}`) throw new Error(`в буфер ушло ${JSON.stringify(copied)}`)
+    await d.measure()
+    await d.shot('day-44-den-skopirovano')
+    // Буфер недоступен — строка выделяемым полем
+    await d.eval(CLIPBOARD_FAIL)
+    await d.click('Поделиться')
+    await d.waitText('Скопируйте строку')
+    const field = await d.eval<string>(`document.querySelector('textarea.field')?.value ?? ''`)
+    if (field !== `${line}\n${APP_URL}`) throw new Error(`в поле ${JSON.stringify(field)}`)
+    await d.measure()
+    await d.shot('day-45-den-pole')
+  })
+  await screen('Уровень дня — повтор без зачёта', size, async () => {
+    const before = await getRecord<DailyRecord>(d, `daily:treasure:${today}`)
+    const balance = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance
+    await d.click('Уровень дня ✓')
+    await d.waitText(head())
+    await d.waitText('Повтор — без фишек и рекорда')
+    const land = await d.eval<number[]>(TR_LAND)
+    await digCell(d, land[0], 1)
+    const record = await getRecord<DailyGame>(d, 'game:treasure')
+    if (record?.state.daily?.counted !== false || record.state.daily.day !== today) throw new Error(`запись повтора: ${JSON.stringify(record?.state.daily)}`)
+    if ((await d.eval<string>(TR_DUG)).split(' | ')[0] !== dugBefore.split(' | ')[0]) throw new Error('повтор — не та карта дня')
+    await d.measure()
+    await d.shot('day-46-den-povtor')
+    await d.click('Новая карта')
+    await d.click('Бросить')
+    await d.waitText('Уровень дня ✓')
+    const after = await getRecord<DailyRecord>(d, `daily:treasure:${today}`)
+    if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error(`повтор переписал зачёт: ${JSON.stringify(after)}`)
+    const now = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance
+    if (now !== balance) throw new Error(`повтор изменил кошелёк: ${balance} → ${now}`)
+    await choiceUntouched(d)
+  })
+  await screen('Уровень дня — запись дня из хранилища', size, async () => {
+    const put = `Потехе час · Кладоискатель · ${dayShown(today)} · 9 ходов (норма 11)`
+    await putRecord(d, `daily:treasure:${today}`, { at: Date.now(), line: put })
+    await d.reload()
+    await d.waitText('Уровень дня ✓')
+    await sharedWith(d, put)
+    await d.measure()
+  })
+}
+
 // Архипелаг на экране: суша (клетки-кнопки до первой раскопки) — не меньше двух связных частей по восьми соседям;
 // в каждой — ровно один причал со значком внутри клетки и словом «причал» в подписи
 async function archipelagoOk(d: Device, cols: number, rows: number): Promise<void> {
@@ -3324,6 +3491,12 @@ const SCENARIOS: Scenario[] = [
     about:
       '«Кладоискатель»: большая карта с «Помощником» (клетки ≥ 24 px), «Подсказка», меню пометок, «Мина» защищает, «Новая карта», «На время»; бонусы — значки, компас, «Лопата» (мина обезврежена), «Миноискатель» (обводка), перезагрузка, гаммы',
     run: treasureChoices,
+  },
+  {
+    name: 'daily',
+    about:
+      '«Уровень дня» «Кладоискателя»: кнопка на панели, карта дня с шапкой (зерно дня), перезагрузка — та же карта, итог в зачёт и «Поделиться» (navigator.share — текст и адрес), «Уровень дня ✓» в трёх гаммах, без navigator.share — «Скопировано», без буфера — поле, повтор без фишек и зачёта, запись дня из хранилища',
+    run: daily,
   },
   {
     name: 'stats',
