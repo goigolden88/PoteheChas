@@ -9,14 +9,20 @@
 // Бонусы (Р-29): до забега — галочка «Бонусы» (часть 'roll' записи 'settings', пишется по «Начать»); в забеге с
 // бонусами — «Щит · 20» и «Перо · 10» рядом с «Разменять» и строка значков над холстом (действующий бонус с
 // остатком секунд, заряд двойного прыжка); рекорд — по варианту забега.
+// «Уровень дня» (Р-30): до забега кнопка над «Начать» — трасса дня (зерно дня, бонусы — по галочке), над холстом
+// «Уровень дня · ДД.ММ»; первый законченный забег дня — в зачёт (итог с daily, после него «Поделиться» рядом с «Ещё
+// забег»), повтор — без фишек и рекорда. Сегодня сыгран — «Уровень дня ✓» и «Поделиться» строкой зачёта.
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { animTiming, FLASH } from '../../anim/fly'
 import { motionEnabled } from '../../anim/motion'
 import { ANIM_WIN_FLASH } from '../../config'
 import { cryptoRandom, randomBelow } from '../../random'
+import { ShareButton } from '../../screens/ShareButton'
+import { dayLabel } from '../../screens/statsLines'
 import { store } from '../../store/db'
 import { formatChips } from '../../wallet'
-import { parseStats, statsKey } from '../stats'
+import { loadDaily, type Daily } from '../daily'
+import { localDay, parseStats, statsKey } from '../stats'
 import type { GameScreenProps } from '../types'
 import {
   ROLL_CANVAS_ASPECT,
@@ -36,6 +42,7 @@ import { drawScene, readPalette, type Palette } from './draw'
 import {
   abandon,
   canBuy,
+  dailySeed,
   heightOf,
   nominalOf,
   parseRoll,
@@ -46,6 +53,7 @@ import {
   startRun,
   step,
   toSaved,
+  type DailyPlay,
   type RollCause,
   type RollEvent,
   type RollLog,
@@ -55,24 +63,42 @@ import { loadRollSettings, ROLL_DEFAULTS, saveRollSettings } from './settings'
 import { makeTrack, type Track } from './track'
 import { cameraFor, groundAt, heroPose, type Camera } from './view'
 
-// Забег: трасса, состояние правил, журнал нажатий
-type Run = { track: Track; state: RollState; log: RollLog }
+// Забег: трасса, состояние правил, журнал нажатий; daily — забег «Уровня дня» (нет — обычный)
+type Run = { track: Track; state: RollState; log: RollLog; daily?: DailyPlay }
 
 // До забега — «Начать»; идёт; отсчёт перед продолжением; пауза; окончен
 type Phase = 'ready' | 'run' | 'count' | 'pause' | 'over'
 
-// Итог на экране: saved — null, пока пишется; false — не сохранилось; bonuses — вариант забега
-type Over = { bank: number; burned: number; cause: RollCause | null; record: boolean; saved: boolean | null; bonuses: boolean }
+// Итог на экране: saved — null, пока пишется; false — не сохранилось; bonuses — вариант забега; replay — повтор
+// уровня дня (без фишек и рекорда); line — строка «Поделиться» забега дня в зачёт после записи итога
+type Over = {
+  bank: number
+  burned: number
+  cause: RollCause | null
+  record: boolean
+  saved: boolean | null
+  bonuses: boolean
+  replay: boolean
+  line: string | null
+}
+
+// Сегодня (местная дата) и его зачёт; null — ещё читается
+type Today = { day: string; done: Daily | null }
 
 // Счётчики и значки на экране: бонусы — секунд осталось (вверх до целого), заряд двойного прыжка
 type Hud = { unbanked: number; bank: number; bonuses: boolean; shield: number; feather: number; magnet: number; double: number }
 
-const freshRun = (seed: number, bonuses: boolean): Run => ({ track: makeTrack(seed, bonuses), state: startRun(seed, bonuses), log: [] })
+const freshRun = (seed: number, bonuses: boolean, daily?: DailyPlay): Run => ({
+  track: makeTrack(seed, bonuses),
+  state: startRun(seed, bonuses),
+  log: [],
+  ...(daily ? { daily } : {}),
+})
 const newSeed = () => randomBelow(0x1_0000_0000, cryptoRandom)
 
 function restore(saved: unknown): Run | null {
   const r = parseRoll(saved)
-  return r && { track: makeTrack(r.state.seed, r.state.bonuses), state: r.state, log: r.log }
+  return r && { track: makeTrack(r.state.seed, r.state.bonuses), state: r.state, log: r.log, ...(r.daily ? { daily: r.daily } : {}) }
 }
 
 const seconds = (steps: number) => Math.ceil(steps / ROLL_STEPS_PER_SECOND)
@@ -122,6 +148,10 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const [hud, setHud] = useState<Hud>(() => hudOf(run.current.state))
   const [flash, setFlash] = useState(0) // сколько раз сменился номинал на глазах (вспышка числа)
   const [over, setOver] = useState<Over | null>(null)
+  // Забег дня на экране (подпись над холстом) — тот же, что run.current.daily; сегодня и его зачёт — читаются, пока
+  // виден выбор перед забегом
+  const [daily, setDaily] = useState<DailyPlay | null>(restored?.daily ?? null)
+  const [today, setToday] = useState<Today | null>(null)
 
   const shown = useRef(hud) // счётчики на экране сейчас
   const phaseRef = useRef(phase)
@@ -162,11 +192,28 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     }
   }, [])
 
+  // Зачёт уровня дня — при каждом показе выбора перед забегом (до первого и после записанного итога — уже с ✓);
+  // не прочиталось — как нет
+  const choosing = phase === 'ready' || (phase === 'over' && over?.saved === true)
+  useEffect(() => {
+    if (!choosing) return
+    let alive = true
+    const day = localDay(new Date())
+    setToday(null)
+    loadDaily('roll', day).then(
+      (done) => alive && setToday({ day, done }),
+      () => alive && setToday({ day, done: null }),
+    )
+    return () => {
+      alive = false
+    }
+  }, [choosing])
+
   // Записать забег, пока идёт: на старте, после «Разменять», на паузе и при уходе с экрана
   function saveRun(): Promise<boolean> {
     const r = run.current
     if (r.state.status !== 'play') return Promise.resolve(false)
-    return props.current.save(toSaved(r.state, r.log)).then((ok) => {
+    return props.current.save(toSaved(r.state, r.log, r.daily)).then((ok) => {
       if (ok) setStale(false) // запись прежних правил перезаписана
       return ok
     })
@@ -200,21 +247,26 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   }
 
   // Конец забега: итог в кошелёк и статистику (finish); не сохранилось — забег на месте, повтор кнопкой
+  // Забег дня в зачёт — итог с daily (главная пишет 'daily:roll:<день>'), строка «Поделиться» — после записи;
+  // повтор — без фишек и рекорда
   async function settle() {
-    const s = run.current.state
+    const { state: s, daily: d } = run.current
     if (finishing.current || s.status !== 'over') return
     finishing.current = true
-    setOver((o) => ({ bank: s.bank, burned: s.burned, cause: s.cause, record: o?.record ?? false, saved: null, bonuses: s.bonuses }))
-    const ok = await props.current.finish(rollResult(s))
+    const replay = !!d && !d.counted
+    const base = { bank: s.bank, burned: s.burned, cause: s.cause, bonuses: s.bonuses, replay }
+    setOver((o) => ({ ...base, record: o?.record ?? false, saved: null, line: null }))
+    const result = rollResult(s, d)
+    const ok = await props.current.finish(result)
     finishing.current = false
     const variant = rollVariant(s.bonuses)
     const prev = best.current[variant]
-    const record = ok && s.bank > 0 && (prev === undefined || s.bank > prev)
+    const record = ok && !replay && s.bank > 0 && (prev === undefined || s.bank > prev)
     if (ok) {
       if (record) best.current = { ...best.current, [variant]: s.bank }
       setStale(false)
     }
-    setOver({ bank: s.bank, burned: s.burned, cause: s.cause, record, saved: ok, bonuses: s.bonuses })
+    setOver({ ...base, record, saved: ok, line: ok && result.daily ? result.daily.line : null })
   }
 
   // Пауза: шаги стоят, палец отпущен, забег пишется
@@ -398,9 +450,11 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
 
   // ─── Кнопки ───────────────────────────────────────────────────────────────────────────────────
 
-  // Новый забег с выбранной галочкой «Бонусы»; выбор пишется в 'settings' (не записался — забег всё равно идёт)
-  function start() {
-    run.current = freshRun(newSeed(), bonuses)
+  // Новый забег с выбранной галочкой «Бонусы»; выбор пишется в 'settings' (не записался — забег всё равно идёт).
+  // Забег дня — трасса от зерна дня, бонусы — по той же галочке
+  function start(day?: DailyPlay) {
+    run.current = day ? freshRun(dailySeed(day.day), bonuses, day) : freshRun(newSeed(), bonuses)
+    setDaily(day ?? null)
     void saveRollSettings({ bonuses }).catch(() => undefined)
     camera.current = null
     held.current = false
@@ -410,6 +464,13 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     syncHud()
     setPhase('run')
     void saveRun()
+  }
+
+  // «Уровень дня»: день — местная дата старта; зачёт этого дня уже есть — повтор без зачёта
+  function startDaily() {
+    if (!today) return
+    const day = localDay(new Date())
+    start({ day, counted: !(today.day === day && today.done) })
   }
 
   function resume() {
@@ -441,6 +502,18 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     </>
   )
 
+  // «Уровень дня» над «Начать» и «Ещё забег»: сегодня сыгран — «Уровень дня ✓» (повтор) и, если share, «Поделиться»
+  // строкой зачёта; пока зачёт читается — кнопка выключена
+  const dailyChoice = (share: boolean) => {
+    const button = (
+      <button type="button" className="big" disabled={!today} onClick={startDaily}>
+        {today?.done ? 'Уровень дня ✓' : 'Уровень дня'}
+      </button>
+    )
+    return today?.done && share ? <ShareButton line={today.done.line}>{button}</ShareButton> : <div className="choices">{button}</div>
+  }
+  const replayNote = <p className="muted roll-note">Повтор — без фишек и рекорда</p>
+
   // Значки над холстом: действующий бонус с остатком секунд, заряд двойного прыжка
   const badges: string[] = []
   if (hud.shield > 0) badges.push(`Щит ${hud.shield} с`)
@@ -450,6 +523,12 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
 
   return (
     <section className="roll-game">
+      {daily && phase !== 'ready' && (
+        <>
+          <p className="lead roll-note">Уровень дня · {dayLabel(daily.day)}</p>
+          {!daily.counted && replayNote}
+        </>
+      )}
       <div className="roll-bar">
         <span className="roll-count-line">
           Несданное: <b>{formatChips(hud.unbanked)}</b> · номинал{' '}
@@ -499,8 +578,13 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           {stale && <p className="lead tr-note">Незаконченный забег был по прежним правилам — начните новый</p>}
           <p className="roll-note">Тап — прыжок (держать — выше), свайп вниз — лечь. Собирайте фишки и вовремя жмите «Разменять»: врезались — несданное сгорит.</p>
           {bonusesChoice}
+          <p className="muted roll-note">
+            Уровень дня — одна трасса на всех в этот день, бонусы — по галочке. В зачёт — первый законченный забег, повтор — без
+            фишек и рекорда.
+          </p>
+          {dailyChoice(true)}
           <div className="choices">
-            <button type="button" className="big primary" onClick={start}>
+            <button type="button" className="big primary" onClick={() => start()}>
               Начать
             </button>
           </div>
@@ -546,7 +630,9 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
               Закончить забег
             </button>
           </div>
-          <p className="muted roll-note">«Закончить забег» — банк в кошелёк, несданное сгорит.</p>
+          <p className="muted roll-note">
+            {daily && !daily.counted ? '«Закончить забег» — повтор без фишек, несданное сгорит.' : '«Закончить забег» — банк в кошелёк, несданное сгорит.'}
+          </p>
         </div>
       )}
 
@@ -555,8 +641,10 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           <p className="lead loss roll-note">Забег окончен</p>
           {over.cause && <p className="muted roll-note">{CAUSE_TEXT[over.cause]}</p>}
           <p className="roll-note">
-            Банк: <b>{formatChips(over.bank)}</b> → в кошелёк
+            Банк: <b>{formatChips(over.bank)}</b>
+            {over.replay ? '' : ' → в кошелёк'}
           </p>
+          {over.replay && replayNote}
           <p className="roll-note">Сгорело несданного: {formatChips(over.burned)}</p>
           {over.record && (
             <p className={motion ? `lead win roll-note ${FLASH}` : 'lead win roll-note'} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined}>
@@ -564,17 +652,26 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
             </p>
           )}
           {over.saved !== false && bonusesChoice}
-          <div className="choices">
-            {over.saved === false ? (
+          {over.saved === true && dailyChoice(!over.line)}
+          {over.saved === false ? (
+            <div className="choices">
               <button type="button" className="big primary" onClick={() => void settle()}>
                 Записать итог ещё раз
               </button>
-            ) : (
-              <button type="button" className="big primary" disabled={over.saved === null} onClick={start}>
+            </div>
+          ) : over.line ? (
+            <ShareButton line={over.line}>
+              <button type="button" className="big primary" onClick={() => start()}>
                 Ещё забег
               </button>
-            )}
-          </div>
+            </ShareButton>
+          ) : (
+            <div className="choices">
+              <button type="button" className="big primary" disabled={over.saved === null} onClick={() => start()}>
+                Ещё забег
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>

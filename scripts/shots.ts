@@ -2600,6 +2600,140 @@ async function daily(cdp: Cdp, size: Size): Promise<void> {
     await sharedWith(d, put)
     await d.measure()
   })
+  await dailyRoll(d, size, today)
+}
+
+type DailyRoll = { stake: number; state: { seed: number; bonuses: boolean; daily?: { day: string; counted: boolean } } } | null
+
+// Гамма с главной — и «Ночь» (у неё атрибута data-theme нет, pickTheme её не дождётся)
+async function pickAnyTheme(d: Device, id: Theme, label: string): Promise<void> {
+  if (id !== 'night') return pickTheme(d, id, label)
+  await d.click('Настройки')
+  await d.waitText('Оформление')
+  await d.click(label)
+  await waitTrue(d, `!document.documentElement.hasAttribute('data-theme')`, 'гамма «Ночь»')
+  await d.click('← Главная')
+  await d.waitText('Кладоискатель')
+}
+
+// Кнопка «Уровень дня» / «Уровень дня ✓» на экране «Катись, фишка» нажимается (зачёт прочитан)
+const rollDailyReady = (d: Device, text: string) =>
+  waitTrue(d, `[...document.querySelectorAll('.roll-card button')].some((b) => b.innerText.trim() === ${JSON.stringify(text)} && !b.disabled)`, `кнопка «${text}»`)
+
+// Забег идёт: «Пауза» → «Закончить забег» → «Забег окончен» (банк — с карточки итога)
+async function rollQuit(d: Device): Promise<number> {
+  await d.click('Пауза')
+  await d.waitText('Забег на паузе')
+  await d.click('Закончить забег')
+  await d.waitText('Забег окончен')
+  await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Ещё забег' && !b.disabled)`, '«Ещё забег»')
+  return Number(await d.eval<string>(`(/Банк: (\\d+)/.exec(document.querySelector('.roll-card').innerText) || [])[1] || 'NaN'`))
+}
+
+// «Катись, фишка» дня (#48): до забега «Уровень дня» над «Начать» → забег дня с подписью «Уровень дня · ДД.ММ»
+// (запись забега: зерно дня, daily в зачёт; бонусы — по галочке) → «Закончить забег»: зачёт в daily:roll:<сегодня>
+// строкой «… · банк N», «Поделиться» рядом с «Ещё забег» → «Уровень дня ✓» и «Поделиться» в трёх гаммах → запись дня
+// putRecord (« · без бонусов») — её строка → повтор: подпись, запись без зачёта, кошелёк и зачёт прежние
+async function dailyRoll(d: Device, size: Size, today: string): Promise<void> {
+  const head = `Уровень дня · ${dayShown(today)}`
+  const open = async () => {
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+  }
+  await screen('«Катись, фишка» дня — до забега', size, async () => {
+    await open()
+    await pickAnyTheme(d, 'night', 'Ночь')
+    await openTile(d, 'Катись, фишка')
+    await d.waitText('Уровень дня — одна трасса на всех в этот день')
+    await rollDailyReady(d, 'Уровень дня')
+    // «Уровень дня» — над «Начать»
+    const above = await d.eval<boolean>(`(() => {
+      const bs = [...document.querySelectorAll('.roll-card button')]
+      const day = bs.find((b) => b.innerText.trim() === 'Уровень дня'), go = bs.find((b) => b.innerText.trim() === 'Начать')
+      return !!day && !!go && day.getBoundingClientRect().bottom <= go.getBoundingClientRect().top
+    })()`)
+    if (!above) throw new Error('«Уровень дня» не над «Начать»')
+    if (await d.eval<boolean>(`document.body.innerText.includes('Поделиться')`)) throw new Error('«Поделиться» до забега дня')
+    await rollFits(d)
+    await d.measure()
+    await d.shot('night-47-den-katis-start')
+  })
+  let line = ''
+  await screen('«Катись, фишка» дня — забег и итог в зачёт', size, async () => {
+    const balance = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance ?? 0
+    await d.click('Уровень дня')
+    await d.waitText(head)
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`, 'забег идёт («Пауза»)')
+    if (await d.eval<boolean>(`document.body.innerText.includes('Повтор — без фишек')`)) throw new Error('у забега в зачёт подпись повтора')
+    await sleep(800)
+    await rollFits(d)
+    await d.shot('night-48-den-katis-zabeg')
+    const record = await getRecord<DailyRoll>(d, 'game:roll')
+    const s = record?.state
+    if (!s || s.seed !== daySeed(today, 'roll') || s.daily?.day !== today || s.daily.counted !== true) throw new Error(`запись забега дня: ${JSON.stringify(s)}`)
+    if (s.bonuses !== true) throw new Error('забег дня не по галочке «Бонусы» (по умолчанию включена)')
+    const bank = await rollQuit(d)
+    await d.waitText(head)
+    await d.waitText('Поделиться')
+    const daily = await getRecord<DailyRecord>(d, `daily:roll:${today}`)
+    line = daily?.line ?? ''
+    if (!daily || !Number.isInteger(daily.at) || line !== `Потехе час · Катись, фишка · ${dayShown(today)} · банк ${bank}`) throw new Error(`зачёт дня: ${JSON.stringify(daily)}, банк ${bank}`)
+    // «Поделиться» — рядом с «Ещё забег», в одном ряду
+    const row = await d.eval<string[]>(`(() => {
+      const share = [...document.querySelectorAll('.roll-card button')].find((b) => b.innerText.trim() === 'Поделиться')
+      return share ? [...share.parentElement.querySelectorAll('button')].map((b) => b.innerText.trim()) : []
+    })()`)
+    if (JSON.stringify(row) !== JSON.stringify(['Ещё забег', 'Поделиться'])) throw new Error(`ряд «Поделиться»: ${JSON.stringify(row)}`)
+    const now = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance
+    if (now !== balance + bank) throw new Error(`кошелёк ${balance} → ${now}, банк ${bank}`)
+    if ((await getRecord<DailyRoll>(d, 'game:roll')) !== null) throw new Error('после итога осталась запись забега')
+    await d.measure()
+    await d.shot('night-49-den-katis-itog')
+    await sharedWith(d, line)
+  })
+  for (const [id, label] of THEMES) {
+    await screen(`«Катись, фишка» дня — сыгран, гамма ${label}`, size, async () => {
+      await open()
+      await pickAnyTheme(d, id, label)
+      await openTile(d, 'Катись, фишка')
+      await rollDailyReady(d, 'Уровень дня ✓')
+      await d.waitText('Поделиться')
+      await d.measure()
+      await d.shot(`${id}-50-den-katis-sygran`)
+    })
+  }
+  await screen('«Катись, фишка» дня — запись дня из хранилища', size, async () => {
+    const put = `Потехе час · Катись, фишка · ${dayShown(today)} · банк 340 · без бонусов`
+    await putRecord(d, `daily:roll:${today}`, { at: Date.now(), line: put })
+    await d.reload() // экран игры — по адресу страницы, после перезагрузки тот же
+    await d.waitText('Уровень дня — одна трасса на всех в этот день')
+    await rollDailyReady(d, 'Уровень дня ✓')
+    await sharedWith(d, put)
+    await d.measure()
+  })
+  await screen('«Катись, фишка» дня — повтор без зачёта', size, async () => {
+    const before = await getRecord<DailyRecord>(d, `daily:roll:${today}`)
+    const balance = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance
+    await d.click('Уровень дня ✓')
+    await d.waitText(head)
+    await d.waitText('Повтор — без фишек и рекорда')
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`, 'забег идёт («Пауза»)')
+    const record = await getRecord<DailyRoll>(d, 'game:roll')
+    if (record?.state.seed !== daySeed(today, 'roll') || record.state.daily?.counted !== false || record.state.daily.day !== today) {
+      throw new Error(`запись повтора: ${JSON.stringify(record?.state)}`)
+    }
+    await sleep(500)
+    await d.shot('day-51-den-katis-povtor')
+    await rollQuit(d)
+    await d.waitText('Повтор — без фишек и рекорда')
+    const text = await d.eval<string>(`document.querySelector('.roll-card').innerText`)
+    if (text.includes('→ в кошелёк') || /Рекорд (с|без) бонусов!/.test(text)) throw new Error(`итог повтора: ${text}`)
+    const after = await getRecord<DailyRecord>(d, `daily:roll:${today}`)
+    if (JSON.stringify(after) !== JSON.stringify(before)) throw new Error(`повтор переписал зачёт: ${JSON.stringify(after)}`)
+    const now = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance
+    if (now !== balance) throw new Error(`повтор изменил кошелёк: ${balance} → ${now}`)
+    await d.measure()
+  })
 }
 
 // Архипелаг на экране: суша (клетки-кнопки до первой раскопки) — не меньше двух связных частей по восьми соседям;
@@ -3495,7 +3629,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'daily',
     about:
-      '«Уровень дня» «Кладоискателя»: кнопка на панели, карта дня с шапкой (зерно дня), перезагрузка — та же карта, итог в зачёт и «Поделиться» (navigator.share — текст и адрес), «Уровень дня ✓» в трёх гаммах, без navigator.share — «Скопировано», без буфера — поле, повтор без фишек и зачёта, запись дня из хранилища',
+      '«Уровень дня» «Кладоискателя»: кнопка на панели, карта дня с шапкой (зерно дня), перезагрузка — та же карта, итог в зачёт и «Поделиться» (navigator.share — текст и адрес), «Уровень дня ✓» в трёх гаммах, без navigator.share — «Скопировано», без буфера — поле, повтор без фишек и зачёта, запись дня из хранилища; «Катись, фишка» дня: «Уровень дня» над «Начать», забег с подписью дня (зерно дня, daily в записи), итог в зачёт — строка «банк N», «Поделиться» рядом с «Ещё забег», «Уровень дня ✓» в трёх гаммах, запись дня «без бонусов», повтор без фишек и зачёта',
     run: daily,
   },
   {

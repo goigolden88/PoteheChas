@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { daySeed } from '../../random'
 import {
   ROLL_BLOCKS,
   ROLL_FEATHER_SECONDS,
@@ -26,12 +27,14 @@ import {
   baseSpeed,
   canBuy,
   cashOut,
+  dailySeed,
   jumpHeight,
   jumpSpeed,
   nominalOf,
   parseRoll,
   replay,
   rollResult,
+  rollShareLine,
   speedOf,
   staleRoll,
   startRun,
@@ -562,5 +565,85 @@ describe('бонусы', () => {
     expect(rollResult(startRun(1, true)).variant).toBe('с бонусами')
     expect(rollResult(startRun(1, false)).variant).toBe('без бонусов')
     expect(rollResult(startRun(1)).variant).toBe('без бонусов')
+  })
+})
+
+// ─── Уровень дня (Р-11, Р-30) ────────────────────────────────────────────────────────────────────
+
+describe('уровень дня', () => {
+  const day = '20261221'
+  const seed = dailySeed(day)
+  // Куски трассы без находимых бонусов — что видит каждый в этот день
+  const pieces = (track: Track, n = 40) => Array.from({ length: n }, (_, i) => ({ ...track.piece(i), found: null }))
+
+  it('зерно дня — daySeed(день, «roll»), закреплено в src/random.test.ts', () => {
+    expect(seed).toBe(daySeed(day, 'roll'))
+    expect(seed).toBe(2647183714)
+  })
+
+  it('трасса дня одна для одного дня (и с бонусами, и без) и другая для другого дня', () => {
+    expect(pieces(makeTrack(dailySeed(day)))).toEqual(pieces(makeTrack(seed)))
+    expect(pieces(makeTrack(seed, true))).toEqual(pieces(makeTrack(seed, false)))
+    expect(pieces(makeTrack(dailySeed('20261222')))).not.toEqual(pieces(makeTrack(seed)))
+  })
+
+  it('запись с daily переигрывается в то же состояние — в зачёт и повтор', () => {
+    const live = runBot(seed, makeTrack(seed, true), 30, 30, true)
+    expect(live.state.status).toBe('play')
+    for (const counted of [true, false]) {
+      const saved = JSON.parse(JSON.stringify(toSaved(live.state, live.log, { day, counted })))
+      expect(saved).toEqual({ rules: ROLL_RULES, seed, steps: live.state.steps, events: live.log, bonuses: true, daily: { day, counted } })
+      const parsed = parseRoll(saved)
+      expect(parsed?.state).toEqual(live.state)
+      expect(parsed?.log).toEqual(live.log)
+      expect(parsed?.daily).toEqual({ day, counted })
+    }
+  })
+
+  it('без поля или с испорченным полем — обычный забег', () => {
+    const live = runBot(seed, makeTrack(seed), 10)
+    const plain = toSaved(live.state, live.log)
+    expect(plain).not.toHaveProperty('daily')
+    expect(parseRoll(plain)).not.toHaveProperty('daily')
+    const good = toSaved(live.state, live.log, { day, counted: true })
+    const bad: unknown[] = [
+      null,
+      'x',
+      [],
+      { day },
+      { day, counted: 'да' },
+      { day: '20261332', counted: true }, // не дата
+      { day: '2026-12-21', counted: true },
+      { day: '20261222', counted: true }, // зерно — не этого дня
+    ]
+    for (const daily of bad) {
+      const r = parseRoll({ ...good, daily })
+      expect(r?.state).toEqual(live.state)
+      expect(r).not.toHaveProperty('daily')
+    }
+    // Обычный забег с зерном не дня — поле не принимается
+    const other = runBot(7, makeTrack(7), 10)
+    expect(parseRoll({ ...toSaved(other.state, other.log), daily: { day, counted: true } })).not.toHaveProperty('daily')
+  })
+
+  it('итог в зачёт — как обычный забег плюс строка «Поделиться»; без бонусов — с пометкой', () => {
+    const s: RollState = { ...startRun(seed, true), status: 'over', cause: 'crash', bank: 340 }
+    expect(rollResult(s, { day, counted: true })).toEqual({
+      ...rollResult(s),
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340' },
+    })
+    const plain: RollState = { ...s, bonuses: false }
+    expect(rollResult(plain, { day, counted: true })).toEqual({
+      walletDelta: 340,
+      score: 340,
+      variant: ROLL_VARIANT_PLAIN,
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов' },
+    })
+    expect(rollShareLine('20270105', 0, true)).toBe('Потехе час · Катись, фишка · 05.01 · банк 0')
+  })
+
+  it('повтор — без фишек, рекорда и зачёта', () => {
+    const s: RollState = { ...startRun(seed, true), status: 'over', cause: 'crash', bank: 340 }
+    expect(rollResult(s, { day, counted: false })).toEqual({ walletDelta: 0 })
   })
 })
