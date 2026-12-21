@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { seeded } from '../../random'
-import { PIECE_KINDS, ROLL_LEVELS, ROLL_REACT, ROLL_SPEED_GROWTH, ROLL_SPEED_MAX, ROLL_SPEED_START, ROLL_STEPS_PER_SECOND, ROLL_WARMUP_PIECES } from './config'
+import {
+  PIECE_KINDS,
+  ROLL_FIND_EVERY,
+  ROLL_FIND_FROM,
+  ROLL_LEVELS,
+  ROLL_REACT,
+  ROLL_SPEED_GROWTH,
+  ROLL_SPEED_MAX,
+  ROLL_SPEED_START,
+  ROLL_STEPS_PER_SECOND,
+  ROLL_WARMUP_PIECES,
+} from './config'
 import { makeBot } from './bot'
 import { baseSpeed, nominalOf, startRun, step, type RollState } from './rules'
-import { buildPiece, levelOf, makePiece, makeTrack, trackFrom, warmupPiece, type Piece } from './track'
+import { buildPiece, findSpots, levelOf, makePiece, makeTrack, trackFrom, warmupPiece, type Piece } from './track'
 
 const SEEDS = Array.from({ length: 50 }, (_, k) => (Math.imul(k + 7, 0x51ed27) ^ 0xa5a5) >>> 0)
 const PIECES = 80
@@ -102,6 +113,60 @@ describe('трасса «Катись, фишка» по зерну', () => {
       }
     }
     expect(hard).toBeGreaterThan(0)
+  })
+
+  describe('находимые бонусы (Р-29)', () => {
+    it('бонусы выключены — трасса та же, что до бонусов; включены — та же, кроме находимых', () => {
+      for (const seed of SEEDS.slice(0, 10)) {
+        const off = makeTrack(seed)
+        const on = makeTrack(seed, true)
+        for (let i = 0; i < PIECES; i++) {
+          expect(off.piece(i).found).toBeNull()
+          expect(buildPiece(seed, i, false)).toEqual(off.piece(i))
+          expect({ ...on.piece(i), found: null }).toEqual(off.piece(i))
+          expect(on.start(i)).toBe(off.start(i))
+        }
+      }
+    })
+
+    it('редко: не раньше разгона, не больше одного в группе кусков; оба вида попадаются', () => {
+      const kinds = new Set<string>()
+      let total = 0
+      for (const seed of SEEDS) {
+        const t = makeTrack(seed, true)
+        for (let g = 0; g * ROLL_FIND_EVERY < PIECES; g++) {
+          let inGroup = 0
+          for (let i = g * ROLL_FIND_EVERY; i < (g + 1) * ROLL_FIND_EVERY; i++) {
+            const f = t.piece(i).found
+            if (!f) continue
+            expect(i).toBeGreaterThanOrEqual(Math.max(ROLL_FIND_FROM, ROLL_WARMUP_PIECES))
+            inGroup++
+            kinds.add(f.kind)
+          }
+          expect(inGroup).toBeLessThanOrEqual(1)
+          total += inGroup
+        }
+      }
+      expect([...kinds].sort()).toEqual(['double', 'magnet'])
+      const groups = SEEDS.length * Math.ceil(PIECES / ROLL_FIND_EVERY)
+      expect(total).toBeGreaterThan(groups / 4)
+      expect(total).toBeLessThan(groups)
+    })
+
+    it('лежат там, где их берёт «5»: между соседними мелкими фишками дорожки или дуги, иначе — на пустом столе на высоте мелкой фишки', () => {
+      for (const seed of SEEDS.slice(0, 20)) {
+        const t = makeTrack(seed, true)
+        for (let i = 0; i < PIECES; i++) {
+          const p = t.piece(i)
+          if (!p.found) continue
+          expect(findSpots(p)).toContainEqual({ x: p.found.x, y: p.found.y })
+          expect(p.found.x).toBeGreaterThan(0)
+          expect(p.found.x).toBeLessThan(p.len)
+          expect(p.found.id % 256).toBe(255)
+          if (p.loop) expect(p.found.x < p.loop.x0 || p.found.x > p.loop.x1).toBe(true)
+        }
+      }
+    })
   })
 
   describe('проходимость: каждый вид куска проходит фишка «5» на наименьшей и на наибольшей скорости', () => {

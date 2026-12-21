@@ -1,13 +1,33 @@
 import { describe, expect, it } from 'vitest'
-import { ROLL_BLOCKS, ROLL_MAX_STEPS, ROLL_RULES, ROLL_SPEED_MAX, ROLL_SPEED_START, ROLL_VARIANT, type BlockKind, type Nominal } from './config'
-import { runBot } from './bot'
 import {
+  ROLL_BLOCKS,
+  ROLL_FEATHER_SECONDS,
+  ROLL_MAGNET_HEIGHT,
+  ROLL_MAGNET_SECONDS,
+  ROLL_MAX_STEPS,
+  ROLL_PRICE,
+  ROLL_RULES,
+  ROLL_SHIELD_SECONDS,
+  ROLL_SPEED_MAX,
+  ROLL_SPEED_START,
+  ROLL_STEPS_PER_SECOND,
+  ROLL_VARIANT_PLAIN,
+  type BlockKind,
+  type Nominal,
+} from './config'
+import { makeBot, runBot } from './bot'
+import {
+  ROLL_FEATHER_STEPS,
   ROLL_FLAT_STEPS,
   ROLL_HOLD_STEPS,
+  ROLL_MAGNET_STEPS,
+  ROLL_SHIELD_STEPS,
   abandon,
   baseSpeed,
+  canBuy,
   cashOut,
   jumpHeight,
+  jumpSpeed,
   nominalOf,
   parseRoll,
   replay,
@@ -18,6 +38,7 @@ import {
   step,
   toSaved,
   type RollEvent,
+  type RollLog,
   type RollState,
 } from './rules'
 import { makeTrack, trackFrom, type Block, type Piece, type Track } from './track'
@@ -36,8 +57,8 @@ const run = (s: RollState, track: Track, until: (s: RollState) => boolean, event
 }
 
 // Наивысшая точка прыжка с ровного стола: нажатия по шагам от прыжка
-function apex(n: Nominal, events: Record<number, RollEvent[]>): number {
-  let s: RollState = { ...startRun(1), unbanked: UNBANKED[n] }
+function apex(n: Nominal, events: Record<number, RollEvent[]>, from: RollState = startRun(1)): number {
+  let s: RollState = { ...from, unbanked: UNBANKED[n] }
   let top = 0
   for (let k = 0; k < 200; k++) {
     s = step(s, events[k] ?? [], flatTrack)
@@ -150,7 +171,7 @@ describe('преграды', () => {
     const track = trackOf(piece({ ground: [{ x0: 0, x1: 10, y0: 0, y1: 0, pit: false }, { x0: 10, x1: 13, y0: 0, y1: 0, pit: true }, { x0: 13, x1: 60, y0: 0, y1: 0, pit: false }] }))
     const s = run({ ...startRun(1), unbanked: 30, bank: 40 }, track, (s) => s.x > 15)
     expect(s).toMatchObject({ status: 'over', cause: 'fall', unbanked: 0, burned: 30, bank: 40 })
-    expect(rollResult(s)).toEqual({ walletDelta: 40, score: 40, variant: ROLL_VARIANT })
+    expect(rollResult(s)).toEqual({ walletDelta: 40, score: 40, variant: ROLL_VARIANT_PLAIN })
     // Перепрыгнул — жив
     const jumped = run(startRun(1), track, (s) => s.x > 15, (s) => (s.x > 9.6 && s.x < 9.75 ? ['down'] : []))
     expect(jumped.status).toBe('play')
@@ -239,7 +260,7 @@ describe('запись забега', () => {
   it('переигранная запись = живое состояние в тот же шаг', () => {
     expect(live.state.status).toBe('play')
     const saved = JSON.parse(JSON.stringify(toSaved(live.state, live.log)))
-    expect(saved).toEqual({ rules: ROLL_RULES, seed, steps: live.state.steps, events: live.log })
+    expect(saved).toEqual({ rules: ROLL_RULES, seed, steps: live.state.steps, events: live.log, bonuses: false })
     const parsed = parseRoll(saved)
     expect(parsed?.state).toEqual(live.state)
     expect(parsed?.log).toEqual(live.log)
@@ -264,21 +285,282 @@ describe('запись забега', () => {
       { ...good, events: [[good.steps, 'down']] }, // за последним шагом
       { ...good, events: [[1, 'jump']] }, // незнакомое
       { ...good, events: [[1]] },
-      { rules: ROLL_RULES, seed, steps: 3000, events: [] }, // без нажатий разбился раньше
+      { rules: ROLL_RULES, seed, steps: 3000, events: [], bonuses: false }, // без нажатий разбился раньше
+      { ...good, bonuses: undefined }, // версия 2 без поля бонусов
+      { ...good, bonuses: 'да' },
+      { ...good, rules: 1, events: [[1, 'shield']] }, // покупка в записи до бонусов
     ]
     for (const v of bad) expect(parseRoll(v)).toBeNull()
   })
 
-  it('прежние правила — признак «сброшен»', () => {
+  it('без версии или версии 0 — признак «сброшен»; версия 1 — не сброшена', () => {
     const good = toSaved(live.state, live.log)
-    expect(staleRoll({ ...good, rules: ROLL_RULES - 1 })).toBe(true)
+    expect(staleRoll({ ...good, rules: 0 })).toBe(true)
     expect(staleRoll({ seed: 1, steps: 1, events: [] })).toBe(true)
-    expect(parseRoll({ ...good, rules: ROLL_RULES - 1 })).toBeNull()
+    expect(parseRoll({ ...good, rules: 0 })).toBeNull()
+    expect(staleRoll({ ...good, rules: 1 })).toBe(false)
     expect(staleRoll({ ...good, rules: ROLL_RULES + 1 })).toBe(false)
     expect(staleRoll(null)).toBe(false)
   })
 
   it('пустой забег — годная запись', () => {
-    expect(parseRoll({ rules: ROLL_RULES, seed: 1, steps: 0, events: [] })?.state).toEqual(startRun(1))
+    expect(parseRoll({ rules: ROLL_RULES, seed: 1, steps: 0, events: [], bonuses: true })?.state).toEqual(startRun(1, true))
+  })
+
+  // Запись версии 1 из снимков (scripts/shots.ts, ROLL_SAVED): зерно 777, журнал бота за 8110 шагов — до бонусов
+  // переигрывалась в несданное 22 и банк 168
+  const V1 = {
+    rules: 1,
+    seed: 777,
+    steps: 8110,
+    events: [
+      [433, 'down'], [444, 'up'], [1978, 'down'], [1989, 'up'], [2098, 'lie'], [2226, 'down'], [2237, 'up'], [2321, 'down'], [2332, 'up'],
+      [2962, 'down'], [2973, 'up'], [3054, 'down'], [3065, 'up'], [3238, 'down'], [3249, 'up'], [3341, 'down'], [3352, 'up'], [3416, 'down'],
+      [3427, 'up'], [3673, 'lie'], [3753, 'down'], [3764, 'up'], [4015, 'down'], [4026, 'up'], [4085, 'down'], [4096, 'up'], [4212, 'down'],
+      [4223, 'up'], [4291, 'down'], [4302, 'up'], [4388, 'down'], [4399, 'up'], [4461, 'down'], [4472, 'up'], [4532, 'down'], [4543, 'up'],
+      [5199, 'down'], [5210, 'up'], [5292, 'down'], [5303, 'up'], [5377, 'down'], [5388, 'up'], [5439, 'down'], [5450, 'up'], [5849, 'down'],
+      [5860, 'up'], [5913, 'down'], [5924, 'up'], [6271, 'down'], [6282, 'up'], [6575, 'down'], [6586, 'up'], [6740, 'down'], [6751, 'up'],
+      [6759, 'cash'], [6759, 'down'], [6770, 'up'], [6855, 'down'], [6866, 'up'], [6925, 'down'], [6936, 'up'], [7114, 'down'], [7125, 'up'],
+      [7185, 'down'], [7196, 'up'], [7391, 'down'], [7402, 'up'], [7467, 'lie'], [7529, 'down'], [7540, 'up'], [7597, 'down'], [7608, 'up'],
+      [7995, 'down'], [8006, 'up'],
+    ],
+  }
+
+  it('запись версии 1 (до бонусов) — тот же забег, вариант «без бонусов»; поле bonuses в ней не читается', () => {
+    const parsed = parseRoll(V1)
+    expect(parsed?.state).toMatchObject({ status: 'play', steps: 8110, unbanked: 22, bank: 168, bonuses: false, shield: 0, finds: 0 })
+    expect(parseRoll({ ...V1, bonuses: true })?.state).toEqual(parsed?.state)
+    expect(parsed && rollResult(parsed.state).variant).toBe('без бонусов')
+    // Доигрывается дальше и пишется уже нынешней версией
+    expect(parsed && toSaved(parsed.state, parsed.log)).toMatchObject({ rules: ROLL_RULES, seed: 777, steps: 8110, bonuses: false })
+    expect(parsed && step(parsed.state, [], makeTrack(777)).status).toBe('play')
+  })
+
+  it('запись версии 2 с покупками — то же состояние, что вживую', () => {
+    const seed = 0xbeef
+    const track = makeTrack(seed, true)
+    const bot = makeBot(track)
+    let s = startRun(seed, true)
+    const log: RollLog = []
+    const bought = { shield: 0, feather: 0 }
+    for (let i = 0; i < 60 * ROLL_STEPS_PER_SECOND && s.status === 'play'; i++) {
+      const events = bot(s)
+      for (const kind of ['shield', 'feather'] as const) {
+        if (canBuy(s, kind) && s.unbanked >= 30) {
+          events.push(kind)
+          bought[kind]++
+        }
+      }
+      for (const e of events) log.push([s.steps, e])
+      s = step(s, events, track)
+    }
+    expect(s.status).toBe('play')
+    expect(bought.shield).toBeGreaterThan(0)
+    expect(bought.feather).toBeGreaterThan(0)
+    const saved = JSON.parse(JSON.stringify(toSaved(s, log)))
+    expect(saved.bonuses).toBe(true)
+    expect(parseRoll(saved)?.state).toEqual(s)
+    expect(rollResult(s).variant).toBe('с бонусами')
+  })
+})
+
+// ─── Бонусы (Р-29) ───────────────────────────────────────────────────────────────────────────────
+
+describe('бонусы', () => {
+  const withBonuses = (over: Partial<RollState> = {}): RollState => ({ ...startRun(1, true), ...over })
+  // Сколько шагов действует таймер бонуса key, начиная с состояния s (каждый шаг без нажатий)
+  const lasts = (s: RollState, key: 'shield' | 'feather' | 'magnet', track: Track = flatTrack): number => {
+    let k = 0
+    while (s[key] > 0 && k < 10_000) {
+      s = step(s, [], track)
+      k++
+    }
+    return k
+  }
+
+  it('цены и длительности — из config.ts', () => {
+    expect(ROLL_PRICE).toEqual({ shield: 20, feather: 10 })
+    expect([ROLL_SHIELD_SECONDS, ROLL_FEATHER_SECONDS, ROLL_MAGNET_SECONDS]).toEqual([3, 5, 6])
+    expect([ROLL_SHIELD_STEPS, ROLL_FEATHER_STEPS, ROLL_MAGNET_STEPS]).toEqual([3, 5, 6].map((x) => x * ROLL_STEPS_PER_SECOND))
+  })
+
+  it('покупка облегчает: 25 несданных, «Щит» → 5 и номинал 5; «Перо» при 100 → 90', () => {
+    const before = withBonuses({ unbanked: 25 })
+    expect(nominalOf(before.unbanked)).toBe(25)
+    const shield = step(before, ['shield'], flatTrack)
+    expect([shield.unbanked, nominalOf(shield.unbanked), shield.shield]).toEqual([5, 5, ROLL_SHIELD_STEPS - 1])
+    const feather = step(withBonuses({ unbanked: 100 }), ['feather'], flatTrack)
+    expect([feather.unbanked, nominalOf(feather.unbanked), feather.feather]).toEqual([90, 100, ROLL_FEATHER_STEPS - 1])
+  })
+
+  it('нехватка несданного — ничего; пока действует — такой же не покупается; бонусы выключены — покупка отвергается', () => {
+    const poor = step(withBonuses({ unbanked: 19 }), ['shield'], flatTrack)
+    expect([poor.unbanked, poor.shield]).toEqual([19, 0])
+    expect(canBuy(withBonuses({ unbanked: 9 }), 'feather')).toBe(false)
+    const once = step(withBonuses({ unbanked: 45 }), ['shield'], flatTrack)
+    const twice = step(once, ['shield'], flatTrack)
+    expect([twice.unbanked, twice.shield]).toEqual([25, ROLL_SHIELD_STEPS - 2])
+    const off = step({ ...startRun(1, false), unbanked: 45 }, ['shield', 'feather'], flatTrack)
+    expect([off.unbanked, off.shield, off.feather]).toEqual([45, 0, 0])
+    expect(canBuy({ ...startRun(1, false), unbanked: 45 }, 'shield')).toBe(false)
+  })
+
+  it('каждый бонус действует ровно столько, сколько в config.ts', () => {
+    expect(1 + lasts(step(withBonuses({ unbanked: 20 }), ['shield'], flatTrack), 'shield')).toBe(ROLL_SHIELD_SECONDS * ROLL_STEPS_PER_SECOND)
+    expect(1 + lasts(step(withBonuses({ unbanked: 10 }), ['feather'], flatTrack), 'feather')).toBe(ROLL_FEATHER_SECONDS * ROLL_STEPS_PER_SECOND)
+    // «Магнит» — с шага после касания
+    const track = trackOf(piece({ found: { id: 255, kind: 'magnet', x: 3, y: 0.5 } }))
+    const picked = run(withBonuses(), track, (s) => s.finds > 0)
+    expect(picked.magnet).toBe(ROLL_MAGNET_STEPS)
+    expect(lasts(picked, 'magnet', track)).toBe(ROLL_MAGNET_SECONDS * ROLL_STEPS_PER_SECOND)
+  })
+
+  describe('«Щит»', () => {
+    const blockAt = (kind: BlockKind, x0: number): Block => {
+      const { w, h, floors } = ROLL_BLOCKS[kind]
+      return { id: 7, kind, x0, x1: x0 + w / 10, y: 0, h: h / 10, floors }
+    }
+    const shielded = (unbanked = 20) => step(withBonuses({ unbanked }), ['shield'], flatTrack)
+    const pitAt = (x0: number, x1: number): Piece['ground'] => [
+      { x0: 0, x1: x0, y0: 0, y1: 0, pit: false },
+      { x0, x1, y0: 0, y1: 0, pit: true },
+      { x0: x1, x1: 60, y0: 0, y1: 0, pit: false },
+    ]
+
+    it('кубик, стакан, большой кубик, двойная стопка и арка разбиваются; после щита — конец', () => {
+      for (const kind of ['die', 'cup', 'bigDie', 'stack2'] as BlockKind[]) {
+        const near = trackOf(piece({ blocks: [blockAt(kind, 10)] }))
+        expect(run(shielded(), near, (s) => s.x > 15)).toMatchObject({ status: 'play', smashed: [7] })
+        const far = trackOf(piece({ blocks: [blockAt(kind, 30)] }))
+        expect(run(shielded(), far, (s) => s.x > 35)).toMatchObject({ status: 'over', cause: 'crash' })
+      }
+      const arch = trackOf(piece({ arches: [{ id: 3, x0: 10, x1: 12, y: 0 }] }))
+      expect(run(shielded(), arch, (s) => s.x > 15)).toMatchObject({ status: 'play', smashed: [3] })
+      const archFar = trackOf(piece({ arches: [{ id: 3, x0: 30, x1: 32, y: 0 }] }))
+      expect(run(shielded(), archFar, (s) => s.x > 35)).toMatchObject({ status: 'over', cause: 'crash' })
+    })
+
+    it('стена ступени выше прыжка не кончает забег — фишка на ступени', () => {
+      const wall = (x0: number) =>
+        trackOf(
+          piece({
+            ground: [
+              { x0: 0, x1: x0, y0: 0, y1: 0, pit: false },
+              { x0, x1: x0 + 5, y0: 4, y1: 4, pit: false },
+              { x0: x0 + 5, x1: 60, y0: 0, y1: 0, pit: false },
+            ],
+          }),
+        )
+      expect(run(shielded(), wall(10), (s) => s.x > 12)).toMatchObject({ status: 'play', y: 4, onGround: true })
+      expect(run(shielded(), wall(10), (s) => s.x > 20).status).toBe('play')
+      expect(run(withBonuses(), wall(10), (s) => s.x > 12)).toMatchObject({ status: 'over', cause: 'crash' })
+    })
+
+    it('провал — мостиком на уровне стола; после щита — падение', () => {
+      const near = trackOf(piece({ ground: pitAt(10, 13) }))
+      const over = run(shielded(), near, (s) => s.x > 11.5)
+      expect(over).toMatchObject({ status: 'play', y: 0, onGround: true, bridge: true })
+      expect(run(over, near, (s) => s.x > 15)).toMatchObject({ status: 'play', bridge: false })
+      const far = trackOf(piece({ ground: pitAt(30, 33) }))
+      expect(run(shielded(), far, (s) => s.x > 35)).toMatchObject({ status: 'over', cause: 'fall' })
+    })
+
+    it('кончился посреди провала — мостик дотягивается до края', () => {
+      // Щит на 3 с со старта (x 1, скорость ≈ 6) кончается около x 19 — посреди провала 15…25
+      const track = trackOf(piece({ ground: pitAt(15, 25) }))
+      const mid = run(shielded(), track, (s) => s.shield === 0)
+      expect(mid.x).toBeGreaterThan(15)
+      expect(mid.x).toBeLessThan(25)
+      expect(mid).toMatchObject({ status: 'play', y: 0, bridge: true })
+      expect(run(mid, track, (s) => s.x > 27)).toMatchObject({ status: 'play', y: 0, bridge: false })
+    })
+
+    it('купленный в падении — мостик подхватывает', () => {
+      const track = trackOf(piece({ ground: pitAt(10, 20) }))
+      const falling = run(withBonuses({ unbanked: 20 }), track, (s) => s.y < -0.1)
+      expect(falling.status).toBe('play')
+      const saved = run(step(falling, ['shield'], track), track, (s) => s.x > 22)
+      expect(saved.status).toBe('play')
+    })
+  })
+
+  describe('«Перо»', () => {
+    it('прыжок — как у «5» при несданном 100; без пера — как у «100»', () => {
+      const feather = apex(100, { 0: ['feather', 'down'], [ROLL_HOLD_STEPS]: ['up'] }, withBonuses())
+      expect(Math.abs(feather - jumpHeight(5)) / jumpHeight(5)).toBeLessThanOrEqual(0.01)
+      const plain = apex(100, { 0: ['down'], [ROLL_HOLD_STEPS]: ['up'] }, withBonuses())
+      expect(Math.abs(plain - jumpHeight(100)) / jumpHeight(100)).toBeLessThanOrEqual(0.01)
+    })
+
+    it('сносит по-прежнему по настоящему номиналу; размен — по нему же', () => {
+      const stack: Block = { id: 7, kind: 'stack1', x0: 10, x1: 11.4, y: 0, h: 0.8, floors: 1 }
+      const track = trackOf(piece({ blocks: [stack] }))
+      const heavy = run(step(withBonuses({ unbanked: 70 }), ['feather'], flatTrack), track, (s) => s.x > 15)
+      expect(heavy).toMatchObject({ status: 'play', smashed: [7], unbanked: 60 })
+      expect(heavy.feather).toBeGreaterThan(0)
+      expect(step(heavy, ['cash'], flatTrack).bank).toBe(120) // 60 × 2 у «100»
+    })
+  })
+
+  describe('«Магнит»', () => {
+    const coinAbove = trackOf(piece({ coins: [{ id: 1, x: 8, y: 2.5 }, { id: 2, x: 12, y: 0.5 + ROLL_MAGNET_HEIGHT + 0.6 }] }))
+
+    it('мелкая фишка над фишкой собрана, без магнита — нет; дальше радиуса по высоте — нет', () => {
+      const plain = run(withBonuses(), coinAbove, (s) => s.x > 20)
+      expect([plain.coins, plain.taken]).toEqual([0, []])
+      const magnet = run(withBonuses({ magnet: ROLL_MAGNET_STEPS }), coinAbove, (s) => s.x > 20)
+      expect([magnet.coins, magnet.taken, magnet.unbanked]).toEqual([1, [1], 1])
+    })
+
+    it('и под фишкой — над прыжком мелкая фишка на столе собрана', () => {
+      const track = trackOf(piece({ coins: [{ id: 1, x: 6, y: 0.5 }] }))
+      // Прыжок с полным удержанием за диаметр до мелкой фишки — над ней фишка-герой на ≈ 2 диаметра выше
+      const jump = (s: RollState): RollEvent[] => (s.x > 5 && s.x <= 5.1 ? ['down'] : [])
+      const plain = run(withBonuses(), track, (s) => s.x > 10, jump)
+      expect(plain.coins).toBe(0)
+      const magnet = run(withBonuses({ magnet: ROLL_MAGNET_STEPS }), track, (s) => s.x > 10, jump)
+      expect(magnet.coins).toBe(1)
+    })
+  })
+
+  describe('находимые и «Двойной прыжок»', () => {
+    it('находимый подбирается касанием один раз', () => {
+      const track = trackOf(piece({ found: { id: 255, kind: 'double', x: 5, y: 0.5 } }))
+      const s = run(withBonuses(), track, (s) => s.x > 20)
+      expect([s.finds, s.double, s.taken]).toEqual([1, 1, [255]])
+      // Над ним в прыжке — мимо
+      const missed = run(withBonuses(), track, (s) => s.x > 20, (s) => (s.x > 3 && s.x <= 3.1 ? ['down'] : []))
+      expect([missed.finds, missed.double]).toEqual([0, 0])
+    })
+
+    it('в воздухе «прижал» — второй прыжок по номиналу, один раз; на столе заряд не тратится', () => {
+      const s0 = withBonuses({ double: 1, unbanked: 20 })
+      const jumped = step(s0, ['down'], flatTrack)
+      expect(jumped.double).toBe(1) // со стола — обычный прыжок
+      let s = jumped
+      for (let k = 0; k < 15; k++) s = step(s, [], flatTrack)
+      expect(s.onGround).toBe(false)
+      const second = step(s, ['down'], flatTrack)
+      expect(second.double).toBe(0)
+      expect(second.vy).toBeGreaterThan(jumpSpeed(25) - 45 / 60 - 1e-9)
+      expect(second.vy).toBeLessThanOrEqual(jumpSpeed(25))
+      let t = second
+      for (let k = 0; k < 5; k++) t = step(t, [], flatTrack)
+      const third = step(t, ['down'], flatTrack)
+      expect(third.vy).toBeLessThan(t.vy) // третьего нет — летит, как летел
+      // Выше, чем один прыжок
+      expect(apex(25, { 0: ['down'], 15: ['down'] }, s0)).toBeGreaterThan(apex(25, { 0: ['down'] }, s0) + 0.5)
+    })
+
+    it('заряд не копится: второй подобранный — всё равно один', () => {
+      const track = trackOf(piece({ found: { id: 255, kind: 'double', x: 5, y: 0.5 } }))
+      expect(run(withBonuses({ double: 1 }), track, (s) => s.x > 20).double).toBe(1)
+    })
+  })
+
+  it('вариант рекорда — по настройке забега', () => {
+    expect(rollResult(startRun(1, true)).variant).toBe('с бонусами')
+    expect(rollResult(startRun(1, false)).variant).toBe('без бонусов')
+    expect(rollResult(startRun(1)).variant).toBe('без бонусов')
   })
 })
