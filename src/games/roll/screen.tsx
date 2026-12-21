@@ -6,6 +6,9 @@
 // «← Игры»; вернулись — «Продолжить» и отсчёт. Незаконченный забег открывается сразу на паузе. Авария или
 // «Закончить забег» — finish (rollResult): банк в кошелёк, несданное сгорело; не сохранилось — забег на месте,
 // кнопка повтора итога. Рисование — draw.ts, камера — view.ts.
+// Бонусы (Р-29): до забега — галочка «Бонусы» (часть 'roll' записи 'settings', пишется по «Начать»); в забеге с
+// бонусами — «Щит · 20» и «Перо · 10» рядом с «Разменять» и строка значков над холстом (действующий бонус с
+// остатком секунд, заряд двойного прыжка); рекорд — по варианту забега.
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { animTiming, FLASH } from '../../anim/fly'
 import { motionEnabled } from '../../anim/motion'
@@ -22,18 +25,22 @@ import {
   ROLL_DPR_MAX,
   ROLL_DT,
   ROLL_FRAME_STEPS_MAX,
+  ROLL_PRICE,
+  ROLL_STEPS_PER_SECOND,
   ROLL_SWIPE_MS,
   ROLL_SWIPE_PX,
-  ROLL_VARIANT,
+  type BuyKind,
   type Nominal,
 } from './config'
 import { drawScene, readPalette, type Palette } from './draw'
 import {
   abandon,
+  canBuy,
   heightOf,
   nominalOf,
   parseRoll,
   rollResult,
+  rollVariant,
   speedOf,
   staleRoll,
   startRun,
@@ -44,6 +51,7 @@ import {
   type RollLog,
   type RollState,
 } from './rules'
+import { loadRollSettings, ROLL_DEFAULTS, saveRollSettings } from './settings'
 import { makeTrack, type Track } from './track'
 import { cameraFor, groundAt, heroPose, type Camera } from './view'
 
@@ -53,16 +61,39 @@ type Run = { track: Track; state: RollState; log: RollLog }
 // До забега — «Начать»; идёт; отсчёт перед продолжением; пауза; окончен
 type Phase = 'ready' | 'run' | 'count' | 'pause' | 'over'
 
-// Итог на экране: saved — null, пока пишется; false — не сохранилось
-type Over = { bank: number; burned: number; cause: RollCause | null; record: boolean; saved: boolean | null }
+// Итог на экране: saved — null, пока пишется; false — не сохранилось; bonuses — вариант забега
+type Over = { bank: number; burned: number; cause: RollCause | null; record: boolean; saved: boolean | null; bonuses: boolean }
 
-const freshRun = (seed: number): Run => ({ track: makeTrack(seed), state: startRun(seed), log: [] })
+// Счётчики и значки на экране: бонусы — секунд осталось (вверх до целого), заряд двойного прыжка
+type Hud = { unbanked: number; bank: number; bonuses: boolean; shield: number; feather: number; magnet: number; double: number }
+
+const freshRun = (seed: number, bonuses: boolean): Run => ({ track: makeTrack(seed, bonuses), state: startRun(seed, bonuses), log: [] })
 const newSeed = () => randomBelow(0x1_0000_0000, cryptoRandom)
 
 function restore(saved: unknown): Run | null {
   const r = parseRoll(saved)
-  return r && { track: makeTrack(r.state.seed), state: r.state, log: r.log }
+  return r && { track: makeTrack(r.state.seed, r.state.bonuses), state: r.state, log: r.log }
 }
+
+const seconds = (steps: number) => Math.ceil(steps / ROLL_STEPS_PER_SECOND)
+
+function hudOf(s: RollState): Hud {
+  return {
+    unbanked: s.unbanked,
+    bank: s.bank,
+    bonuses: s.bonuses,
+    shield: seconds(s.shield),
+    feather: seconds(s.feather),
+    magnet: seconds(s.magnet),
+    double: s.double,
+  }
+}
+
+const sameHud = (a: Hud, b: Hud) => (Object.keys(a) as (keyof Hud)[]).every((k) => a[k] === b[k])
+
+// Покупные бонусы на кнопках
+const BUY_TEXT: Record<BuyKind, string> = { shield: 'Щит', feather: 'Перо' }
+const BUY_KINDS: readonly BuyKind[] = ['shield', 'feather']
 
 // Множитель размена словами: ×1, ×1,5, ×2, ×3
 export function rateText(n: Nominal): string {
@@ -86,17 +117,18 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const [stale, setStale] = useState(() => staleRoll(saved))
   const [phase, setPhase] = useState<Phase>(restored ? 'pause' : 'ready')
   const [count, setCount] = useState(ROLL_COUNTDOWN)
-  const [hud, setHud] = useState(() => ({ unbanked: restored?.state.unbanked ?? 0, bank: restored?.state.bank ?? 0 }))
+  const [bonuses, setBonuses] = useState(ROLL_DEFAULTS.bonuses) // галочка «Бонусы» для следующего забега
+  const run = useRef<Run>(restored ?? freshRun(newSeed(), ROLL_DEFAULTS.bonuses))
+  const [hud, setHud] = useState<Hud>(() => hudOf(run.current.state))
   const [flash, setFlash] = useState(0) // сколько раз сменился номинал на глазах (вспышка числа)
   const [over, setOver] = useState<Over | null>(null)
 
   const shown = useRef(hud) // счётчики на экране сейчас
-  const run = useRef<Run>(restored ?? freshRun(newSeed()))
   const phaseRef = useRef(phase)
   phaseRef.current = phase
   const props = useRef({ save, finish })
   props.current = { save, finish }
-  const best = useRef<number | null>(null) // лучший банк из 'stats:roll' (вариант «без бонусов»)
+  const best = useRef<Record<string, number>>({}) // лучший банк по варианту из 'stats:roll'
   const pending = useRef<RollEvent[]>([]) // нажатия до следующего шага
   const held = useRef(false) // прыжок прижат (палец, мышь, клавиша) — «отпустил» только после «прижал»
   const press = useRef<{ id: number; y: number; t: number; lied: boolean } | null>(null)
@@ -107,17 +139,24 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const camera = useRef<Camera | null>(null)
   const palette = useRef<Palette | null>(null)
 
-  // Рекорд — из 'stats:roll' при открытии, как «Кладоискатель» читает настройки; не прочиталось — рекорда нет
+  // Рекорды — из 'stats:roll' при открытии, как «Кладоискатель» читает настройки; не прочиталось — рекорда нет.
+  // Галочка «Бонусы» — из 'settings'; не прочиталась — включена
   useEffect(() => {
     let alive = true
     store()
       .then((db) => db.get(statsKey('roll')))
       .then(
         (v) => {
-          if (alive) best.current = parseStats(v).best?.[ROLL_VARIANT] ?? null
+          if (alive) best.current = { ...(parseStats(v).best ?? {}) }
         },
         () => undefined,
       )
+    loadRollSettings().then(
+      (s) => {
+        if (alive) setBonuses(s.bonuses)
+      },
+      () => undefined,
+    )
     return () => {
       alive = false
     }
@@ -149,14 +188,15 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     drawScene(ctx, camera.current, palette.current, r.track, s)
   }
 
-  // Счётчики над холстом — только когда изменились; смена номинала — вспышка числа (анимации включены)
+  // Счётчики и значки над холстом — только когда изменились (бонусы — по целым секундам); смена номинала — вспышка
+  // числа (анимации включены)
   function syncHud() {
-    const { unbanked, bank } = run.current.state
+    const next = hudOf(run.current.state)
     const prev = shown.current
-    if (prev.unbanked === unbanked && prev.bank === bank) return
-    if (nominalOf(prev.unbanked) !== nominalOf(unbanked) && motionEnabled()) setFlash((f) => f + 1)
-    shown.current = { unbanked, bank }
-    setHud(shown.current)
+    if (sameHud(prev, next)) return
+    if (nominalOf(prev.unbanked) !== nominalOf(next.unbanked) && motionEnabled()) setFlash((f) => f + 1)
+    shown.current = next
+    setHud(next)
   }
 
   // Конец забега: итог в кошелёк и статистику (finish); не сохранилось — забег на месте, повтор кнопкой
@@ -164,16 +204,17 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     const s = run.current.state
     if (finishing.current || s.status !== 'over') return
     finishing.current = true
-    setOver((o) => ({ bank: s.bank, burned: s.burned, cause: s.cause, record: o?.record ?? false, saved: null }))
+    setOver((o) => ({ bank: s.bank, burned: s.burned, cause: s.cause, record: o?.record ?? false, saved: null, bonuses: s.bonuses }))
     const ok = await props.current.finish(rollResult(s))
     finishing.current = false
-    const prev = best.current
-    const record = ok && s.bank > 0 && (prev === null || s.bank > prev)
+    const variant = rollVariant(s.bonuses)
+    const prev = best.current[variant]
+    const record = ok && s.bank > 0 && (prev === undefined || s.bank > prev)
     if (ok) {
-      if (record) best.current = s.bank
+      if (record) best.current = { ...best.current, [variant]: s.bank }
       setStale(false)
     }
-    setOver({ bank: s.bank, burned: s.burned, cause: s.cause, record, saved: ok })
+    setOver({ bank: s.bank, burned: s.burned, cause: s.cause, record, saved: ok, bonuses: s.bonuses })
   }
 
   // Пауза: шаги стоят, палец отпущен, забег пишется
@@ -298,6 +339,10 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const cash = () => {
     if (playing() && run.current.state.unbanked > 0) push('cash')
   }
+  // Купить бонус: нехватка несданного или такой уже действует — события нет
+  const buyBonus = (kind: BuyKind) => {
+    if (playing() && canBuy(run.current.state, kind)) push(kind)
+  }
 
   // Клавиши компьютера — только пока забег идёт; пробел не нажимает кнопку в фокусе и не листает страницу
   useEffect(() => {
@@ -353,8 +398,10 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
 
   // ─── Кнопки ───────────────────────────────────────────────────────────────────────────────────
 
-  function start(fresh: boolean) {
-    if (fresh) run.current = freshRun(newSeed())
+  // Новый забег с выбранной галочкой «Бонусы»; выбор пишется в 'settings' (не записался — забег всё равно идёт)
+  function start() {
+    run.current = freshRun(newSeed(), bonuses)
+    void saveRollSettings({ bonuses }).catch(() => undefined)
     camera.current = null
     held.current = false
     pending.current = []
@@ -381,6 +428,25 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const nominal = nominalOf(hud.unbanked)
   const rate = rateText(nominal)
   const motion = motionEnabled()
+  const going = phase === 'run' || phase === 'count' || phase === 'pause'
+
+  // Галочка «Бонусы» до забега (и перед «Ещё забег»): посреди забега не меняется
+  const bonusesChoice = (
+    <>
+      <label className="check-line roll-check">
+        <input type="checkbox" checked={bonuses} onChange={(e) => setBonuses(e.target.checked)} />
+        Бонусы
+      </label>
+      <p className="muted roll-note">Рекорды с бонусами и без — отдельно</p>
+    </>
+  )
+
+  // Значки над холстом: действующий бонус с остатком секунд, заряд двойного прыжка
+  const badges: string[] = []
+  if (hud.shield > 0) badges.push(`Щит ${hud.shield} с`)
+  if (hud.feather > 0) badges.push(`Перо ${hud.feather} с`)
+  if (hud.magnet > 0) badges.push(`Магнит ${hud.magnet} с`)
+  if (hud.double > 0) badges.push('Двойной прыжок')
 
   return (
     <section className="roll-game">
@@ -396,6 +462,15 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           Банк: <b>{formatChips(hud.bank)}</b>
         </span>
       </div>
+      {going && hud.bonuses && (
+        <div className="roll-badges" aria-live="polite">
+          {badges.map((b) => (
+            <span key={b} className="roll-badge">
+              {b}
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="roll-stage">
         <canvas
@@ -423,8 +498,9 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
         <div className="card roll-card">
           {stale && <p className="lead tr-note">Незаконченный забег был по прежним правилам — начните новый</p>}
           <p className="roll-note">Тап — прыжок (держать — выше), свайп вниз — лечь. Собирайте фишки и вовремя жмите «Разменять»: врезались — несданное сгорит.</p>
+          {bonusesChoice}
           <div className="choices">
-            <button type="button" className="big primary" onClick={() => start(false)}>
+            <button type="button" className="big primary" onClick={start}>
               Начать
             </button>
           </div>
@@ -433,11 +509,23 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
 
       {(phase === 'run' || phase === 'count') && (
         <>
-          <div className="choices roll-actions">
-            <button type="button" className="big primary" disabled={phase !== 'run' || hud.unbanked <= 0} onClick={cash}>
+          <div className={hud.bonuses ? 'choices roll-actions roll-actions-bonus' : 'choices roll-actions'}>
+            <button type="button" className="big primary roll-cash" disabled={phase !== 'run' || hud.unbanked <= 0} onClick={cash}>
               Разменять {rate}
             </button>
-            <button type="button" className="big" onClick={pause}>
+            {hud.bonuses &&
+              BUY_KINDS.map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  className={`big roll-buy roll-buy-${kind}`}
+                  disabled={phase !== 'run' || hud.unbanked < ROLL_PRICE[kind] || hud[kind] > 0}
+                  onClick={() => buyBonus(kind)}
+                >
+                  {BUY_TEXT[kind]} · {ROLL_PRICE[kind]}
+                </button>
+              ))}
+            <button type="button" className="big roll-pause" onClick={pause}>
               Пауза
             </button>
           </div>
@@ -472,16 +560,17 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           <p className="roll-note">Сгорело несданного: {formatChips(over.burned)}</p>
           {over.record && (
             <p className={motion ? `lead win roll-note ${FLASH}` : 'lead win roll-note'} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined}>
-              Рекорд!
+              Рекорд {over.bonuses ? 'с бонусами' : 'без бонусов'}!
             </p>
           )}
+          {over.saved !== false && bonusesChoice}
           <div className="choices">
             {over.saved === false ? (
               <button type="button" className="big primary" onClick={() => void settle()}>
                 Записать итог ещё раз
               </button>
             ) : (
-              <button type="button" className="big primary" disabled={over.saved === null} onClick={() => start(true)}>
+              <button type="button" className="big primary" disabled={over.saved === null} onClick={start}>
                 Ещё забег
               </button>
             )}

@@ -1,9 +1,23 @@
 // «Катись, фишка» (Р-09, Р-13): рисование на холсте — отдельно от правил и камеры. Всё кодом: стол, горки,
 // трамплины, провалы, ступени и стопки карт, кубик, стакан, арка, петля, мелкие фишки, фишка-герой. Рисуется
 // только видимое (куски трассы в кадре). Цвета — переменные гаммы (--roll-…, src/styles.css): читаются при
-// открытии экрана (readPalette), цвета номиналов — одинаковые во всех гаммах.
-import { ROLL_ARCH, ROLL_BLOCKS, ROLL_COIN_SIZE, ROLL_FLAT_HEIGHT, ROLL_HERO_SIZE, type BlockKind, type Nominal } from './config'
-import { nominalOf, type RollState } from './rules'
+// открытии экрана (readPalette), цвета номиналов — одинаковые во всех гаммах. Бонусы (Р-29): сияние «Щита» вокруг
+// фишки, мостик над провалом, значки находимых — «Магнит» подковой, «Двойной прыжок» двумя стрелками вверх.
+import {
+  ROLL_ARCH,
+  ROLL_BLOCKS,
+  ROLL_COIN_SIZE,
+  ROLL_DT,
+  ROLL_FIND_SIZE,
+  ROLL_FLAT_HEIGHT,
+  ROLL_HERO_SIZE,
+  ROLL_SHIELD_GLOW,
+  ROLL_STEPS_PER_SECOND,
+  type BlockKind,
+  type FindKind,
+  type Nominal,
+} from './config'
+import { nominalOf, speedOf, type RollState } from './rules'
 import type { Block, Piece, Track } from './track'
 import { heroPose, loopPath, LOOP_R, screenX, screenY, type Camera } from './view'
 
@@ -28,6 +42,13 @@ export type Palette = {
   chip: Record<Nominal, string>
   chipStripe: string
   onChip: string
+  shield: string
+  bridge: string
+  bridgeEdge: string
+  find: string
+  findEdge: string
+  magnet: string
+  double: string
 }
 
 // Переменные гаммы → палитра; нет переменной — запасной цвет (холст не остаётся пустым)
@@ -60,6 +81,13 @@ export function readPalette(el: Element = document.documentElement): Palette {
     },
     chipStripe: v('--roll-chip-stripe', '#f4f1e8'),
     onChip: v('--on-roll-chip', '#ffffff'),
+    shield: v('--roll-shield', '#7fd8ff'),
+    bridge: v('--roll-bridge', '#b08a5e'),
+    bridgeEdge: v('--roll-bridge-edge', '#5b4632'),
+    find: v('--roll-find', '#ffd54a'),
+    findEdge: v('--roll-find-edge', '#8a6a00'),
+    magnet: v('--roll-magnet', '#d32f2f'),
+    double: v('--roll-double', '#1565c0'),
   }
 }
 
@@ -249,6 +277,94 @@ export function drawFlatChip(ctx: Ctx, cx: number, bottom: number, w: number, h:
   for (let k = 0; k < 4; k++) ctx.fillRect(cx - w / 2 + (w * (k * 2 + 1)) / 9, bottom - h, w / 12, h)
 }
 
+// ─── Бонусы (Р-29) ───────────────────────────────────────────────────────────────────────────────
+
+// Значок находимого бонуса: жёлтый кружок с каймой; внутри «Магнит» — подкова с красными концами, «Двойной
+// прыжок» — две стрелки вверх
+export function drawFind(ctx: Ctx, cx: number, cy: number, r: number, kind: FindKind, p: Palette): void {
+  ctx.save()
+  ctx.translate(cx, cy)
+  ctx.fillStyle = p.find
+  ctx.strokeStyle = p.findEdge
+  ctx.lineWidth = Math.max(1, r * 0.14)
+  ctx.beginPath()
+  ctx.arc(0, 0, r, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.stroke()
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  if (kind === 'magnet') {
+    // Подкова концами вниз: дуга сверху, ножки, концы — полюсами
+    const w = r * 0.42
+    ctx.strokeStyle = p.magnet
+    ctx.lineWidth = Math.max(1.5, r * 0.26)
+    ctx.beginPath()
+    ctx.moveTo(-w, r * 0.45)
+    ctx.lineTo(-w, -r * 0.05)
+    ctx.arc(0, -r * 0.05, w, Math.PI, 0)
+    ctx.lineTo(w, r * 0.45)
+    ctx.stroke()
+    ctx.strokeStyle = p.findEdge
+    ctx.lineCap = 'butt'
+    ctx.beginPath()
+    ctx.moveTo(-w, r * 0.32)
+    ctx.lineTo(-w, r * 0.58)
+    ctx.moveTo(w, r * 0.32)
+    ctx.lineTo(w, r * 0.58)
+    ctx.stroke()
+  } else {
+    ctx.strokeStyle = p.double
+    ctx.lineWidth = Math.max(1.5, r * 0.22)
+    ctx.beginPath()
+    for (const dy of [-r * 0.3, r * 0.22]) {
+      ctx.moveTo(-r * 0.45, dy + r * 0.25)
+      ctx.lineTo(0, dy - r * 0.2)
+      ctx.lineTo(r * 0.45, dy + r * 0.25)
+    }
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+// Сияние «Щита» вокруг фишки (середина cx, cy; r — радиус сияния, px): гаснет к краю; в последнюю секунду —
+// мигает (steps — шагов щита осталось)
+export function drawShieldGlow(ctx: Ctx, cx: number, cy: number, r: number, p: Palette, steps: number): void {
+  if (steps < ROLL_STEPS_PER_SECOND && Math.floor(steps / 6) % 2 === 1) return
+  const glow = ctx.createRadialGradient(cx, cy, r * 0.45, cx, cy, r)
+  glow.addColorStop(0, p.shield)
+  glow.addColorStop(1, 'rgba(0, 0, 0, 0)')
+  ctx.save()
+  ctx.globalAlpha = 0.75
+  ctx.fillStyle = glow
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.globalAlpha = 1
+  ctx.strokeStyle = p.shield
+  ctx.lineWidth = Math.max(1.5, r * 0.06)
+  ctx.beginPath()
+  ctx.arc(cx, cy, r * 0.8, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.restore()
+}
+
+// Мостик над провалом x0…x1 на уровне стола: доски поперёк и кромка
+function drawBridge(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: number): void {
+  const [bx, by, bw, bh] = box(c, x0, x1, -0.14, 0)
+  ctx.fillStyle = p.bridge
+  ctx.fillRect(bx, by, bw, bh)
+  ctx.strokeStyle = p.bridgeEdge
+  ctx.lineWidth = Math.max(1, c.scale * 0.03)
+  ctx.beginPath()
+  for (let x = x0 + 0.3; x < x1 - 0.05; x += 0.3) {
+    const sx = screenX(c, x)
+    ctx.moveTo(sx, by)
+    ctx.lineTo(sx, by + bh)
+  }
+  ctx.rect(bx, by, bw, bh)
+  ctx.stroke()
+}
+
 // ─── Трасса ──────────────────────────────────────────────────────────────────────────────────────
 
 // Кусок земли выше стола: горка и трамплин — дерево, ступени — стопки карт
@@ -274,9 +390,18 @@ function raised(ctx: Ctx, c: Camera, p: Palette, piece: Piece, x0: number, x1: n
   ctx.stroke()
 }
 
-// Кусок трассы со сдвигом start: стол, рельеф, провалы, петля, преграды, мелкие фишки
+// Докуда мостик «Щита» накрывает провалы: до места, где щит кончится на нынешней скорости (провал, начатый под
+// щитом, — до края); щита и мостика нет — null
+function bridgeReach(s: RollState): number | null {
+  if (s.shield > 0) return s.x + s.shield * speedOf(s) * ROLL_DT
+  return s.bridge ? s.x : null
+}
+
+// Кусок трассы со сдвигом start: стол, рельеф, провалы (под щитом — с мостиком), петля, преграды, мелкие фишки,
+// находимый бонус
 function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number, s: RollState): void {
   const floor = c.bottom - 1
+  const reach = bridgeReach(s)
   for (const g of piece.ground) {
     const x0 = start + g.x0
     const x1 = start + g.x1
@@ -284,6 +409,7 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
       const [px, py, pw, ph] = box(c, x0, x1, floor, 0)
       ctx.fillStyle = p.pit
       ctx.fillRect(px, py, pw, ph)
+      if (reach !== null && x0 <= reach) drawBridge(ctx, c, p, x0, x1)
       continue
     }
     // Стол — сукно ниже уровня 0 и кромка сверху
@@ -308,7 +434,9 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
     if (s.smashed.includes(b.id)) continue
     drawBlock(ctx, c, p, { ...b, x0: start + b.x0, x1: start + b.x1 })
   }
-  for (const a of piece.arches) drawArch(ctx, c, p, start + a.x0, start + a.x1, a.y)
+  for (const a of piece.arches) if (!s.smashed.includes(a.id)) drawArch(ctx, c, p, start + a.x0, start + a.x1, a.y)
+  const f = piece.found
+  if (f && !s.taken.includes(f.id)) drawFind(ctx, screenX(c, start + f.x), screenY(c, f.y), (ROLL_FIND_SIZE / 2) * c.scale, f.kind, p)
   const r = (ROLL_COIN_SIZE / 2) * c.scale
   for (const coin of piece.coins) {
     if (s.taken.includes(coin.id)) continue
@@ -351,6 +479,7 @@ export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: Roll
   const pose = heroPose(track, s)
   const cx = screenX(c, pose.x)
   const bottom = screenY(c, pose.y)
+  if (s.shield > 0) drawShieldGlow(ctx, cx, bottom - (pose.flat ? ROLL_FLAT_HEIGHT * c.scale : size) / 2, ROLL_SHIELD_GLOW * c.scale, p, s.shield)
   if (pose.flat) drawFlatChip(ctx, cx, bottom, size, ROLL_FLAT_HEIGHT * c.scale, p.chip[n], p)
   else drawChip(ctx, cx, bottom - size / 2, size / 2, p.chip[n], p, pose.angle, String(n))
 }
@@ -358,7 +487,15 @@ export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: Roll
 // ─── Образцы для правил (help.tsx) ───────────────────────────────────────────────────────────────
 
 // Что показать образцом: преграда, арка, провал, мелкая фишка, фишка номинала
-export type Sample = { kind: BlockKind } | { kind: 'arch' } | { kind: 'pit' } | { kind: 'coin' } | { kind: 'chip'; nominal: Nominal }
+export type Sample =
+  | { kind: BlockKind }
+  | { kind: 'arch' }
+  | { kind: 'pit' }
+  | { kind: 'coin' }
+  | { kind: 'chip'; nominal: Nominal }
+  | { kind: 'shield' }
+  | { kind: 'bridge' }
+  | { kind: 'find'; find: FindKind }
 
 // Образец на маленьком холсте w × h px: кусок стола и предмет посередине, тем же видом, что в игре
 export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: Sample): void {
@@ -377,16 +514,24 @@ export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: S
     ctx.fillStyle = p.tableEdge
     ctx.fillRect(tx, ty, tw, Math.max(2, scale * 0.07))
   }
-  if (sample.kind === 'pit') {
+  if (sample.kind === 'pit' || sample.kind === 'bridge') {
     tableAt(-2, -0.8)
     tableAt(0.8, 2)
     const [px, py, pw, ph] = box(c, -0.8, 0.8, -1, 0)
     ctx.fillStyle = p.pit
     ctx.fillRect(px, py, pw, ph)
+    if (sample.kind === 'bridge') drawBridge(ctx, c, p, -0.8, 0.8)
     return
   }
   tableAt(-2, 2)
-  if (sample.kind === 'chip') {
+  if (sample.kind === 'shield') {
+    const r = ROLL_HERO_SIZE[5] * h * 0.3
+    const cy = screenY(c, 0) - r
+    drawShieldGlow(ctx, w / 2, cy, r * 1.9, p, ROLL_STEPS_PER_SECOND)
+    drawChip(ctx, w / 2, cy, r, p.chip[5], p, 0, '5')
+  } else if (sample.kind === 'find') {
+    drawFind(ctx, w / 2, screenY(c, 0.5), ROLL_FIND_SIZE * h * 0.32, sample.find, p)
+  } else if (sample.kind === 'chip') {
     // Фишки в правилах — крупнее, чем на трассе (число читается), разница номиналов — та же
     const r = ROLL_HERO_SIZE[sample.nominal] * h * 0.36
     drawChip(ctx, w / 2, screenY(c, 0) - r, r, p.chip[sample.nominal], p, 0, String(sample.nominal))
