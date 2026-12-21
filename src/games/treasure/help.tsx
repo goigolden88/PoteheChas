@@ -1,6 +1,6 @@
 // Правила «Кладоискателя» словами — карточка «Правила» на экране игры (Р-27). Клетки и значки — тем же видом,
 // что на карте (классы .tr-cell и значки из screen.tsx); числа — из настроек игры (config.ts, rewards.ts):
-// текст не врёт после подбора чисел. Правила — Р-10, Р-21, Р-22, Р-23 (одна подсказка, острова, бонусы)
+// текст не врёт после подбора чисел. Правила — Р-10, Р-21, Р-22, Р-23 (одна подсказка, острова, бонусы), Р-30 (уровень дня)
 import type { ReactNode } from 'react'
 import { formatChips } from '../../wallet'
 import { TREASURE_WIN, TREASURE_WIN_LARGE, TREASURE_WIN_SMALL } from '../rewards'
@@ -14,6 +14,7 @@ import {
   TREASURE_SHOVEL_DIGS,
   TREASURE_SIZES,
 } from './config'
+import { DAILY_SETUP } from './island'
 import { plural, type BonusKind } from './rules'
 import { BonusMark, DefusedMark, Heart, MineDot, MineMark, PierMark, TreasureMark } from './screen'
 
@@ -220,6 +221,21 @@ export function TreasureRules() {
         </tbody>
       </table>
       <p className="muted">Своя карта — награда по площади.</p>
+
+      <h3>Уровень дня</h3>
+      <ul>
+        <li>
+          Кнопка «Уровень дня» на панели перед картой — одна карта на всех в этот день: {DAILY_SETUP.cols}×{DAILY_SETUP.rows},{' '}
+          {DAILY_SETUP.treasures} {plural(DAILY_SETUP.treasures, 'клад', 'клада', 'кладов')}, мины «мало», на ходы, без
+          «Помощника». Острова, клады и бонусы у друзей те же; мины ложатся от первой раскопки, поэтому норма у каждого своя.
+        </li>
+        <li>В зачёт — первая законченная партия дня (и проигранная, и брошенная): фишки и рекорд — как за обычную карту.</li>
+        <li>Сыграли — кнопка «Уровень дня ✓». Повтор можно, но без фишек и рекорда: карта уже известна.</li>
+        <li>
+          «Поделиться» — строка с итогом и адресом приложения в чат: «Потехе час · Кладоискатель · 21.12 · 9 ходов (норма
+          11)». На компьютере строка копируется — вставьте её в чат.
+        </li>
+      </ul>
     </>
   )
 }

@@ -8,7 +8,8 @@
 // TREASURE_MINE_TRIES попыток не хватило — одной миной меньше (без мин годный узор уже пройден — генерация
 // конечна). «Норма» — ходы решателя от той же первой раскопки.
 // Здесь же — запись незаконченной партии 'game:treasure' ({ seed, first, digs, lives } и выбор карты, пометки,
-// подсказки, секундомер — Р-22; версия правил rules — Р-23; лопата shovel и миноискатель scans — Р-23 п. 3) и её проверка.
+// подсказки, секундомер — Р-22; версия правил rules — Р-23; лопата shovel и миноискатель scans — Р-23 п. 3; партия
+// «Уровня дня» daily — Р-30) и её проверка; карта дня DAILY_SETUP и её зерно dailySeed.
 import { daySeed, randomBelow, shuffle, seeded, type RandomBytes } from '../../random'
 import { isDay } from '../stats'
 import {

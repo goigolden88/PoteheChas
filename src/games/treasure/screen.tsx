@@ -9,10 +9,16 @@
 // с первой раскопки, пока экран открыт и приложение не свёрнуто. Последняя раскопка — сразу итог (finish): фишки
 // по src/games/rewards.ts, рекорд — меньше ходов или секунд. «Новая карта» посреди партии — с подтверждением,
 // партия проиграна. Не сохранилось — хода не было, можно коснуться снова.
+// «Уровень дня» (Р-30): кнопка на панели — карта дня (DAILY_SETUP, зерно дня), шапка «Уровень дня · ДД.ММ»; первая
+// законченная партия дня — в зачёт (итог с daily, после него «Поделиться»), повтор — без фишек, рекорда и счёта.
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
 import { cryptoRandom } from '../../random'
+import { ShareButton } from '../../screens/ShareButton'
+import { dayLabel } from '../../screens/statsLines'
 import { formatChips } from '../../wallet'
+import { loadDaily, shareLine, type Daily } from '../daily'
 import { treasureReward, treasureWin } from '../rewards'
+import { localDay } from '../stats'
 import type { GameResult, GameScreenProps } from '../types'
 import {
   TREASURE_BLAST_PENALTY,
@@ -27,7 +33,20 @@ import {
   TREASURE_ROWS_MIN,
   TREASURE_SIZES,
 } from './config'
-import { makeBoard, makeIsland, newSeed, parseTreasure, specOf, staleTreasure, toSaved, type Island } from './island'
+import {
+  DAILY_SETUP,
+  dailyResult,
+  dailySeed,
+  makeBoard,
+  makeIsland,
+  newSeed,
+  parseTreasure,
+  specOf,
+  staleTreasure,
+  toSaved,
+  type DailyPlay,
+  type Island,
+} from './island'
 import {
   blasts,
   bonusAt,
@@ -91,12 +110,20 @@ type Play = {
   marks: Marks
   hints: number
   ms: number // сколько шёл секундомер до последней записи
+  daily?: DailyPlay // партия «Уровня дня» (Р-30): день начала и в зачёт ли; нет — обычная
 }
 
-function freshPlay(setup: Setup): Play {
-  const seed = newSeed(cryptoRandom)
+// Название игры в строке «Поделиться» — как на плитке (src/games/index.ts)
+const TITLE = 'Кладоискатель'
+
+function freshPlay(setup: Setup, seed = newSeed(cryptoRandom)): Play {
   const share = mineShareOf(setup.mines, setup.cols, setup.rows)
   return { seed, setup, share, island: makeIsland(seed, specOf(setup, share)), round: null, par: null, marks: {}, hints: 0, ms: 0 }
+}
+
+// Карта «Уровня дня» (Р-30): постоянный выбор DAILY_SETUP и зерно дня; выбор игрока не трогается
+function dailyPlay(day: string, counted: boolean): Play {
+  return { ...freshPlay(DAILY_SETUP, dailySeed(day)), daily: { day, counted } }
 }
 
 function restore(saved: unknown): Play | null {
@@ -104,11 +131,24 @@ function restore(saved: unknown): Play | null {
   if (!r) return null
   const { board } = r.round
   const island: Island = { cols: board.cols, rows: board.rows, land: board.land, treasures: board.treasures, piers: board.piers, bonuses: board.bonuses }
-  return { seed: r.seed, setup: r.setup, share: r.share, island, round: r.round, par: r.par, marks: r.marks, hints: r.hints, ms: r.ms }
+  const daily = r.daily ? { daily: r.daily } : {}
+  return { seed: r.seed, setup: r.setup, share: r.share, island, round: r.round, par: r.par, marks: r.marks, hints: r.hints, ms: r.ms, ...daily }
 }
 
-// Итог партии для finish: фишки, рекорд (только у победы), вариант рекорда и общий счёт (treasureCounts)
+// Повтор уровня дня (запись дня уже есть): карта известна — без фишек, рекорда, счёта «Статистики» и зачёта
+const isReplay = (p: Play) => !!p.daily && !p.daily.counted
+const REPLAY_RESULT: GameResult = { walletDelta: 0 }
+
+// Партия дня в зачёт — день и строка «Поделиться» в итог (главная пишет 'daily:treasure:<день>'); иначе — ничего
+function dailyOf(play: Play, round: Round, par: number | null): Pick<GameResult, 'daily'> {
+  const d = play.daily
+  return d?.counted ? { daily: { day: d.day, line: shareLine(TITLE, d.day, dailyResult(round, play.hints, par)) } } : {}
+}
+
+// Итог партии для finish: фишки, рекорд (только у победы), вариант рекорда, общий счёт (treasureCounts) и зачёт дня;
+// у партии дня в зачёт — как у обычной той же карты, без надбавки
 function resultOf(play: Play, round: Round, par: number, ms: number): GameResult {
+  if (isReplay(play)) return REPLAY_RESULT
   const won = status(round) === 'won'
   const { setup, hints } = play
   const atPar = setup.mode === 'moves' && movesTotal(round, hints) <= par
@@ -117,6 +157,7 @@ function resultOf(play: Play, round: Round, par: number, ms: number): GameResult
     ...(won ? { score: score(setup.mode, round, hints, ms) } : {}),
     variant: variant(setup),
     counts: treasureCounts(setup, round, hints, par, ms),
+    ...dailyOf(play, round, par),
   }
 }
 
@@ -137,6 +178,10 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   const [noHint, setNoHint] = useState(false) // «Безопасной клетки нет»
   const [confirming, setConfirming] = useState(false) // «Новая карта» посреди партии — подтверждение
   const [scanning, setScanning] = useState(false) // «Миноискатель» включён — ждёт касания клетки (Р-23 п. 3)
+  // «Уровень дня» (Р-30): сегодня и его зачёт — читаются при показе панели (null — ещё читается);
+  // shared — строка «Поделиться» партии дня в зачёт после итога
+  const [today, setToday] = useState<{ day: string; done: Daily | null } | null>(null)
+  const [shared, setShared] = useState<string | null>(null)
   const [, setTick] = useState(0)
   const lock = useRef(false)
   const clock = useRef<Clock>({ base: play?.ms ?? 0, since: isRunning(play) && !document.hidden ? performance.now() : null })
@@ -154,6 +199,22 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
       alive = false
     }
   }, [])
+
+  // Зачёт уровня дня — при каждом показе панели (после итога партии дня — уже с ✓); не прочиталось — как нет
+  const panel = !play
+  useEffect(() => {
+    if (!panel) return
+    let alive = true
+    const day = localDay(new Date())
+    setToday(null)
+    loadDaily('treasure', day).then(
+      (done) => alive && setToday({ day, done }),
+      () => alive && setToday({ day, done: null }),
+    )
+    return () => {
+      alive = false
+    }
+  }, [panel])
 
   // Записать партию с секундомером «сейчас» (свернули, ушли с экрана); идёт запись хода — не мешать ей
   function saveNow() {
@@ -192,19 +253,30 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   }, [running])
 
   if (!play) {
+    const begin = (next: Play) => {
+      clock.current = { base: 0, since: null }
+      setPlay(next)
+      setHint(null)
+      setNoHint(false)
+      setConfirming(false)
+      setScanning(false)
+      setShared(null)
+    }
     return (
       <SetupPanel
         stale={stale}
         value={choice}
+        today={today}
         onChange={(s) => setChoice(clampTreasures(s))}
         onStart={() => {
           void saveTreasureSettings(choice).catch(() => undefined)
-          clock.current = { base: 0, since: null }
-          setPlay(freshPlay(setupOf(choice)))
-          setHint(null)
-          setNoHint(false)
-          setConfirming(false)
-          setScanning(false)
+          begin(freshPlay(setupOf(choice)))
+        }}
+        onDaily={() => {
+          // День — местная дата начала; зачёт этого дня уже есть — повтор без зачёта. Выбор игрока не пишется
+          if (!today) return
+          const day = localDay(new Date())
+          begin(dailyPlay(day, !(today.day === day && today.done)))
         }}
       />
     )
@@ -243,8 +315,10 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
       const first = !p.round
       const at = first ? 0 : clockNow(clock.current)
       const nextPlay: Play = { ...p, round: next, par: ready.par, marks: marksLeft(p.marks, next), ms: at }
-      const ok = status(next) === 'play' ? await save(toSaved(p.seed, next, nextPlay)) : await finish(resultOf(p, next, ready.par, at))
+      const result = status(next) === 'play' ? null : resultOf(p, next, ready.par, at)
+      const ok = result ? await finish(result) : await save(toSaved(p.seed, next, nextPlay))
       if (!ok) return
+      if (result?.daily) setShared(result.daily.line)
       setStale(false) // запись прежних правил перезаписана (или удалена итогом)
       if (status(next) !== 'play') clock.current = { base: at, since: null }
       else if (first && p.setup.mode === 'time') clock.current = { base: 0, since: document.hidden ? null : performance.now() }
@@ -311,7 +385,8 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
     if (play?.round) spend(scan(play.round, cell), () => setScanning(false))
   }
 
-  // К панели выбора: после итога — сразу; посреди партии — партия проиграна (finish без награды)
+  // К панели выбора: после итога — сразу; посреди партии — партия проиграна (finish без награды; партия дня в
+  // зачёт — зачтена строкой «клады k из n», повтор — без счёта)
   function toPanel() {
     if (!play) return
     const p = play
@@ -324,7 +399,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
     }
     void withLock(async () => {
       const counts = treasureCounts(p.setup, left, p.hints, p.par, clockNow(clock.current))
-      const lost: GameResult = { walletDelta: 0, variant: variant(p.setup), counts }
+      const lost: GameResult = isReplay(p) ? REPLAY_RESULT : { walletDelta: 0, variant: variant(p.setup), counts, ...dailyOf(p, left, p.par) }
       if (!(await finish(lost))) return
       clock.current = { base: 0, since: null }
       setPlay(null)
@@ -346,6 +421,12 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
 
   return (
     <section className="tr-game">
+      {play.daily && (
+        <>
+          <p className="lead tr-note">Уровень дня · {dayLabel(play.daily.day)}</p>
+          {!play.daily.counted && <p className="muted tr-note tr-small">Повтор — без фишек и рекорда</p>}
+        </>
+      )}
       <div className="tr-bar">
         {timeMode ? (
           <span>
@@ -400,6 +481,12 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
             </button>
           </div>
         </div>
+      ) : over && shared ? (
+        <ShareButton line={shared}>
+          <button type="button" className="big primary" disabled={busy} onClick={toPanel}>
+            Ещё карта
+          </button>
+        </ShareButton>
       ) : over ? (
         <div className="choices">
           <button type="button" className="big primary" disabled={busy} onClick={toPanel}>
@@ -464,11 +551,20 @@ const MINES_LABELS: [Mines, string][] = [
   ['many', 'Много'],
 ]
 
-type SetupProps = { stale: boolean; value: TreasureSettings; onChange: (s: TreasureSettings) => void; onStart: () => void }
+type SetupProps = {
+  stale: boolean
+  value: TreasureSettings
+  today: { day: string; done: Daily | null } | null
+  onChange: (s: TreasureSettings) => void
+  onStart: () => void
+  onDaily: () => void
+}
 
 // Панель выбора; stale — незаконченная партия прежних правил сброшена (Р-23): строка над панелью.
-// Выбор размера ставит кладов по умолчанию для него (defaultTreasures: 2 / 3 / 6, своя — по площади)
-function SetupPanel({ stale, value, onChange, onStart }: SetupProps) {
+// Выбор размера ставит кладов по умолчанию для него (defaultTreasures: 2 / 3 / 6, своя — по площади).
+// Над «Начать» — «Уровень дня» (Р-30): сегодня сыгран — «Уровень дня ✓» (повтор) и «Поделиться» строкой зачёта;
+// пока зачёт читается — кнопка выключена
+function SetupPanel({ stale, value, today, onChange, onStart, onDaily }: SetupProps) {
   const { cols, rows } = sizeOf(value)
   const most = maxTreasures(cols, rows)
   const set = (part: Partial<TreasureSettings>) => onChange({ ...value, ...part })
@@ -517,6 +613,24 @@ function SetupPanel({ stale, value, onChange, onStart }: SetupProps) {
         Помощник
       </label>
       <p className="muted tr-small">Затемняет клетки, где клада нет, и обводит, где может быть мина. Рекорды с ним — отдельно.</p>
+      <p className="muted tr-small">
+        Уровень дня — одна карта на всех в этот день: {DAILY_SETUP.cols}×{DAILY_SETUP.rows}, {DAILY_SETUP.treasures}{' '}
+        {plural(DAILY_SETUP.treasures, 'клад', 'клада', 'кладов')}, мины «мало», на ходы. В зачёт — первая законченная партия,
+        повтор — без фишек и рекорда.
+      </p>
+      {today?.done ? (
+        <ShareButton line={today.done.line}>
+          <button type="button" className="big" onClick={onDaily}>
+            Уровень дня ✓
+          </button>
+        </ShareButton>
+      ) : (
+        <div className="choices">
+          <button type="button" className="big" disabled={!today} onClick={onDaily}>
+            Уровень дня
+          </button>
+        </div>
+      )}
       <div className="choices">
         <button type="button" className="big primary" onClick={onStart}>
           Начать
@@ -868,7 +982,7 @@ function Message({ play, ms, noHint }: { play: Play; ms: number; noHint: boolean
             ? `Все клады за ${formatClock(secondsTotal(round, hints, ms))}`
             : `Все клады найдены за ${formatChips(count)} ${plural(count, 'ход', 'хода', 'ходов')} (норма ${formatChips(par)})`}
         </p>
-        <p className="tr-note">Фишки: +{formatChips(chips)}</p>
+        <p className="tr-note">{isReplay(play) ? 'Повтор — без фишек и рекорда' : `Фишки: +${formatChips(chips)}`}</p>
       </>
     )
   }
