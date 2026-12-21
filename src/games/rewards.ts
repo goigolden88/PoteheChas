@@ -21,6 +21,15 @@ export function treasureWin(cols: number, rows: number): number {
   return Math.max(TREASURE_WIN_STEP, Math.round(byArea / TREASURE_WIN_STEP) * TREASURE_WIN_STEP)
 }
 
+// «Катись, фишка» (Р-28): банк забега — в кошелёк один к одному
+export const ROLL_BANK_RATE = 1
+
+// Фишки за забег «Катись, фишка»: банк забега × ROLL_BANK_RATE, целое ≥ 0 (испорченный банк — 0)
+export function rollReward(bank: number): number {
+  if (!Number.isFinite(bank) || bank <= 0) return 0
+  return Math.floor(bank * ROLL_BANK_RATE)
+}
+
 // Фишки за партию «Кладоискателя»: won — все клады найдены; win — награда карты (treasureWin);
 // atPar — «на ходы» и ходов (с подрывами и подсказками) не больше нормы; «на время» нормы нет — false
 export function treasureReward(won: boolean, win: number, atPar: boolean): number {

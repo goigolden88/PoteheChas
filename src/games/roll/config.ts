@@ -1,0 +1,184 @@
+// «Катись, фишка» (Р-09, Р-28): числа игры в одном месте — правка здесь, а не по коду.
+// Подбираются после проб человека (docs/03-План.md, «Открыто»). Награда фишками — src/games/rewards.ts.
+// Единица длины — диаметр фишки; время — секунды; высота — от уровня стола (0), вверх — плюс.
+// Размеры трассы — в десятых долях диаметра целыми (генератор решает только целыми числами): 15 — полтора диаметра
+
+// Версия правил в записи забега: поднялась — незаконченный забег прежней версии сбрасывается
+export const ROLL_RULES = 1
+// Вариант рекорда: бонусов пока нет — все забеги в варианте «без бонусов» (вариант «с бонусами» — задачей бонусов)
+export const ROLL_VARIANT = 'без бонусов'
+
+// ─── Номинал фишки-героя ─────────────────────────────────────────────────────────────────────────
+
+export type Nominal = 5 | 25 | 100 | 500
+export const ROLL_NOMINALS: readonly Nominal[] = [5, 25, 100, 500]
+// Номинал от несданного: с какого числа несданных фишек — такой номинал (< 20 → 5; 20–59 → 25; 60–149 → 100; ≥ 150 → 500)
+export const ROLL_NOMINAL_FROM: Record<Nominal, number> = { 5: 0, 25: 20, 100: 60, 500: 150 }
+// Высота прыжка от полной (ROLL_JUMP_HEIGHT): тяжелее — ниже
+export const ROLL_JUMP_SHARE: Record<Nominal, number> = { 5: 1, 25: 0.85, 100: 0.7, 500: 0.55 }
+// Сколько этажей стопки карт сносит: «100» — низкую (1 этаж), «500» — и двойную (2 этажа). Кубик и стакан не сносит никто
+export const ROLL_SMASH_FLOORS: Record<Nominal, number> = { 5: 0, 25: 0, 100: 1, 500: 2 }
+// Множитель размена дробью «числитель / знаменатель» (×1; ×1,5; ×2; ×3), округление вниз до целого
+export const ROLL_CASH_RATE: Record<Nominal, readonly [number, number]> = { 5: [1, 1], 25: [3, 2], 100: [2, 1], 500: [3, 1] }
+
+// ─── Время и скорость ────────────────────────────────────────────────────────────────────────────
+
+// Шаг времени — 1/60 с: экран зовёт шаг столько раз, сколько их уместилось в прошедшее время
+export const ROLL_STEPS_PER_SECOND = 60
+export const ROLL_DT = 1 / ROLL_STEPS_PER_SECOND
+// Предел шагов в записи забега — час игры: запись длиннее считается испорченной
+export const ROLL_MAX_STEPS = 60 * 60 * ROLL_STEPS_PER_SECOND
+// Скорость (диаметров в секунду): на старте; рост за секунду; предел — дойдёт за (14 − 6) / 0,05 = 160 с
+export const ROLL_SPEED_START = 6
+export const ROLL_SPEED_GROWTH = 0.05
+export const ROLL_SPEED_MAX = 14
+// Разгон под горку и потеря в горку (диаметров в секунду за секунду на единицу уклона) — тяжёлая сильнее;
+// добавка к скорости гаснет за ROLL_BOOST_DECAY в секунду и не больше ROLL_BOOST_MAX по модулю.
+// Скорость с добавкой — не ниже ROLL_SPEED_START и не выше ROLL_SPEED_MAX
+export const ROLL_DOWNHILL: Record<Nominal, number> = { 5: 5, 25: 7, 100: 9, 500: 12 }
+export const ROLL_UPHILL: Record<Nominal, number> = { 5: 3, 25: 4, 100: 5, 500: 6 }
+export const ROLL_BOOST_DECAY = 0.6
+export const ROLL_BOOST_MAX = 4
+
+// ─── Прыжок, «плашмя», касание ───────────────────────────────────────────────────────────────────
+
+// Тяжесть (диаметров в секунду за секунду) и полная высота прыжка «5» (диаметров) — скорость прыжка из них:
+// √(2 · тяжесть · высота · доля номинала)
+export const ROLL_GRAVITY = 45
+export const ROLL_JUMP_HEIGHT = 3.2
+// «Держать — выше»: отпустил раньше ROLL_HOLD_MS — дальше вверх фишка летит с тяжестью ÷ ROLL_TAP_SHARE;
+// короткое касание (отпустил сразу) — ROLL_TAP_SHARE полного прыжка, удержание ROLL_HOLD_MS и дольше — полный
+export const ROLL_HOLD_MS = 180
+export const ROLL_TAP_SHARE = 0.5
+// «Лечь» (свайп вниз): на столе — плашмя ROLL_FLAT_SECONDS; в воздухе — вниз не медленнее ROLL_DIVE_SPEED и плашмя при касании
+export const ROLL_FLAT_SECONDS = 0.6
+export const ROLL_DIVE_SPEED = 12
+// Высота фишки: на ребре — 1 (диаметр), плашмя — ROLL_FLAT_HEIGHT
+export const ROLL_FLAT_HEIGHT = 0.25
+
+// ─── Столкновения ────────────────────────────────────────────────────────────────────────────────
+
+// Ступенька не выше ROLL_CLIMB фишка берёт сама (и при приземлении на край)
+export const ROLL_CLIMB = 0.3
+// Уклон, по которому фишка катится не отрываясь (и вверх, и вниз); круче вниз — летит
+export const ROLL_FOLLOW = 1
+// Ниже стола на столько — упала в провал
+export const ROLL_FALL = 0.5
+// Мелкая фишка собрана, если до середины фишки-героя не дальше ROLL_COIN_REACH
+export const ROLL_COIN_REACH = 0.7
+
+// ─── Трасса (в десятых долях диаметра) ───────────────────────────────────────────────────────────
+
+// Расстояние реакции: преграда не по силам тяжёлой стоит не ближе этого от предыдущей преграды — успеть разменять
+// (на пределе скорости — чуть больше секунды); столько же — пусто за выходом из петли
+export const ROLL_REACT = 160
+// Пусто перед обычной преградой (от предыдущей) и после последней преграды куска
+export const ROLL_GAP = 100
+export const ROLL_TAIL = 40
+// Разгон: первых кусков без преград и длина каждого (≈ 6 с на старте)
+export const ROLL_WARMUP_PIECES = 1
+export const ROLL_WARMUP_LEN = 360
+
+// Преграды на столе: ширина и высота; стопки карт — в 1 и 2 этажа, кубик, стакан, большой кубик (не по силам «500»)
+export const ROLL_BLOCKS = {
+  stack1: { w: 14, h: 8, floors: 1 },
+  stack2: { w: 14, h: 16, floors: 2 },
+  die: { w: 10, h: 10, floors: 0 },
+  cup: { w: 10, h: 14, floors: 0 },
+  bigDie: { w: 14, h: 22, floors: 0 },
+} as const
+// Арка из карт: просвет снизу (плашмя проходит, на ребре — нет), верх (не перепрыгнуть), ширина от и до
+export const ROLL_ARCH = { gap: 6, top: 60, wMin: 15, wMax: 30 } as const
+// Горка: высота от и до; длина склона — высота × (от и до); плоская вершина от и до
+export const ROLL_HILL = { hMin: 10, hMax: 25, slopeMin: 2, slopeMax: 3, topMin: 0, topMax: 30 } as const
+// Трамплин: длина подъёма и высота от и до; провал сразу за ним — через раз, ширина от и до (перелетается без
+// прыжка); стол приземления
+export const ROLL_RAMP = { lMin: 20, lMax: 30, hMin: 8, hMax: 12, pitMin: 8, pitMax: 12, land: 60 } as const
+// Провал между столами: обычный — по силам всем на скорости старта; широкий — не по силам «100» и «500»
+export const ROLL_PIT = { wMin: 15, wMax: 25, wideMin: 30, wideMax: 34 } as const
+// Ступени из стопок карт: вверх 2–3 ступени высотой и шириной от и до (шире полного прыжка «5» на пределе скорости —
+// ≈ 10,6: с любой ступени прыжок с полным удержанием ложится на следующую), площадка наверху, вниз — столько же;
+// высокая ступень (одна) — не по силам «500»
+export const ROLL_STAIRS = { nMin: 2, nMax: 3, hMin: 6, hMax: 12, wMin: 115, wMax: 135, topMin: 30, topMax: 50, downMin: 30, downMax: 50, high: 22 } as const
+// Петля: длина по трассе (рисуется кругом), мелких фишек на ней
+export const ROLL_LOOP = { len: 120, coins: 3 } as const
+
+// Мелкие фишки (плотность): дорожка перед преградой — с долей ROLL_COIN_LINE из 4, фишек в ней от и до, шаг между
+// ними; дуга над преградой и провалом — с долей ROLL_COIN_ARC_SHARE из 4 (над трамплином — всегда), по высотам
+// ROLL_COIN_ARC над столом (в десятых), шаг между ними; под аркой — до ROLL_COIN_ARCH; по спуску горки — через
+// ROLL_COIN_HILL; на ступенях — дорожка на верхней площадке
+export const ROLL_COIN_LINE = 1
+export const ROLL_COIN_LINE_MIN = 3
+export const ROLL_COIN_LINE_MAX = 4
+export const ROLL_COIN_STEP = 10
+export const ROLL_COIN_ARC_SHARE = 1
+export const ROLL_COIN_ARC: readonly number[] = [16, 22, 16]
+export const ROLL_COIN_ARC_STEP = 10
+export const ROLL_COIN_ARCH = 3
+export const ROLL_COIN_HILL = 40
+// Высота мелкой фишки на столе — у середины катящейся фишки-героя
+export const ROLL_COIN_LIFT = 5
+
+export type PieceKind = 'table' | 'hill' | 'ramp' | 'pit' | 'stairs' | 'loop'
+export const PIECE_KINDS: readonly PieceKind[] = ['table', 'hill', 'ramp', 'pit', 'stairs', 'loop']
+export type BlockKind = keyof typeof ROLL_BLOCKS
+// Преграды стола по весам ступени; большой кубик — только «трудным» вариантом стола
+export type ItemKind = Exclude<BlockKind, 'bigDie'> | 'arch'
+
+// Ступени сложности по номеру куска: какие куски и преграды выпадают (веса целыми), преград на столе, доля
+// «трудных» вариантов из ROLL_HARD_OF (большой кубик, широкий провал, высокая ступень — их ставят не ближе
+// ROLL_REACT от предыдущей преграды), пусто перед обычной преградой
+export type RollLevel = {
+  from: number
+  kinds: Record<PieceKind, number>
+  items: Record<ItemKind, number>
+  perTable: number
+  hard: number
+  gap: number
+}
+export const ROLL_HARD_OF = 4
+export const ROLL_LEVELS: readonly RollLevel[] = [
+  {
+    from: 1,
+    kinds: { table: 5, hill: 2, ramp: 2, pit: 2, stairs: 0, loop: 0 },
+    items: { stack1: 3, stack2: 0, die: 3, cup: 1, arch: 0 },
+    perTable: 1,
+    hard: 0,
+    gap: ROLL_GAP,
+  },
+  {
+    from: 8,
+    kinds: { table: 5, hill: 2, ramp: 2, pit: 2, stairs: 2, loop: 1 },
+    items: { stack1: 3, stack2: 1, die: 2, cup: 2, arch: 2 },
+    perTable: 1,
+    hard: 0,
+    gap: ROLL_GAP,
+  },
+  {
+    from: 16,
+    kinds: { table: 5, hill: 2, ramp: 2, pit: 2, stairs: 2, loop: 1 },
+    items: { stack1: 2, stack2: 2, die: 2, cup: 2, arch: 2 },
+    perTable: 2,
+    hard: 1,
+    gap: ROLL_GAP,
+  },
+  {
+    from: 30,
+    kinds: { table: 5, hill: 2, ramp: 2, pit: 3, stairs: 3, loop: 1 },
+    items: { stack1: 2, stack2: 2, die: 2, cup: 2, arch: 2 },
+    perTable: 2,
+    hard: 2,
+    gap: 90,
+  },
+]
+
+// ─── Бот-тест ────────────────────────────────────────────────────────────────────────────────────
+
+// Бот живёт не меньше стольких секунд игрового времени на каждом зерне (скорость успевает дойти до предела)
+export const ROLL_BOT_SECONDS = 180
+// Бот меняет, когда несданного столько или больше
+export const ROLL_BOT_CASH = 150
+// Насколько шагов бот смотрит вперёд; сколько шагов разбега после приземления он ищет (больше — лучше, до этого):
+// из годных мигов прыжка бот берёт тот, после которого до следующей преграды катиться дольше
+export const ROLL_BOT_LOOK = 90
+export const ROLL_BOT_SETTLE = 30
