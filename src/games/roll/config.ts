@@ -172,6 +172,40 @@ export const ROLL_LEVELS: readonly RollLevel[] = [
   },
 ]
 
+// ─── Экран: камера, цикл, ввод ───────────────────────────────────────────────────────────────────
+
+// Время реакции, секунд: впереди фишки на холсте видно не меньше пути за это время на нынешней скорости
+// (на пределе — 14 диаметров; «трудное» стоит не ближе ROLL_REACT от предыдущей преграды) — плюс ROLL_VIEW_AHEAD
+// (самая широкая преграда целиком и край фишки)
+export const ROLL_REACT_SECONDS = 1
+export const ROLL_VIEW_AHEAD = 2
+// Середина фишки — на этой доле ширины кадра слева (в левой трети)
+export const ROLL_VIEW_HERO = 0.2
+// Кадр в ширину — не меньше ROLL_VIEW_MIN диаметров; на широком холсте диаметр не крупнее ROLL_VIEW_PX_MAX px
+export const ROLL_VIEW_MIN = 12
+export const ROLL_VIEW_PX_MAX = 56
+// По высоте: стол (или фишка, если ниже) — на доле ROLL_VIEW_FLOOR высоты кадра от низа; над фишкой — не меньше
+// ROLL_VIEW_TOP диаметров. Камера догоняет цель на долю ROLL_VIEW_FOLLOW расстояния в секунду (по высоте) и
+// ROLL_VIEW_ZOOM (ширину кадра; меньше нужной на скорости — не бывает)
+export const ROLL_VIEW_FLOOR = 0.25
+export const ROLL_VIEW_TOP = 1
+export const ROLL_VIEW_FOLLOW = 5
+export const ROLL_VIEW_ZOOM = 1.5
+// Холст: высота — доля ширины (не выше окна без шапки — CSS); чёткость — до плотности ROLL_DPR_MAX
+export const ROLL_CANVAS_ASPECT = 0.6
+export const ROLL_DPR_MAX = 3
+// Кадр зовёт step не больше стольких раз: после долгого кадра (свернули, тормоз) — без «телепорта»
+export const ROLL_FRAME_STEPS_MAX = 5
+// Свайп вниз — «лечь»: не меньше ROLL_SWIPE_PX за ROLL_SWIPE_MS от касания
+export const ROLL_SWIPE_PX = 30
+export const ROLL_SWIPE_MS = 300
+// Отсчёт перед «Продолжить», секунд
+export const ROLL_COUNTDOWN = 3
+// Вид фишки-героя: доля диаметра по номиналу (тяжелее — крупнее; касается стола низом)
+export const ROLL_HERO_SIZE: Record<Nominal, number> = { 5: 0.82, 25: 0.88, 100: 0.94, 500: 1 }
+// Мелкая фишка на холсте: диаметр в диаметрах фишки-героя
+export const ROLL_COIN_SIZE = 0.5
+
 // ─── Бот-тест ────────────────────────────────────────────────────────────────────────────────────
 
 // Бот живёт не меньше стольких секунд игрового времени на каждом зерне (скорость успевает дойти до предела)

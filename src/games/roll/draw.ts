@@ -1,0 +1,418 @@
+// «Катись, фишка» (Р-09, Р-13): рисование на холсте — отдельно от правил и камеры. Всё кодом: стол, горки,
+// трамплины, провалы, ступени и стопки карт, кубик, стакан, арка, петля, мелкие фишки, фишка-герой. Рисуется
+// только видимое (куски трассы в кадре). Цвета — переменные гаммы (--roll-…, src/styles.css): читаются при
+// открытии экрана (readPalette), цвета номиналов — одинаковые во всех гаммах.
+import { ROLL_ARCH, ROLL_BLOCKS, ROLL_COIN_SIZE, ROLL_FLAT_HEIGHT, ROLL_HERO_SIZE, type BlockKind, type Nominal } from './config'
+import { nominalOf, type RollState } from './rules'
+import type { Block, Piece, Track } from './track'
+import { heroPose, loopPath, LOOP_R, screenX, screenY, type Camera } from './view'
+
+export type Palette = {
+  sky: string
+  skyLow: string
+  table: string
+  tableEdge: string
+  relief: string
+  reliefEdge: string
+  pit: string
+  card: string
+  cardBack: string
+  cardEdge: string
+  die: string
+  pip: string
+  cup: string
+  cupHi: string
+  coin: string
+  coinEdge: string
+  loop: string
+  chip: Record<Nominal, string>
+  chipStripe: string
+  onChip: string
+}
+
+// Переменные гаммы → палитра; нет переменной — запасной цвет (холст не остаётся пустым)
+export function readPalette(el: Element = document.documentElement): Palette {
+  const css = getComputedStyle(el)
+  const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback
+  return {
+    sky: v('--roll-sky', '#0d1626'),
+    skyLow: v('--roll-sky-low', '#18233a'),
+    table: v('--roll-table', '#1d4a33'),
+    tableEdge: v('--roll-table-edge', '#3f8f63'),
+    relief: v('--roll-relief', '#5b4632'),
+    reliefEdge: v('--roll-relief-edge', '#9a7650'),
+    pit: v('--roll-pit', '#05070a'),
+    card: v('--roll-card', '#f4f1e8'),
+    cardBack: v('--roll-card-back', '#8e2b2b'),
+    cardEdge: v('--roll-card-edge', '#3a1414'),
+    die: v('--roll-die', '#f4f1e8'),
+    pip: v('--roll-pip', '#17212b'),
+    cup: v('--roll-cup', '#5a3a22'),
+    cupHi: v('--roll-cup-hi', '#b07a48'),
+    coin: v('--roll-coin', '#e9ecf2'),
+    coinEdge: v('--roll-coin-edge', '#5b9dff'),
+    loop: v('--roll-loop', '#b8bcc6'),
+    chip: {
+      5: v('--roll-chip-5', '#c62828'),
+      25: v('--roll-chip-25', '#2e7d32'),
+      100: v('--roll-chip-100', '#1f1f24'),
+      500: v('--roll-chip-500', '#6a1b9a'),
+    },
+    chipStripe: v('--roll-chip-stripe', '#f4f1e8'),
+    onChip: v('--on-roll-chip', '#ffffff'),
+  }
+}
+
+type Ctx = CanvasRenderingContext2D
+
+// Прямоугольник со скруглёнными углами (px)
+function rrect(ctx: Ctx, x: number, y: number, w: number, h: number, r: number): void {
+  const k = Math.max(0, Math.min(r, w / 2, h / 2))
+  ctx.beginPath()
+  ctx.moveTo(x + k, y)
+  ctx.arcTo(x + w, y, x + w, y + h, k)
+  ctx.arcTo(x + w, y + h, x, y + h, k)
+  ctx.arcTo(x, y + h, x, y, k)
+  ctx.arcTo(x, y, x + w, y, k)
+  ctx.closePath()
+}
+
+// Мировой прямоугольник x0…x1 × y0…y1 → px: левый верх, ширина, высота
+function box(c: Camera, x0: number, x1: number, y0: number, y1: number): [number, number, number, number] {
+  const sx = screenX(c, x0)
+  const sy = screenY(c, y1)
+  return [sx, sy, screenX(c, x1) - sx, screenY(c, y0) - sy]
+}
+
+// ─── Предметы ────────────────────────────────────────────────────────────────────────────────────
+
+// Стопка карт: рубашки краем, лицевая карта сверху, этажи — разделены
+function cardStack(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: number, y0: number, y1: number, floors: number): void {
+  const [sx, sy, w, h] = box(c, x0, x1, y0, y1)
+  const r = c.scale * 0.04
+  ctx.fillStyle = p.cardBack
+  rrect(ctx, sx, sy, w, h, r)
+  ctx.fill()
+  ctx.strokeStyle = p.cardEdge
+  ctx.lineWidth = Math.max(1, c.scale * 0.025)
+  ctx.stroke()
+  // Края карт — тонкие линии через каждую четверть диаметра
+  ctx.globalAlpha = 0.35
+  ctx.beginPath()
+  for (let y = y0 + 0.25; y < y1 - 0.05; y += 0.25) {
+    const ly = screenY(c, y)
+    ctx.moveTo(sx + w * 0.06, ly)
+    ctx.lineTo(sx + w * 0.94, ly)
+  }
+  ctx.stroke()
+  ctx.globalAlpha = 1
+  // Этажи — лицевая карта сверху каждого этажа
+  const n = Math.max(1, floors)
+  for (let k = 1; k <= n; k++) {
+    const top = y0 + ((y1 - y0) * k) / n
+    const [fx, fy, fw] = box(c, x0 - 0.05, x1 + 0.05, top - 0.07, top)
+    ctx.fillStyle = p.card
+    rrect(ctx, fx, fy, fw, Math.max(2, c.scale * 0.07), r)
+    ctx.fill()
+    ctx.stroke()
+  }
+}
+
+// Кубик: скруглённый квадрат с точками (большой — шесть, обычный — пять)
+function die(ctx: Ctx, c: Camera, p: Palette, b: Pick<Block, 'x0' | 'x1' | 'y' | 'h'>, six: boolean): void {
+  const [sx, sy, w, h] = box(c, b.x0, b.x1, b.y, b.y + b.h)
+  ctx.fillStyle = p.die
+  rrect(ctx, sx, sy, w, h, Math.min(w, h) * 0.18)
+  ctx.fill()
+  ctx.strokeStyle = p.pip
+  ctx.lineWidth = Math.max(1, c.scale * 0.03)
+  ctx.stroke()
+  ctx.fillStyle = p.pip
+  const dot = Math.min(w, h) * 0.09
+  const at = (fx: number, fy: number) => {
+    ctx.beginPath()
+    ctx.arc(sx + w * fx, sy + h * fy, dot, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  const spots: [number, number][] = six
+    ? [[0.28, 0.25], [0.28, 0.5], [0.28, 0.75], [0.72, 0.25], [0.72, 0.5], [0.72, 0.75]]
+    : [[0.27, 0.27], [0.73, 0.27], [0.5, 0.5], [0.27, 0.73], [0.73, 0.73]]
+  for (const [fx, fy] of spots) at(fx, fy)
+}
+
+// Стакан для костей: шире кверху, ободок и блик
+function cup(ctx: Ctx, c: Camera, p: Palette, b: Pick<Block, 'x0' | 'x1' | 'y' | 'h'>): void {
+  const inset = (b.x1 - b.x0) * 0.12
+  ctx.fillStyle = p.cup
+  ctx.beginPath()
+  ctx.moveTo(screenX(c, b.x0 + inset), screenY(c, b.y))
+  ctx.lineTo(screenX(c, b.x1 - inset), screenY(c, b.y))
+  ctx.lineTo(screenX(c, b.x1), screenY(c, b.y + b.h))
+  ctx.lineTo(screenX(c, b.x0), screenY(c, b.y + b.h))
+  ctx.closePath()
+  ctx.fill()
+  const [rx, ry, rw, rh] = box(c, b.x0 - 0.04, b.x1 + 0.04, b.y + b.h - 0.16, b.y + b.h)
+  ctx.fillStyle = p.cupHi
+  rrect(ctx, rx, ry, rw, rh, rh / 2)
+  ctx.fill()
+  const [hx, hy, hw, hh] = box(c, b.x0 + inset * 1.6, b.x0 + inset * 2.3, b.y + 0.15, b.y + b.h - 0.3)
+  ctx.globalAlpha = 0.45
+  ctx.fillRect(hx, hy, hw, hh)
+  ctx.globalAlpha = 1
+}
+
+// Преграда на столе по виду
+export function drawBlock(ctx: Ctx, c: Camera, p: Palette, b: Pick<Block, 'kind' | 'x0' | 'x1' | 'y' | 'h' | 'floors'>): void {
+  const kind: BlockKind = b.kind
+  if (kind === 'stack1' || kind === 'stack2') cardStack(ctx, c, p, b.x0, b.x1, b.y, b.y + b.h, b.floors)
+  else if (kind === 'cup') cup(ctx, c, p, b)
+  else die(ctx, c, p, b, kind === 'bigDie')
+}
+
+// Арка из карт: «домик» из карт над просветом; ниже просвета — только тень на столе
+export function drawArch(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: number, y: number): void {
+  const gap = y + ROLL_ARCH.gap / 10
+  const top = y + ROLL_ARCH.top / 10
+  const [sx, sy, w, h] = box(c, x0, x1, gap, top)
+  ctx.fillStyle = p.cardBack
+  rrect(ctx, sx, sy, w, h, c.scale * 0.05)
+  ctx.fill()
+  ctx.strokeStyle = p.cardEdge
+  ctx.lineWidth = Math.max(1, c.scale * 0.03)
+  ctx.stroke()
+  // Карты домиком — «шевроны» по рядам
+  const rows = Math.max(2, Math.round((top - gap) / 1.1))
+  const cols = Math.max(1, Math.round((x1 - x0) / 0.8))
+  ctx.strokeStyle = p.card
+  ctx.lineWidth = Math.max(1, c.scale * 0.05)
+  ctx.beginPath()
+  for (let r = 0; r < rows; r++) {
+    const yb = screenY(c, gap + ((top - gap) * r) / rows)
+    const yt = screenY(c, gap + ((top - gap) * (r + 1)) / rows)
+    for (let k = 0; k < cols; k++) {
+      const xa = sx + (w * k) / cols
+      const xb = sx + (w * (k + 1)) / cols
+      ctx.moveTo(xa + 2, yb - 2)
+      ctx.lineTo((xa + xb) / 2, yt + 2)
+      ctx.lineTo(xb - 2, yb - 2)
+    }
+  }
+  ctx.stroke()
+  // Тень под аркой — видно, что под ней просвет
+  const [tx, ty, tw, th] = box(c, x0, x1, y, y + 0.06)
+  ctx.globalAlpha = 0.35
+  ctx.fillStyle = p.pit
+  ctx.fillRect(tx, ty, tw, th)
+  ctx.globalAlpha = 1
+}
+
+// Фишка (герой и мелкая): круг цвета номинала, полосы по краю, кольцо, число; angle — поворот (радианы)
+export function drawChip(ctx: Ctx, cx: number, cy: number, r: number, fill: string, p: Palette, angle: number, label: string | null): void {
+  ctx.save()
+  ctx.translate(cx, cy)
+  ctx.rotate(angle)
+  ctx.fillStyle = fill
+  ctx.beginPath()
+  ctx.arc(0, 0, r, 0, Math.PI * 2)
+  ctx.fill()
+  // Полосы по краю — видно вращение
+  ctx.fillStyle = p.chipStripe
+  for (let k = 0; k < 6; k++) {
+    ctx.save()
+    ctx.rotate((k * Math.PI) / 3)
+    ctx.fillRect(-r * 0.14, -r, r * 0.28, r * 0.24)
+    ctx.restore()
+  }
+  ctx.strokeStyle = p.chipStripe
+  ctx.lineWidth = Math.max(1, r * 0.08)
+  ctx.setLineDash([r * 0.22, r * 0.16])
+  ctx.beginPath()
+  ctx.arc(0, 0, r * 0.62, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.setLineDash([])
+  if (label && r >= 7) {
+    ctx.fillStyle = p.onChip
+    ctx.font = `700 ${Math.round(r * (label.length > 2 ? 0.62 : 0.8))}px system-ui, -apple-system, sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(label, 0, r * 0.04)
+  }
+  ctx.restore()
+}
+
+// Фишка плашмя — сплющенная: вид с ребра, полосы по ребру
+export function drawFlatChip(ctx: Ctx, cx: number, bottom: number, w: number, h: number, fill: string, p: Palette): void {
+  ctx.fillStyle = fill
+  rrect(ctx, cx - w / 2, bottom - h, w, h, h / 2)
+  ctx.fill()
+  ctx.fillStyle = p.chipStripe
+  for (let k = 0; k < 4; k++) ctx.fillRect(cx - w / 2 + (w * (k * 2 + 1)) / 9, bottom - h, w / 12, h)
+}
+
+// ─── Трасса ──────────────────────────────────────────────────────────────────────────────────────
+
+// Кусок земли выше стола: горка и трамплин — дерево, ступени — стопки карт
+function raised(ctx: Ctx, c: Camera, p: Palette, piece: Piece, x0: number, x1: number, y0: number, y1: number): void {
+  if (y0 <= 0 && y1 <= 0) return
+  if (piece.kind === 'stairs' && y0 === y1) {
+    cardStack(ctx, c, p, x0, x1, 0, y0, Math.max(1, Math.round(y0 / 0.6)))
+    return
+  }
+  ctx.fillStyle = p.relief
+  ctx.beginPath()
+  ctx.moveTo(screenX(c, x0), screenY(c, 0))
+  ctx.lineTo(screenX(c, x0), screenY(c, y0))
+  ctx.lineTo(screenX(c, x1), screenY(c, y1))
+  ctx.lineTo(screenX(c, x1), screenY(c, 0))
+  ctx.closePath()
+  ctx.fill()
+  ctx.strokeStyle = p.reliefEdge
+  ctx.lineWidth = Math.max(2, c.scale * 0.08)
+  ctx.beginPath()
+  ctx.moveTo(screenX(c, x0), screenY(c, y0))
+  ctx.lineTo(screenX(c, x1), screenY(c, y1))
+  ctx.stroke()
+}
+
+// Кусок трассы со сдвигом start: стол, рельеф, провалы, петля, преграды, мелкие фишки
+function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number, s: RollState): void {
+  const floor = c.bottom - 1
+  for (const g of piece.ground) {
+    const x0 = start + g.x0
+    const x1 = start + g.x1
+    if (g.pit) {
+      const [px, py, pw, ph] = box(c, x0, x1, floor, 0)
+      ctx.fillStyle = p.pit
+      ctx.fillRect(px, py, pw, ph)
+      continue
+    }
+    // Стол — сукно ниже уровня 0 и кромка сверху
+    const [tx, ty, tw, th] = box(c, x0, x1, floor, 0)
+    ctx.fillStyle = p.table
+    ctx.fillRect(tx - 0.5, ty, tw + 1, th)
+    raised(ctx, c, p, piece, x0, x1, g.y0, g.y1)
+    if (g.y0 <= 0 && g.y1 <= 0) {
+      ctx.fillStyle = p.tableEdge
+      ctx.fillRect(tx - 0.5, ty, tw + 1, Math.max(2, c.scale * 0.07))
+    }
+  }
+  if (piece.loop) {
+    const cx = start + (piece.loop.x0 + piece.loop.x1) / 2
+    ctx.strokeStyle = p.loop
+    ctx.lineWidth = Math.max(2, c.scale * 0.22)
+    ctx.beginPath()
+    ctx.arc(screenX(c, cx), screenY(c, 0.5 + LOOP_R), (LOOP_R + 0.62) * c.scale, 0, Math.PI * 2)
+    ctx.stroke()
+  }
+  for (const b of piece.blocks) {
+    if (s.smashed.includes(b.id)) continue
+    drawBlock(ctx, c, p, { ...b, x0: start + b.x0, x1: start + b.x1 })
+  }
+  for (const a of piece.arches) drawArch(ctx, c, p, start + a.x0, start + a.x1, a.y)
+  const r = (ROLL_COIN_SIZE / 2) * c.scale
+  for (const coin of piece.coins) {
+    if (s.taken.includes(coin.id)) continue
+    let x = start + coin.x
+    let y = coin.y
+    if (piece.loop && coin.x >= piece.loop.x0 && coin.x < piece.loop.x1) {
+      const len = piece.loop.x1 - piece.loop.x0
+      const at = loopPath(len, (coin.x - piece.loop.x0) / len)
+      x = start + piece.loop.x0 + at.dx
+      y = at.y
+    }
+    if (x < c.left - 1 || x > c.left + c.span + 1) continue
+    drawChip(ctx, screenX(c, x), screenY(c, y), r, p.coin, { ...p, chipStripe: p.coinEdge }, 0, null)
+  }
+}
+
+// Кадр: фон, видимые куски трассы, фишка-герой
+export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: RollState): void {
+  const sky = ctx.createLinearGradient(0, 0, 0, c.height)
+  sky.addColorStop(0, p.sky)
+  sky.addColorStop(1, p.skyLow)
+  ctx.fillStyle = sky
+  ctx.fillRect(0, 0, c.width, c.height)
+
+  const right = c.left + c.span
+  // До начала трассы — тот же стол (фишка стартует не с обрыва)
+  if (c.left < 0) {
+    const [tx, ty, tw, th] = box(c, c.left, 0, c.bottom - 1, 0)
+    ctx.fillStyle = p.table
+    ctx.fillRect(tx, ty, tw + 0.5, th)
+    ctx.fillStyle = p.tableEdge
+    ctx.fillRect(tx, ty, tw + 0.5, Math.max(2, c.scale * 0.07))
+  }
+  const first = track.indexAt(Math.max(0, c.left - 1))
+  const last = track.indexAt(right + 1)
+  for (let i = first; i <= last; i++) drawPiece(ctx, c, p, track.piece(i), track.start(i), s)
+
+  const n = nominalOf(s.unbanked)
+  const size = ROLL_HERO_SIZE[n] * c.scale
+  const pose = heroPose(track, s)
+  const cx = screenX(c, pose.x)
+  const bottom = screenY(c, pose.y)
+  if (pose.flat) drawFlatChip(ctx, cx, bottom, size, ROLL_FLAT_HEIGHT * c.scale, p.chip[n], p)
+  else drawChip(ctx, cx, bottom - size / 2, size / 2, p.chip[n], p, pose.angle, String(n))
+}
+
+// ─── Образцы для правил (help.tsx) ───────────────────────────────────────────────────────────────
+
+// Что показать образцом: преграда, арка, провал, мелкая фишка, фишка номинала
+export type Sample = { kind: BlockKind } | { kind: 'arch' } | { kind: 'pit' } | { kind: 'coin' } | { kind: 'chip'; nominal: Nominal }
+
+// Образец на маленьком холсте w × h px: кусок стола и предмет посередине, тем же видом, что в игре
+export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: Sample): void {
+  const span = 3.2
+  const scale = w / span
+  const c: Camera = { left: -span / 2, bottom: -0.5, span, scale, width: w, height: h }
+  const sky = ctx.createLinearGradient(0, 0, 0, h)
+  sky.addColorStop(0, p.sky)
+  sky.addColorStop(1, p.skyLow)
+  ctx.fillStyle = sky
+  ctx.fillRect(0, 0, w, h)
+  const tableAt = (x0: number, x1: number) => {
+    const [tx, ty, tw, th] = box(c, x0, x1, -1, 0)
+    ctx.fillStyle = p.table
+    ctx.fillRect(tx, ty, tw, th)
+    ctx.fillStyle = p.tableEdge
+    ctx.fillRect(tx, ty, tw, Math.max(2, scale * 0.07))
+  }
+  if (sample.kind === 'pit') {
+    tableAt(-2, -0.8)
+    tableAt(0.8, 2)
+    const [px, py, pw, ph] = box(c, -0.8, 0.8, -1, 0)
+    ctx.fillStyle = p.pit
+    ctx.fillRect(px, py, pw, ph)
+    return
+  }
+  tableAt(-2, 2)
+  if (sample.kind === 'chip') {
+    // Фишки в правилах — крупнее, чем на трассе (число читается), разница номиналов — та же
+    const r = ROLL_HERO_SIZE[sample.nominal] * h * 0.36
+    drawChip(ctx, w / 2, screenY(c, 0) - r, r, p.chip[sample.nominal], p, 0, String(sample.nominal))
+  } else if (sample.kind === 'coin') {
+    const r = ROLL_COIN_SIZE * h * 0.3
+    drawChip(ctx, w / 2, screenY(c, 0.5), r, p.coin, { ...p, chipStripe: p.coinEdge }, 0, null)
+  } else if (sample.kind === 'arch') {
+    const top = ROLL_ARCH.top / 10
+    const fit: Camera = { ...c, scale: h / (top + 0.6), bottom: -0.3, left: -(w / (h / (top + 0.6))) / 2 }
+    fit.span = w / fit.scale
+    const [tx, ty, tw, th] = box(fit, fit.left, fit.left + fit.span, -1, 0)
+    ctx.fillStyle = p.table
+    ctx.fillRect(tx, ty, tw, th)
+    drawArch(ctx, fit, p, -0.9, 0.9, 0)
+  } else {
+    // Размеры — как на трассе (в десятых — в диаметры)
+    const b = ROLL_BLOCKS[sample.kind]
+    const spec = { w: b.w / 10, h: b.h / 10, floors: b.floors }
+    const fit: Camera = spec.h > 1.6 ? { ...c, scale: h / (spec.h + 0.8), bottom: -0.4 } : c
+    if (fit !== c) {
+      fit.span = w / fit.scale
+      fit.left = -fit.span / 2
+      const [tx, ty, tw, th] = box(fit, fit.left, fit.left + fit.span, -1, 0)
+      ctx.fillStyle = p.table
+      ctx.fillRect(tx, ty, tw, th)
+    }
+    drawBlock(ctx, fit, p, { kind: sample.kind, x0: -spec.w / 2, x1: spec.w / 2, y: 0, h: spec.h, floors: spec.floors })
+  }
+}

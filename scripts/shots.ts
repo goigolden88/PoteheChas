@@ -2858,6 +2858,206 @@ async function trBonusesOk(d: Device): Promise<void> {
   if (problems.length) throw new Error(`бонусы: ${problems.join('; ')}`)
 }
 
+// ─── «Катись, фишка» (Р-09) ───────────────────────────────────────────────────
+
+// Незаконченный забег (запись 'game:roll', формат — 02-Архитектура, «Модель»): зерно 777, журнал нажатий бота за
+// 8110 шагов (≈ 2 мин 15 с). Переигрыванием — несданное 22 (номинал 25, ×1,5) и банк 168; без нажатий дальше
+// фишка врезается через ≈ 2,8 с
+const ROLL_SAVED = {
+  rules: 1,
+  seed: 777,
+  steps: 8110,
+  events: [
+    [433, 'down'], [444, 'up'], [1978, 'down'], [1989, 'up'], [2098, 'lie'], [2226, 'down'], [2237, 'up'], [2321, 'down'], [2332, 'up'],
+    [2962, 'down'], [2973, 'up'], [3054, 'down'], [3065, 'up'], [3238, 'down'], [3249, 'up'], [3341, 'down'], [3352, 'up'], [3416, 'down'],
+    [3427, 'up'], [3673, 'lie'], [3753, 'down'], [3764, 'up'], [4015, 'down'], [4026, 'up'], [4085, 'down'], [4096, 'up'], [4212, 'down'],
+    [4223, 'up'], [4291, 'down'], [4302, 'up'], [4388, 'down'], [4399, 'up'], [4461, 'down'], [4472, 'up'], [4532, 'down'], [4543, 'up'],
+    [5199, 'down'], [5210, 'up'], [5292, 'down'], [5303, 'up'], [5377, 'down'], [5388, 'up'], [5439, 'down'], [5450, 'up'], [5849, 'down'],
+    [5860, 'up'], [5913, 'down'], [5924, 'up'], [6271, 'down'], [6282, 'up'], [6575, 'down'], [6586, 'up'], [6740, 'down'], [6751, 'up'],
+    [6759, 'cash'], [6759, 'down'], [6770, 'up'], [6855, 'down'], [6866, 'up'], [6925, 'down'], [6936, 'up'], [7114, 'down'], [7125, 'up'],
+    [7185, 'down'], [7196, 'up'], [7391, 'down'], [7402, 'up'], [7467, 'lie'], [7529, 'down'], [7540, 'up'], [7597, 'down'], [7608, 'up'],
+    [7995, 'down'], [8006, 'up'],
+  ],
+}
+const ROLL_BANK = 168
+const ROLL_UNBANKED = 22
+const ROLL_PAUSE = `Забег на паузе · банк ${ROLL_BANK} · несданное ${ROLL_UNBANKED}`
+const ROLL_COUNTERS = `Несданное: ${ROLL_UNBANKED} · номинал 25 · ×1,5`
+
+// Холст во всю ширину колонки игры и не шире окна; кнопки под ним (замер вёрстки — d.measure); на 320, 360 и своей
+async function rollFits(d: Device): Promise<void> {
+  for (const width of fieldWidths(d)) {
+    await d.setWidth(width)
+    await d.fitsWidth()
+    await d.layoutOk()
+    const problems = await d.eval<string[]>(`(() => {
+      const out = []
+      const cv = document.querySelector('canvas.roll-canvas')
+      if (!cv) return ['нет холста']
+      const r = cv.getBoundingClientRect()
+      const column = document.querySelector('h1').getBoundingClientRect()
+      if (r.left < -0.5 || r.right > innerWidth + 0.5) out.push('холст за краем окна: ' + Math.round(r.left) + '…' + Math.round(r.right))
+      if (Math.abs(r.width - column.width) > 1) out.push('холст не во всю ширину колонки: ' + Math.round(r.width) + ' из ' + Math.round(column.width))
+      if (r.height < 100) out.push('холст ниже 100 px: ' + Math.round(r.height))
+      if (r.height > innerHeight) out.push('холст выше окна: ' + Math.round(r.height))
+      const dpr = devicePixelRatio || 1
+      if (Math.abs(cv.width - Math.round(r.width * dpr)) > 1) out.push('холст нечёткий: ' + cv.width + ' точек на ' + Math.round(r.width) + ' px')
+      const style = getComputedStyle(cv)
+      if (style.touchAction !== 'none') out.push('у холста touch-action ' + style.touchAction)
+      if (style.userSelect !== 'none' && style.webkitUserSelect !== 'none') out.push('холст выделяется')
+      const bar = document.querySelector('.roll-bar').getBoundingClientRect()
+      if (bar.bottom > r.top + 0.5) out.push('счётчики налезают на холст')
+      return out
+    })()`)
+    if (problems.length) throw new Error(`«Катись, фишка» при окне ${width} px:\n  ${problems.join('\n  ')}`)
+  }
+  await d.setWidth()
+}
+
+// Холст нарисован: не один цвет (стол, фишка, фон)
+async function rollPainted(d: Device): Promise<void> {
+  await waitTrue(
+    d,
+    `(() => {
+      const cv = document.querySelector('canvas.roll-canvas')
+      if (!cv || !cv.width) return false
+      const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data
+      const seen = new Set()
+      for (let i = 0; i < px.length; i += 4 * 97) seen.add(px[i] + ',' + px[i + 1] + ',' + px[i + 2])
+      return seen.size > 5
+    })()`,
+    'холст нарисован',
+  )
+}
+
+// Текст счётчиков над холстом
+const rollBar = (d: Device) => d.eval<string>(`document.querySelector('.roll-bar').innerText.replace(/\\s+/g, ' ').trim()`)
+
+// Забег на паузе из записи: положить запись, открыть игру — пауза, счётчики, строка паузы
+async function rollPaused(d: Device): Promise<void> {
+  await putRecord(d, 'game:roll', { stake: 0, state: ROLL_SAVED })
+  await d.reload()
+  await d.waitText('Катись, фишка')
+  await openTile(d, 'Катись, фишка')
+  await d.waitText(ROLL_PAUSE)
+  const bar = await rollBar(d)
+  if (!bar.includes(ROLL_COUNTERS) || !bar.includes(`Банк: ${ROLL_BANK}`)) throw new Error(`счётчики: «${bar}»`)
+  await d.waitText('Продолжить')
+  await d.waitText('Закончить забег')
+  await rollPainted(d)
+}
+
+// «Продолжить» → отсчёт крупно поверх холста (с анимацией или без) → забег без нажатий до первой аварии →
+// «Забег окончен», банк в кошелёк, рекорд в 'stats:roll'
+async function rollResume(d: Device, motion: boolean, before: number): Promise<void> {
+  await d.click('Продолжить')
+  await d.waitFor('.roll-veil .roll-countdown')
+  const count = await d.eval<{ text: string; animated: boolean }>(`(() => {
+    const el = document.querySelector('.roll-veil .roll-countdown')
+    return { text: el.innerText.trim(), animated: el.getAnimations().length > 0 }
+  })()`)
+  if (!/^[123]$/.test(count.text)) throw new Error(`отсчёт показывает «${count.text}»`)
+  if (count.animated !== motion) throw new Error(motion ? 'у отсчёта нет анимации' : 'отсчёт с анимацией при «Уменьшить движение»')
+  if (motion) await d.shot('night-roll-03-otschet', false)
+  // Пока идёт отсчёт, «Разменять» не нажимается
+  const cashOff = await d.eval<boolean>(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim().startsWith('Разменять')).disabled`)
+  if (!cashOff) throw new Error('«Разменять» нажимается во время отсчёта')
+  await d.waitText('Забег окончен')
+  await d.waitText(`Банк: ${ROLL_BANK} → в кошелёк`)
+  // Сгорело — несданное на паузе и подобранное до аварии
+  const burned = await d.eval<string>(`(/Сгорело несданного: (\\d+)/.exec(document.body.innerText) || [])[1] || ''`)
+  if (!(Number(burned) >= ROLL_UNBANKED)) throw new Error(`сгорело несданного «${burned}», а должно не меньше ${ROLL_UNBANKED}`)
+  await d.waitText('Рекорд!')
+  await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Ещё забег' && !b.disabled)`, '«Ещё забег»')
+  const wallet = await getRecord<{ balance: number }>(d, 'wallet')
+  if (wallet.balance !== before + ROLL_BANK) throw new Error(`фишек ${wallet.balance}, а должно ${before + ROLL_BANK}: банк не пришёл в кошелёк`)
+  await d.waitText(`Фишки: ${chips(before + ROLL_BANK)}`)
+  if (await getRecord<unknown>(d, 'game:roll')) throw new Error('после итога запись забега осталась')
+  const stats = await getRecord<{ played: number; best?: Record<string, number> } | null>(d, 'stats:roll')
+  if (stats?.best?.['без бонусов'] !== ROLL_BANK) throw new Error(`рекорд в stats:roll: ${JSON.stringify(stats)}`)
+}
+
+// «Катись, фишка»: главная (плитка есть, «скоро» нет) → экран до забега → запись незаконченного забега — пауза
+// (счётчики, строка паузы) → «Продолжить» — отсчёт → без нажатий до аварии — «Забег окончен», кошелёк вырос на
+// банк, рекорд; «Уменьшить движение» — отсчёт без анимации; пауза в трёх гаммах; замер на 320, 360 и своей ширине
+async function roll(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Катись, фишка — главная', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    const tiles = await d.eval<{ roll: boolean; soon: boolean }>(`({
+      roll: [...document.querySelectorAll('button.tile .tile-title')].some((e) => e.innerText.trim() === 'Катись, фишка'),
+      soon: [...document.querySelectorAll('.tile')].some((e) => e.innerText.includes('скоро')),
+    })`)
+    if (!tiles.roll) throw new Error('нет плитки «Катись, фишка»')
+    if (tiles.soon) throw new Error('на главной осталась плитка «скоро»')
+    await d.measure()
+  })
+  await screen('Катись, фишка — до забега', size, async () => {
+    await openTile(d, 'Катись, фишка')
+    await d.waitText('Начать')
+    await d.waitText('Несданное: 0 · номинал 5 · ×1')
+    await rollPainted(d)
+    await rollFits(d)
+    await d.shot('night-roll-01-start')
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+  })
+  await screen('Катись, фишка — пауза из записи', size, async () => {
+    await rollPaused(d)
+    await rollFits(d)
+    await d.shot('night-roll-02-pauza')
+  })
+  await screen('Катись, фишка — продолжить, отсчёт, авария', size, async () => {
+    await rollResume(d, true, 1000)
+    await d.measure()
+    await d.shot('night-roll-04-itog')
+  })
+  await screen('Катись, фишка — «Ещё забег» и пауза кнопкой', size, async () => {
+    await d.click('Ещё забег')
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`, 'забег идёт («Пауза»)')
+    await d.waitText('Разменять ×1')
+    await sleep(800)
+    await rollFits(d)
+    await d.shot('night-roll-05-zabeg')
+    await d.click('Пауза')
+    await d.waitText('Забег на паузе')
+    const saved = await getRecord<{ state: { rules: number; steps: number } } | null>(d, 'game:roll')
+    if (!saved || saved.state.rules !== 1 || saved.state.steps < 1) throw new Error(`на паузе забег не записан: ${JSON.stringify(saved)}`)
+    // Свёрнуто и снова — пауза стоит, отсчёт только по «Продолжить»
+    await setHidden(d, true)
+    await setHidden(d, false)
+    await d.waitText('Забег на паузе')
+    await d.click('Закончить забег')
+    await d.waitText('Забег окончен')
+    await d.waitText('Забег закончен с паузы')
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Ещё забег' && !b.disabled)`, '«Ещё забег»')
+    if (await getRecord<unknown>(d, 'game:roll')) throw new Error('после «Закончить забег» запись забега осталась')
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+  })
+  await screen('Катись, фишка — «Уменьшить движение»', size, async () => {
+    await d.reducedMotion(true)
+    const { balance } = await getRecord<{ balance: number }>(d, 'wallet')
+    await putRecord(d, 'stats:roll', { played: 0 })
+    await rollPaused(d)
+    await rollResume(d, false, balance)
+    await d.reducedMotion(false)
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+  })
+  for (const [id, label] of THEMES) {
+    if (id === 'night') continue
+    await screen(`Катись, фишка — пауза, гамма ${label}`, size, async () => {
+      await pickTheme(d, id, label)
+      await rollPaused(d)
+      await d.shot(`${id}-roll-02-pauza`)
+      await d.click('← Игры')
+      await d.waitText('Кладоискатель')
+    })
+  }
+}
+
 // ─── Карточка «Правила» (Р-27) ────────────────────────────────────────────────
 
 // Игры и ключевая фраза правил каждой — её нет на экране, пока карточка свёрнута
@@ -2865,6 +3065,7 @@ const RULES_GAMES: [string, string, string][] = [
   ['roulette', 'Рулетка', 'одно зеро'],
   ['blackjack', 'Блэкджек', 'до 17'],
   ['treasure', 'Кладоискатель', 'до клада'],
+  ['roll', 'Катись, фишка', 'сгорает'],
   ['coin', 'Монетка', 'Ребро'],
 ]
 
@@ -3022,6 +3223,12 @@ const SCENARIOS: Scenario[] = [
       '«Статистика»: пустая, «Назад», после партий «Монетки» (лучшая серия, «Сегодня») в трёх гаммах; подробно (Р-25) — записи четырёх игр с counts, кошелёк с «пополнено», дни за 10 дней: все строки, график, замер на 320 и 360, три гаммы',
     run: stats,
   },
+  {
+    name: 'roll',
+    about:
+      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег», «Пауза» (забег записан), «Закончить забег»; «Уменьшить движение»; пауза в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
+    run: roll,
+  },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
   {
     name: 'feedback',
@@ -3031,7 +3238,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'rules',
     about:
-      'карточка «Правила» у четырёх игр: свёрнута одной строкой под названием (≥ 44 px), касание — раскрыта с ключевой фразой, замер на 320, 360 и своей ширине, снимки в трёх гаммах; снова касание — свёрнута; «← Игры» и снова в игру — свёрнута',
+      'карточка «Правила» у пяти игр: свёрнута одной строкой под названием (≥ 44 px), касание — раскрыта с ключевой фразой, замер на 320, 360 и своей ширине, снимки в трёх гаммах; снова касание — свёрнута; «← Игры» и снова в игру — свёрнута',
     run: rules,
   },
 ]

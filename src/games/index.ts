@@ -4,6 +4,8 @@ import { BlackjackRules } from './blackjack/help'
 import { BlackjackIcon, BlackjackScreen } from './blackjack/screen'
 import { CoinRules } from './coin/help'
 import { CoinIcon, CoinScreen } from './coin/screen'
+import { RollRules } from './roll/help'
+import { RollIcon, RollScreen } from './roll/screen'
 import { RouletteRules } from './roulette/help'
 import { RouletteIcon, RouletteScreen } from './roulette/screen'
 import { TreasureRules } from './treasure/help'
@@ -12,7 +14,8 @@ import type { GameModule } from './types'
 
 export type Soon = { icon: string; title: string; stage: string }
 
-export const SOON: Soon[] = [{ icon: '●', title: 'Катись, фишка', stage: 'этап 4' }]
+// Все игры первой волны сделаны — «скоро» нет; главная без него не ломается (пустой список)
+export const SOON: Soon[] = []
 
 // rules — правила игры для карточки «Правила» на её экране (Р-27), обязательно: игра без правил не соберётся
 export const GAMES: GameModule[] = [
@@ -27,6 +30,7 @@ export const GAMES: GameModule[] = [
     better: 'less',
     Screen: TreasureScreen,
   },
+  { id: 'roll', title: 'Катись, фишка', icon: RollIcon, rules: RollRules, kind: 'earn', better: 'more', Screen: RollScreen },
   { id: 'coin', title: 'Монетка', icon: CoinIcon, rules: CoinRules, kind: 'casino', Screen: CoinScreen },
 ]
 
