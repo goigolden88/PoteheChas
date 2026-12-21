@@ -1,0 +1,163 @@
+// Правила «Катись, фишка» словами — карточка «Правила» на экране игры (Р-27). Образцы фишек и преград — тем же
+// рисунком, что на холсте (draw.ts, drawSample); числа — из настроек игры (config.ts, rewards.ts): текст не врёт
+// после подбора чисел. Правила — Р-09, Р-28
+import { useEffect, useRef, type ReactNode } from 'react'
+import { ROLL_BANK_RATE } from '../rewards'
+import {
+  ROLL_BLOCKS,
+  ROLL_COUNTDOWN,
+  ROLL_DPR_MAX,
+  ROLL_FLAT_SECONDS,
+  ROLL_HOLD_MS,
+  ROLL_JUMP_SHARE,
+  ROLL_NOMINALS,
+  ROLL_NOMINAL_FROM,
+  ROLL_SMASH_FLOORS,
+  ROLL_TAP_SHARE,
+  type BlockKind,
+  type Nominal,
+} from './config'
+import { drawSample, readPalette, type Sample } from './draw'
+import { rateText } from './screen'
+
+const percent = (x: number) => `${Math.round(x * 100)} %`
+const floorsWord = (n: number) => (n === 1 ? 'этаж' : n < 5 ? 'этажа' : 'этажей')
+const quoted = (ns: readonly Nominal[]) => ns.map((n) => `«${n}»`).join(' и ')
+
+// Образец на маленьком холсте: рисуется, когда карточка раскрыта (у свёрнутой размер 0), и при смене размера
+function SampleCanvas({ sample, label }: { sample: Sample; label: string }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const cv = ref.current
+    if (!cv) return
+    const paint = () => {
+      const ctx = cv.getContext('2d')
+      const w = cv.clientWidth
+      const h = cv.clientHeight
+      if (!ctx || !w || !h) return
+      const dpr = Math.min(ROLL_DPR_MAX, Math.max(1, window.devicePixelRatio || 1))
+      cv.width = Math.round(w * dpr)
+      cv.height = Math.round(h * dpr)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      drawSample(ctx, w, h, readPalette(), sample)
+    }
+    paint()
+    const ro = new ResizeObserver(paint)
+    ro.observe(cv)
+    return () => ro.disconnect()
+  }, [sample])
+  return <canvas ref={ref} className="roll-sample" role="img" aria-label={label} />
+}
+
+// Строка таблицы: образец слева, пояснение справа
+function Row({ sample, children }: { sample: ReactNode; children: ReactNode }) {
+  return (
+    <tr>
+      <td className="help-sample">{sample}</td>
+      <td>{children}</td>
+    </tr>
+  )
+}
+
+// Несданное для номинала: «0–19», «150 и больше»
+function rangeOf(i: number): string {
+  const from = ROLL_NOMINAL_FROM[ROLL_NOMINALS[i]]
+  const next = ROLL_NOMINALS[i + 1]
+  return next === undefined ? `${from} и больше` : `${from}–${ROLL_NOMINAL_FROM[next] - 1}`
+}
+
+// Что сносит номинал
+function smashText(n: Nominal): string {
+  const f = ROLL_SMASH_FLOORS[n]
+  if (f <= 0) return 'ничего'
+  return f === 1 ? 'стопку карт в 1 этаж' : `стопки карт до ${f} ${floorsWord(f)}`
+}
+
+// Кто сносит преграду (стопку карт по этажам); никто — null
+function smashers(kind: BlockKind): Nominal[] {
+  const floors = ROLL_BLOCKS[kind].floors
+  return floors > 0 ? ROLL_NOMINALS.filter((n) => ROLL_SMASH_FLOORS[n] >= floors) : []
+}
+
+const BLOCK_TEXT: [BlockKind, string][] = [
+  ['stack1', 'Стопка карт в 1 этаж'],
+  ['stack2', 'Стопка карт в 2 этажа'],
+  ['die', 'Кубик'],
+  ['cup', 'Стакан'],
+  ['bigDie', 'Большой кубик'],
+]
+
+export function RollRules() {
+  const heaviest = ROLL_NOMINALS[ROLL_NOMINALS.length - 1]
+  return (
+    <>
+      <p>
+        Фишка катится сама и всё быстрее. Собирайте мелкие фишки — каждая +1 к несданному — и вовремя меняйте их в банк. Итог
+        забега — банк: он идёт в кошелёк{ROLL_BANK_RATE === 1 ? ' один к одному' : ` × ${ROLL_BANK_RATE}`} и в рекорд.
+      </p>
+
+      <h3>Управление</h3>
+      <ul>
+        <li>
+          Касание холста — прыжок. Держать — выше: полный прыжок — удержание от {ROLL_HOLD_MS} мс, короткое касание — {percent(ROLL_TAP_SHARE)}.
+        </li>
+        <li>
+          Свайп вниз — лечь плашмя на {String(ROLL_FLAT_SECONDS).replace('.', ',')} с; в воздухе — быстрее вниз и плашмя при касании стола.
+        </li>
+        <li>«Разменять» под холстом — несданное в банк. На кнопке — множитель нынешнего номинала.</li>
+        <li>
+          «Пауза» — забег стоит; свернули приложение — тоже. «Продолжить» — отсчёт {ROLL_COUNTDOWN} с.
+        </li>
+        <li>Компьютер: пробел или ↑ — прыжок (держать — выше), ↓ — лечь, C — разменять, мышь — как палец.</li>
+      </ul>
+
+      <h3>Номинал</h3>
+      <p>Чем больше несданного, тем тяжелее фишка: прыгает ниже, зато сносит стопки карт и меняется дороже.</p>
+      <table className="help-table">
+        <tbody>
+          {ROLL_NOMINALS.map((n, i) => (
+            <Row key={n} sample={<SampleCanvas sample={{ kind: 'chip', nominal: n }} label={`фишка ${n}`} />}>
+              <b>«{n}»</b> — несданное {rangeOf(i)} · прыжок {percent(ROLL_JUMP_SHARE[n])} · сносит {smashText(n)} · размен{' '}
+              {rateText(n)}
+            </Row>
+          ))}
+        </tbody>
+      </table>
+
+      <h3>Размен и что сгорает</h3>
+      <ul>
+        <li>«Разменять»: банк + несданное × множитель (вниз до целого), несданное — 0, фишка снова «{ROLL_NOMINALS[0]}».</li>
+        <li>Врезались или упали в провал — забег окончен: несданное сгорает, банк — в кошелёк.</li>
+        <li>«Закончить забег» с паузы — тот же итог.</li>
+      </ul>
+
+      <h3>Что на трассе</h3>
+      <table className="help-table">
+        <tbody>
+          <Row sample={<SampleCanvas sample={{ kind: 'coin' }} label="мелкая фишка" />}>Мелкая фишка — +1 к несданному.</Row>
+          {BLOCK_TEXT.map(([kind, name]) => {
+            const who = smashers(kind)
+            return (
+              <Row key={kind} sample={<SampleCanvas sample={{ kind }} label={name.toLowerCase()} />}>
+                <b>{name}</b> — {who.length ? `сносит ${quoted(who)}, остальным — перепрыгнуть` : 'не сносит никто — перепрыгнуть'}
+                {kind === 'bigDie' ? `; «${heaviest}» его не перепрыгнуть — разменяйте заранее` : ''}.
+              </Row>
+            )
+          })}
+          <Row sample={<SampleCanvas sample={{ kind: 'arch' }} label="арка из карт" />}>
+            <b>Арка из карт</b> — проходится только плашмя: свайп вниз перед ней.
+          </Row>
+          <Row sample={<SampleCanvas sample={{ kind: 'pit' }} label="провал" />}>
+            <b>Провал</b> — перепрыгнуть; широкий не по силам тяжёлым {quoted(ROLL_NOMINALS.slice(2))}.
+          </Row>
+        </tbody>
+      </table>
+      <ul>
+        <li>Горки: под горку тяжёлая разгоняется сильнее, в горку теряет больше. Трамплин подбрасывает сам.</li>
+        <li>Ступени из стопок карт — запрыгивать; высокая ступень «{heaviest}» не по силам.</li>
+        <li>Петля проходится сама: прыжок и «лечь» в ней не действуют, «Разменять» — действует.</li>
+        <li>Что не по силам тяжёлой, стоит далеко от предыдущей преграды — успеть разменять.</li>
+      </ul>
+    </>
+  )
+}

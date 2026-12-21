@@ -85,6 +85,34 @@
   /* «Статистика»: график «Кошелёк по дням» — линия и заливка под ней */
   --chart-line: #5b9dff;
   --chart-fill: rgba(91, 157, 255, 0.18);
+  /* «Катись, фишка» (холст, src/games/roll/draw.ts): фон сверху и снизу, стол и его кромка, рельеф (горки,
+     трамплины) и его кромка, провал, карты (лицо, рубашка, край), кубик и точки, стакан и ободок, мелкая фишка и
+     её полосы, петля; затемнение отсчёта и цифры на нём. Цвета номиналов — одинаковые во всех гаммах, как карты */
+  --roll-sky: #0d1626;
+  --roll-sky-low: #1a2438;
+  --roll-table: #1d4a33;
+  --roll-table-edge: #3f8f63;
+  --roll-relief: #5b4632;
+  --roll-relief-edge: #b08a5e;
+  --roll-pit: #04060a;
+  --roll-card: #f4f1e8;
+  --roll-card-back: #8e2b2b;
+  --roll-card-edge: #3a1414;
+  --roll-die: #f4f1e8;
+  --roll-pip: #17212b;
+  --roll-cup: #5a3a22;
+  --roll-cup-hi: #c08a54;
+  --roll-coin: #e9ecf2;
+  --roll-coin-edge: #5b9dff;
+  --roll-loop: #b8bcc6;
+  --roll-veil: rgba(0, 0, 0, 0.45);
+  --on-roll-veil: #ffffff;
+  --roll-chip-5: #c62828;
+  --roll-chip-25: #2e7d32;
+  --roll-chip-100: #1f1f24;
+  --roll-chip-500: #6a1b9a;
+  --roll-chip-stripe: #f4f1e8;
+  --on-roll-chip: #ffffff;
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 18px;
@@ -163,6 +191,31 @@
   --sent: #3ecf7a;
   --chart-line: #e7b84a;
   --chart-fill: rgba(231, 184, 74, 0.18);
+  --roll-sky: #0b1510;
+  --roll-sky-low: #15271d;
+  --roll-table: #1f5a3c;
+  --roll-table-edge: #e7b84a;
+  --roll-relief: #6b4a26;
+  --roll-relief-edge: #c99a52;
+  --roll-pit: #030805;
+  --roll-card: #f4f1e8;
+  --roll-card-back: #7a1f1f;
+  --roll-card-edge: #2e0d0d;
+  --roll-die: #f4f1e8;
+  --roll-pip: #17212b;
+  --roll-cup: #3a2614;
+  --roll-cup-hi: #9a6a34;
+  --roll-coin: #f1f5f2;
+  --roll-coin-edge: #e7b84a;
+  --roll-loop: #e7b84a;
+  --roll-veil: rgba(0, 0, 0, 0.45);
+  --on-roll-veil: #ffffff;
+  --roll-chip-5: #c62828;
+  --roll-chip-25: #2e7d32;
+  --roll-chip-100: #1f1f24;
+  --roll-chip-500: #6a1b9a;
+  --roll-chip-stripe: #f4f1e8;
+  --on-roll-chip: #ffffff;
   color-scheme: dark;
 }
 
@@ -235,6 +288,31 @@
   --sent: #147a3a;
   --chart-line: #13754a;
   --chart-fill: rgba(19, 117, 74, 0.14);
+  --roll-sky: #bcd8ee;
+  --roll-sky-low: #e8f0f6;
+  --roll-table: #2a6a48;
+  --roll-table-edge: #5fb184;
+  --roll-relief: #b07a48;
+  --roll-relief-edge: #6e4826;
+  --roll-pit: #2b3540;
+  --roll-card: #ffffff;
+  --roll-card-back: #c0392b;
+  --roll-card-edge: #5e1a12;
+  --roll-die: #ffffff;
+  --roll-pip: #17212b;
+  --roll-cup: #5a3a22;
+  --roll-cup-hi: #c08a54;
+  --roll-coin: #ffffff;
+  --roll-coin-edge: #13754a;
+  --roll-loop: #5d6b7a;
+  --roll-veil: rgba(0, 0, 0, 0.4);
+  --on-roll-veil: #ffffff;
+  --roll-chip-5: #c62828;
+  --roll-chip-25: #2e7d32;
+  --roll-chip-100: #1f1f24;
+  --roll-chip-500: #6a1b9a;
+  --roll-chip-stripe: #f4f1e8;
+  --on-roll-chip: #ffffff;
   color-scheme: light;
 }
 
@@ -2275,5 +2353,148 @@ button.chip.picked {
 
   .tr-red {
     font-size: 0.95rem;
+  }
+}
+
+/* ─── «Катись, фишка» (Р-09, src/games/roll/) ──────────────────────────────── */
+
+/* Счётчики над холстом текстом: несданное, номинал, множитель и банк — переносятся на узком */
+.roll-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 8px 0;
+  font-weight: 600;
+}
+
+.roll-bar > span {
+  min-width: 0;
+}
+
+/* Номинал вспыхивает при смене (anim-flash двигает transform — нужен блочный) */
+.roll-nominal {
+  display: inline-block;
+}
+
+/* Холст во всю ширину колонки игры, высота — в пропорции (style), не выше окна без шапки. Касание — игре:
+   страница не листается и не обновляется, без выделения и меню долгого касания */
+.roll-stage {
+  position: relative;
+}
+
+.roll-canvas {
+  display: block;
+  width: 100%;
+  max-height: calc(100dvh - 4.5rem);
+  border-radius: 12px;
+  background: var(--roll-sky);
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Отсчёт перед «Продолжить» — крупно поверх холста; анимации выключены — цифры без увеличения */
+.roll-veil {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--roll-veil);
+  pointer-events: none;
+}
+
+.roll-countdown {
+  color: var(--on-roll-veil);
+  font-size: 4.5rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.anim-roll-count {
+  animation-name: anim-roll-count;
+  animation-duration: 900ms;
+  animation-timing-function: ease-out;
+  animation-fill-mode: both;
+}
+
+@keyframes anim-roll-count {
+  from {
+    opacity: 0;
+    transform: scale(1.8);
+  }
+  35% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.roll-card {
+  text-align: center;
+}
+
+.roll-note {
+  margin: 6px 0;
+  text-align: center;
+}
+
+/* Подпись клавиш — на широком окне (компьютер) */
+.roll-keys {
+  display: none;
+  margin: 8px 0 0;
+  text-align: center;
+}
+
+/* Образец фишки и преграды в правилах — тем же рисунком, что на холсте */
+.roll-sample {
+  display: block;
+  width: 3.4rem;
+  height: 2.6rem;
+  border-radius: 6px;
+}
+
+/* Значок плитки: фишка «5» с полосами и чертами движения */
+.roll-icon {
+  display: inline-block;
+  width: 1.6rem;
+  height: 1.6rem;
+}
+
+.roll-icon-chip {
+  fill: var(--roll-chip-5);
+}
+
+.roll-icon-ring {
+  fill: none;
+  stroke: var(--roll-chip-stripe);
+  stroke-width: 1.6;
+  stroke-dasharray: 3 2.2;
+}
+
+.roll-icon-stripe {
+  fill: none;
+  stroke: var(--roll-chip-stripe);
+  stroke-width: 2.4;
+}
+
+.roll-icon-trail {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+@media (min-width: 600px) {
+  .roll-keys {
+    display: block;
   }
 }
