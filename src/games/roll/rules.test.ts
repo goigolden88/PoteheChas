@@ -24,7 +24,7 @@ import { makeTrack, trackFrom, type Block, type Piece, type Track } from './trac
 
 // Пробная трасса: кусок 0 — свой, дальше ровные столы
 function piece(over: Partial<Piece> = {}, len = 60): Piece {
-  return { index: 0, kind: 'table', hard: false, len, ground: [{ x0: 0, x1: len, y0: 0, y1: 0, pit: false }], blocks: [], arches: [], coins: [], hazards: [], loop: null, ...over }
+  return { index: 0, kind: 'table', hard: false, len, ground: [{ x0: 0, x1: len, y0: 0, y1: 0, pit: false }], blocks: [], arches: [], coins: [], hazards: [], loop: null, found: null, ...over }
 }
 const trackOf = (first: Piece): Track => trackFrom((i) => (i === 0 ? first : { ...piece({}, 40), index: i }))
 const flatTrack = trackOf(piece())

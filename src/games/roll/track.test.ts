@@ -20,6 +20,7 @@ const flat = (index: number, len = 40): Piece => ({
   coins: [],
   hazards: [],
   loop: null,
+  found: null,
 })
 
 describe('трасса «Катись, фишка» по зерну', () => {

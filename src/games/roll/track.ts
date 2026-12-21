@@ -16,6 +16,10 @@ import {
   ROLL_COIN_LINE_MAX,
   ROLL_COIN_LINE_MIN,
   ROLL_COIN_STEP,
+  ROLL_FIND_EVERY,
+  ROLL_FIND_FROM,
+  ROLL_FIND_KINDS,
+  ROLL_FIND_SHARE,
   ROLL_HARD_OF,
   ROLL_HILL,
   ROLL_LEVELS,
@@ -28,6 +32,7 @@ import {
   ROLL_WARMUP_LEN,
   ROLL_WARMUP_PIECES,
   type BlockKind,
+  type FindKind,
   type ItemKind,
   type Nominal,
   type PieceKind,
@@ -44,6 +49,8 @@ export type Arch = { id: number; x0: number; x1: number; y: number }
 export type Coin = { id: number; x: number; y: number }
 // Преграда для проверки трассы: где стоит и какой наибольший номинал её проходит (limit < 500 — «не по силам тяжёлой»)
 export type Hazard = { x0: number; x1: number; limit: Nominal }
+// Находимый бонус (Р-29): «Магнит» или «Двойной прыжок», середина значка в точке (x, y)
+export type Found = { id: number; kind: FindKind; x: number; y: number }
 
 // Кусок трассы; координаты — от начала куска, в диаметрах
 export type Piece = {
@@ -57,9 +64,12 @@ export type Piece = {
   coins: Coin[]
   hazards: Hazard[]
   loop: { x0: number; x1: number } | null
+  // Находимый бонус куска; бонусы выключены — всегда null (остальное — то же)
+  found: Found | null
 }
 
-// Номера предметов куска: index × ROLL_ID_SPAN + порядковый — собранная фишка и снесённая преграда узнаются по номеру
+// Номера предметов куска: index × ROLL_ID_SPAN + порядковый — собранная фишка и снесённая преграда узнаются по номеру;
+// у находимого бонуса — последний номер куска
 export const ROLL_ID_SPAN = 256
 
 // Зерно куска i — от зерна трассы и номера, без предыдущих кусков
@@ -173,6 +183,7 @@ class Builder {
       coins: this.coins.map((c) => ({ id: c.id, x: d(c.x), y: d(c.y) })),
       hazards: this.hazards.map((h) => ({ x0: d(h.x0), x1: d(h.x1), limit: h.limit })),
       loop: this.loop && { x0: d(this.loop.x0), x1: d(this.loop.x1) },
+      found: null,
     }
   }
 }
@@ -283,8 +294,53 @@ export function warmupPiece(index: number): Piece {
   return b.finish('warmup', false, ROLL_WARMUP_LEN / 2)
 }
 
-// Кусок i трассы с зерном seed
-export function buildPiece(seed: number, index: number): Piece {
+// ─── Находимые бонусы (Р-29) ─────────────────────────────────────────────────────────────────────
+// Отдельный поток от зерна трассы: поток куска (вид, преграды, мелкие фишки) не трогается — с бонусами и без
+// трасса та же, кроме значка. Куски — группами по ROLL_FIND_EVERY: жребий группы решает, есть ли в ней находимый
+// (доля ROLL_FIND_SHARE из 4), в каком куске и какого вида, — кусок узнаёт это без соседей
+
+// Зерно группы находимых: другое смешение, чем у куска
+export const findSeed = (seed: number, group: number): number => pieceSeed((seed ^ 0x6b6f6e75) >>> 0, group + 0x40000)
+
+// Где находимый можно взять фишкой «5»: между двумя соседними мелкими фишками одной дорожки или дуги (шаг не
+// больше ROLL_COIN_STEP по длине, не больше шага дуги по высоте; не в петле); нет таких — посреди пустого
+// стола перед преградой на высоте мелкой фишки (катящаяся фишка берёт сама)
+export function findSpots(p: Piece): { x: number; y: number }[] {
+  const out: { x: number; y: number }[] = []
+  const eps = 1e-6
+  const inLoop = (x: number) => p.loop !== null && x >= p.loop.x0 - eps && x <= p.loop.x1 + eps
+  const rise = (Math.max(...ROLL_COIN_ARC) - Math.min(...ROLL_COIN_ARC)) / 10
+  for (let k = 1; k < p.coins.length; k++) {
+    const a = p.coins[k - 1]
+    const b = p.coins[k]
+    if (Math.abs(b.x - a.x) > ROLL_COIN_STEP / 10 + eps || Math.abs(b.y - a.y) > rise + eps) continue
+    if (inLoop(a.x) || inLoop(b.x)) continue
+    out.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+  }
+  if (!out.length) out.push({ x: (p.ground[0].x0 + p.ground[0].x1) / 2, y: p.ground[0].y0 + ROLL_COIN_LIFT / 10 })
+  return out
+}
+
+// Находимый бонус куска p трассы seed или null
+export function foundOf(seed: number, p: Piece): Found | null {
+  if (p.index < ROLL_FIND_FROM) return null
+  const group = Math.floor(p.index / ROLL_FIND_EVERY)
+  const rng = seeded(findSeed(seed, group))
+  if (randomBelow(4, rng) >= ROLL_FIND_SHARE) return null
+  if (group * ROLL_FIND_EVERY + randomBelow(ROLL_FIND_EVERY, rng) !== p.index) return null
+  const kind = ROLL_FIND_KINDS[randomBelow(ROLL_FIND_KINDS.length, rng)]
+  const spots = findSpots(p)
+  const at = spots[randomBelow(spots.length, rng)]
+  return { id: p.index * ROLL_ID_SPAN + ROLL_ID_SPAN - 1, kind, x: at.x, y: at.y }
+}
+
+// Кусок i трассы с зерном seed; bonuses — с находимыми бонусами (остальное в куске то же)
+export function buildPiece(seed: number, index: number, bonuses = false): Piece {
+  const piece = basePiece(seed, index)
+  return bonuses ? { ...piece, found: foundOf(seed, piece) } : piece
+}
+
+function basePiece(seed: number, index: number): Piece {
   if (index < ROLL_WARMUP_PIECES) return warmupPiece(index)
   const rng = seeded(pieceSeed(seed, index))
   const level = levelOf(index)
@@ -328,4 +384,4 @@ export function trackFrom(build: (i: number) => Piece): Track {
   return { piece, start, indexAt }
 }
 
-export const makeTrack = (seed: number): Track => trackFrom((i) => buildPiece(seed, i))
+export const makeTrack = (seed: number, bonuses = false): Track => trackFrom((i) => buildPiece(seed, i, bonuses))
