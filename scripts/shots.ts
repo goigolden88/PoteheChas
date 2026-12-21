@@ -2884,6 +2884,69 @@ const ROLL_UNBANKED = 22
 const ROLL_PAUSE = `Забег на паузе · банк ${ROLL_BANK} · несданное ${ROLL_UNBANKED}`
 const ROLL_COUNTERS = `Несданное: ${ROLL_UNBANKED} · номинал 25 · ×1,5`
 
+// Забег с бонусами (Р-29, запись версии 2): зерно 777, журнал бота за 3782 шага, на шаге 3762 куплен «Щит».
+// Переигрыванием — несданное 26 (после щита), банк 0, щита осталось 160 шагов (≈ 3 с), подобран «Двойной прыжок»
+const ROLL_SHIELD_SAVED = {
+  rules: 2,
+  seed: 777,
+  steps: 3782,
+  events: [
+    [433, 'down'], [444, 'up'], [1978, 'down'], [1989, 'up'], [2098, 'lie'], [2226, 'down'], [2237, 'up'], [2321, 'down'], [2332, 'up'],
+    [2963, 'down'], [2974, 'up'], [3055, 'down'], [3066, 'up'], [3240, 'down'], [3251, 'up'], [3343, 'down'], [3354, 'up'], [3418, 'down'],
+    [3429, 'up'], [3674, 'lie'], [3755, 'down'], [3762, 'shield'], [3766, 'up'],
+  ],
+  bonuses: true,
+}
+const ROLL_SHIELD_PAUSE = 'Забег на паузе · банк 0 · несданное 26'
+
+// Кнопки покупки на экране: надпись и нажимается ли
+const rollBuyButtons = (d: Device) =>
+  d.eval<{ text: string; disabled: boolean }[]>(
+    `[...document.querySelectorAll('button.roll-buy')].filter((b) => b.offsetParent !== null).map((b) => ({ text: b.innerText.trim(), disabled: b.disabled }))`,
+  )
+// Значки бонусов над холстом (null — строки значков нет)
+const rollBadges = (d: Device) =>
+  d.eval<string[] | null>(`(() => {
+    const row = document.querySelector('.roll-badges')
+    return row ? [...row.querySelectorAll('.roll-badge')].map((b) => b.innerText.trim()) : null
+  })()`)
+
+// Забег с действующим щитом из записи: пауза (значки «Щит 3 с» и «Двойной прыжок») → «Продолжить» → отсчёт →
+// забег: «Щит · 20» неактивна (щит действует), «Перо · 10» активна (несданного 26), значок «Щит N с», снимок →
+// «Пауза» — забег записан версией 2 с бонусами
+async function rollShield(d: Device, theme: Theme): Promise<void> {
+  await putRecord(d, 'game:roll', { stake: 0, state: ROLL_SHIELD_SAVED })
+  await d.reload()
+  await d.waitText('Катись, фишка')
+  await openTile(d, 'Катись, фишка')
+  await d.waitText(ROLL_SHIELD_PAUSE)
+  const bar = await rollBar(d)
+  if (!bar.includes('Несданное: 26 · номинал 25 · ×1,5')) throw new Error(`счётчики: «${bar}»`)
+  const paused = await rollBadges(d)
+  if (!paused || !paused.includes('Щит 3 с') || !paused.includes('Двойной прыжок')) throw new Error(`значки на паузе: ${JSON.stringify(paused)}`)
+  await rollPainted(d)
+  await d.click('Продолжить')
+  await waitTrue(d, `[...document.querySelectorAll('button.roll-buy-feather')].some((b) => !b.disabled)`, '«Перо · 10» активна после отсчёта')
+  const buttons = await rollBuyButtons(d)
+  const want = [
+    { text: 'Щит · 20', disabled: true },
+    { text: 'Перо · 10', disabled: false },
+  ]
+  if (JSON.stringify(buttons) !== JSON.stringify(want)) throw new Error(`кнопки покупки: ${JSON.stringify(buttons)}`)
+  const badges = await rollBadges(d)
+  if (!badges?.some((b) => /^Щит [123] с$/.test(b))) throw new Error(`значок щита: ${JSON.stringify(badges)}`)
+  await d.shot(`${theme}-roll-06-bonusy`)
+  await d.click('Пауза')
+  await d.waitText('Забег на паузе')
+  const saved = await getRecord<{ state: { rules: number; bonuses: boolean; steps: number } } | null>(d, 'game:roll')
+  if (!saved || saved.state.rules !== 2 || saved.state.bonuses !== true || saved.state.steps <= ROLL_SHIELD_SAVED.steps) {
+    throw new Error(`на паузе забег с бонусами не записан: ${JSON.stringify(saved)}`)
+  }
+  await d.measure()
+  await d.click('← Игры')
+  await d.waitText('Кладоискатель')
+}
+
 // Холст во всю ширину колонки игры и не шире окна; кнопки под ним (замер вёрстки — d.measure); на 320, 360 и своей
 async function rollFits(d: Device): Promise<void> {
   for (const width of fieldWidths(d)) {
@@ -2967,7 +3030,7 @@ async function rollResume(d: Device, motion: boolean, before: number): Promise<v
   // Сгорело — несданное на паузе и подобранное до аварии
   const burned = await d.eval<string>(`(/Сгорело несданного: (\\d+)/.exec(document.body.innerText) || [])[1] || ''`)
   if (!(Number(burned) >= ROLL_UNBANKED)) throw new Error(`сгорело несданного «${burned}», а должно не меньше ${ROLL_UNBANKED}`)
-  await d.waitText('Рекорд!')
+  await d.waitText('Рекорд без бонусов!')
   await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Ещё забег' && !b.disabled)`, '«Ещё забег»')
   const wallet = await getRecord<{ balance: number }>(d, 'wallet')
   if (wallet.balance !== before + ROLL_BANK) throw new Error(`фишек ${wallet.balance}, а должно ${before + ROLL_BANK}: банк не пришёл в кошелёк`)
@@ -3017,13 +3080,21 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
     await d.click('Ещё забег')
     await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`, 'забег идёт («Пауза»)')
     await d.waitText('Разменять ×1')
+    // Бонусы по умолчанию включены (Р-29): кнопки покупки есть, при нуле несданного — неактивны; строка значков есть
+    const buttons = await rollBuyButtons(d)
+    const want = [
+      { text: 'Щит · 20', disabled: true },
+      { text: 'Перо · 10', disabled: true },
+    ]
+    if (JSON.stringify(buttons) !== JSON.stringify(want)) throw new Error(`кнопки покупки при нуле несданного: ${JSON.stringify(buttons)}`)
+    if ((await rollBadges(d)) === null) throw new Error('нет строки значков бонусов')
     await sleep(800)
     await rollFits(d)
     await d.shot('night-roll-05-zabeg')
     await d.click('Пауза')
     await d.waitText('Забег на паузе')
-    const saved = await getRecord<{ state: { rules: number; steps: number } } | null>(d, 'game:roll')
-    if (!saved || saved.state.rules !== 1 || saved.state.steps < 1) throw new Error(`на паузе забег не записан: ${JSON.stringify(saved)}`)
+    const saved = await getRecord<{ state: { rules: number; steps: number; bonuses: boolean } } | null>(d, 'game:roll')
+    if (!saved || saved.state.rules !== 2 || saved.state.bonuses !== true || saved.state.steps < 1) throw new Error(`на паузе забег не записан: ${JSON.stringify(saved)}`)
     // Свёрнуто и снова — пауза стоит, отсчёт только по «Продолжить»
     await setHidden(d, true)
     await setHidden(d, false)
@@ -3035,6 +3106,42 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
     if (await getRecord<unknown>(d, 'game:roll')) throw new Error('после «Закончить забег» запись забега осталась')
     await d.click('← Игры')
     await d.waitText('Кладоискатель')
+  })
+  await screen('Катись, фишка — бонусы выключены', size, async () => {
+    await openTile(d, 'Катись, фишка')
+    await d.waitText('Рекорды с бонусами и без — отдельно')
+    const checked = () => d.eval<boolean>(`document.querySelector('.roll-check input').checked`)
+    if (!(await checked())) throw new Error('галочка «Бонусы» снята по умолчанию')
+    await d.click('Бонусы')
+    if (await checked()) throw new Error('галочка «Бонусы» не снимается')
+    await d.click('Начать')
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`, 'забег идёт («Пауза»)')
+    const settings = await getRecord<{ roll?: { bonuses?: boolean } } | null>(d, 'settings')
+    if (settings?.roll?.bonuses !== false) throw new Error(`в settings нет выбора «без бонусов»: ${JSON.stringify(settings)}`)
+    if ((await rollBuyButtons(d)).length) throw new Error('без бонусов есть кнопки покупки')
+    if ((await rollBadges(d)) !== null) throw new Error('без бонусов есть строка значков')
+    await sleep(500)
+    await rollFits(d)
+    await d.shot('night-roll-07-bez-bonusov')
+    await d.click('Пауза')
+    await d.waitText('Забег на паузе')
+    const saved = await getRecord<{ state: { bonuses: boolean } } | null>(d, 'game:roll')
+    if (saved?.state.bonuses !== false) throw new Error(`забег без бонусов записан как ${JSON.stringify(saved)}`)
+    await d.click('Закончить забег')
+    await d.waitText('Забег окончен')
+    // Перезапуск — галочка снята, как выбрали
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+    await d.reload()
+    await d.waitText('Катись, фишка')
+    await openTile(d, 'Катись, фишка')
+    await d.waitText('Начать')
+    if (await checked()) throw new Error('после перезапуска галочка «Бонусы» снова стоит')
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+  })
+  await screen('Катись, фишка — бонусы: щит из записи', size, async () => {
+    await rollShield(d, 'night')
   })
   await screen('Катись, фишка — «Уменьшить движение»', size, async () => {
     await d.reducedMotion(true)
@@ -3054,6 +3161,7 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
       await d.shot(`${id}-roll-02-pauza`)
       await d.click('← Игры')
       await d.waitText('Кладоискатель')
+      await rollShield(d, id)
     })
   }
 }
@@ -3226,7 +3334,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'roll',
     about:
-      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег», «Пауза» (забег записан), «Закончить забег»; «Уменьшить движение»; пауза в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
+      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; «Уменьшить движение»; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
     run: roll,
   },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
