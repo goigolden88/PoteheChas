@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { gameById, GAMES } from './games'
+import { dailyKey, dailyRecord } from './games/daily'
 import { localDay, parseStats, recordGame, statsKey } from './games/stats'
 import { sessionKey } from './games/session'
 import { journalKey, parseSaved, type GameModule, type GameResult, type SavedGame } from './games/types'
@@ -135,14 +136,16 @@ export function App() {
       return { batch: { put: { [gameKey(id)]: saved } }, next: { ...d, games: { ...d.games, [id]: saved } } }
     })
 
-  // Итог: кошелёк, день (Р-25), статистика, записи игры (сессия, журнал — Р-24) и удаление партии — одной
-  // транзакцией. Итог дня — выплата минус ставки партии (у приносящей — принесённое), как итог в статистике
+  // Итог: кошелёк, день (Р-25), статистика, записи игры (сессия, журнал — Р-24), зачёт уровня дня (Р-30) и удаление
+  // партии — одной транзакцией. Итог дня — выплата минус ставки партии (у приносящей — принесённое), как итог в
+  // статистике. Зачёт дня — только если записи этого дня ещё нет (две вкладки — первая остаётся)
   const finish = (game: GameModule) => (result: GameResult) =>
     commit(async (d) => {
       const wallet = settle(d.wallet, result.walletDelta)
       if (!wallet) return null
       const stake = d.games[game.id]?.stake ?? 0
-      const prev = parseStats(await (await store()).get(statsKey(game.id)))
+      const db = await store()
+      const prev = parseStats(await db.get(statsKey(game.id)))
       const stats = recordGame(prev, game, stake, result, localDay(new Date()))
       const days = dayAfter(d, result.walletDelta - stake, wallet)
       const games = { ...d.games }
@@ -150,6 +153,11 @@ export function App() {
       const put: Record<string, unknown> = { [WALLET_KEY]: wallet, [DAYS_KEY]: days, [statsKey(game.id)]: stats }
       if (result.records?.session !== undefined) put[sessionKey(game.id)] = result.records.session
       if (result.records?.journal !== undefined) put[journalKey(game.id)] = result.records.journal
+      if (result.daily) {
+        const key = dailyKey(game.id, result.daily.day)
+        const daily = dailyRecord(await db.get(key), result.daily, Date.now())
+        if (daily) put[key] = daily
+      }
       return { batch: { put, delete: [gameKey(game.id)] }, next: { wallet, days, games } }
     })
 

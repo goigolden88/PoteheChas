@@ -5,6 +5,7 @@ import {
   TREASURE_COLS_MAX,
   TREASURE_COLS_MIN,
   TREASURE_GOLD,
+  TREASURE_HINT_MOVES,
   TREASURE_ISLAND_MIN,
   TREASURE_LAND_MAX,
   TREASURE_LAND_MIN,
@@ -18,6 +19,9 @@ import {
 import {
   bonusCount,
   choosePattern,
+  DAILY_SETUP,
+  dailyResult,
+  dailySeed,
   DEFAULT_SETUP,
   DEFAULT_SPEC,
   hintPattern,
@@ -839,5 +843,83 @@ describe('партии сценария снимков', () => {
     const scanned = scan(defusedRound, 27)!
     expect(detectedMines(scanned)).toEqual([14, 15, 28])
     expect(parseTreasure(toSaved(seed, scanned, extra))?.round).toEqual(scanned)
+  })
+})
+
+describe('«Уровень дня» (Р-30)', () => {
+  const day = '20261221'
+  const spec = specOf(DAILY_SETUP)
+  const share = mineShareOf(DAILY_SETUP.mines, DAILY_SETUP.cols, DAILY_SETUP.rows)
+  const firstLand = (seed: number) => makeIsland(seed, spec).land.findIndex(Boolean)
+
+  it('карта дня — своими числами: на ходы, 9×9, 3 клада, мины «мало», без помощника', () => {
+    expect(DAILY_SETUP).toEqual({ mode: 'moves', cols: 9, rows: 9, treasures: 3, mines: 'few', helper: false })
+    expect(dailySeed(day)).toBe(3356850016) // daySeed('20261221', 'treasure') — закреплено в src/random.test.ts
+  })
+
+  it('одна и та же для одного дня: острова, причалы, клады, бонусы; другой день — другая', () => {
+    const a = makeIsland(dailySeed(day), spec)
+    const b = makeIsland(dailySeed(day), specOf({ ...DAILY_SETUP }))
+    expect(b.land).toEqual(a.land)
+    expect(b.piers).toEqual(a.piers)
+    expect(b.treasures).toEqual(a.treasures)
+    expect(b.bonuses).toEqual(a.bonuses)
+    expect(a.treasures).toHaveLength(3)
+    const next = makeIsland(dailySeed('20261222'), spec)
+    expect(next.land.join() === a.land.join() && next.treasures.join() === a.treasures.join()).toBe(false)
+  })
+
+  it('запись партии с daily переживает разбор — в зачёт и повтор', () => {
+    const seed = dailySeed(day)
+    const first = firstLand(seed)
+    const { board, par } = makeBoard(seed, first, spec)
+    const round: Round = { board, digs: [first] }
+    for (const counted of [true, false]) {
+      const extra: Extra = { setup: DAILY_SETUP, share, marks: {}, hints: 0, ms: 0, daily: { day, counted } }
+      const saved = JSON.parse(JSON.stringify(toSaved(seed, round, extra)))
+      expect(saved.daily).toEqual({ day, counted })
+      expect(parseTreasure(saved)).toEqual({ seed, round: { ...round, shovel: null, scans: [] }, par, ...extra })
+    }
+  })
+
+  it('испорченное daily — партия обычная; запись без поля — обычная', () => {
+    const seed = dailySeed(day)
+    const first = firstLand(seed)
+    const round: Round = { board: makeBoard(seed, first, spec).board, digs: [first] }
+    const good = toSaved(seed, round, { setup: DAILY_SETUP, share, marks: {}, hints: 0, ms: 0, daily: { day, counted: true } })
+    const bad = [
+      'да',
+      null,
+      [],
+      { day },
+      { day, counted: 'да' },
+      { day: '2026-12-21', counted: true },
+      { day: '20261332', counted: true },
+      { day: '20261222', counted: true }, // зерно не этого дня
+    ]
+    for (const daily of bad) {
+      const r = parseTreasure({ ...good, daily })
+      expect(r).not.toBeNull()
+      expect(r).not.toHaveProperty('daily')
+    }
+    // выбор не карты дня (с «Помощником») — партия обычная
+    expect(parseTreasure({ ...good, helper: true })).not.toHaveProperty('daily')
+    const { daily: _daily, ...plain } = good
+    const r = parseTreasure(plain)
+    expect(r).not.toBeNull()
+    expect(r).not.toHaveProperty('daily')
+    expect(toSaved(seed, round, { setup: DAILY_SETUP, share, marks: {}, hints: 0, ms: 0 })).not.toHaveProperty('daily')
+  })
+
+  it('строка итога: победа — ходы и норма, иначе — найдено кладов', () => {
+    const seed = dailySeed(day)
+    const first = firstLand(seed)
+    const { board, par } = makeBoard(seed, first, spec)
+    const won: Round = { board, digs: solve(board, first).digs }
+    expect(dailyResult(won, 0, par)).toBe(`${par} ${par % 10 === 1 && par % 100 !== 11 ? 'ход' : [2, 3, 4].includes(par % 10) && ![12, 13, 14].includes(par % 100) ? 'хода' : 'ходов'} (норма ${par})`)
+    // подсказка — +TREASURE_HINT_MOVES ходов
+    expect(dailyResult(won, 1, par)).toMatch(new RegExp(`^${par + TREASURE_HINT_MOVES} ход\\S* \\(норма ${par}\\)$`))
+    const part: Round = { board, digs: [first] }
+    expect(dailyResult(part, 0, par)).toBe(`клады ${board.treasures.includes(first) ? 1 : 0} из 3`)
   })
 })

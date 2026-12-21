@@ -1,5 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import { randomBelow, seeded, shuffle } from './random'
+import { daySeed, randomBelow, seeded, shuffle } from './random'
+
+describe('daySeed', () => {
+  // Закреплённые значения (Р-30): одно и то же на любом устройстве и в любой версии приложения.
+  // Не менять никогда — иначе у друзей на разных версиях разные карты дня
+  it('закреплённые зёрна дней и игр', () => {
+    expect(daySeed('20261221', 'treasure')).toBe(3356850016)
+    expect(daySeed('20261222', 'treasure')).toBe(395799115)
+    expect(daySeed('20261221', 'roll')).toBe(2647183714)
+  })
+
+  it('32 бита без знака; разные дни и игры — разные зёрна', () => {
+    const seeds = new Set<number>()
+    for (const game of ['treasure', 'roll']) {
+      for (let d = 1; d <= 31; d++) {
+        const seed = daySeed(`202612${String(d).padStart(2, '0')}`, game)
+        expect(Number.isInteger(seed) && seed >= 0 && seed <= 0xffff_ffff).toBe(true)
+        seeds.add(seed)
+      }
+    }
+    expect(seeds.size).toBe(62)
+  })
+})
 
 describe('shuffle', () => {
   it('те же элементы, каждый по разу; исходный массив не меняется', () => {

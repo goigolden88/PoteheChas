@@ -29,6 +29,16 @@ export function randomBelow(n: number, random: RandomBytes = cryptoRandom): numb
   }
 }
 
+// Зерно уровня дня (Р-11, Р-30): 32 бита из местной даты «ГГГГММДД» и id игры — FNV-1a по строке
+// '<день>:<игра>' ('20261221:treasure'), только целыми операциями: одно и то же на любом устройстве.
+// Значения закреплены тестом и не меняются никогда — иначе у друзей на разных версиях разные карты
+export function daySeed(day: string, game: string): number {
+  const text = `${day}:${game}`
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0
+  return h
+}
+
 // Генератор по зерну (mulberry32): одно зерно — одна и та же последовательность байтов на любом
 // устройстве. Не для секретов — только для повторяемых раскладов (уровень дня, тесты)
 export function seeded(seed: number): RandomBytes {

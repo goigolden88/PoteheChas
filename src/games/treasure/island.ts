@@ -9,7 +9,8 @@
 // конечна). «Норма» — ходы решателя от той же первой раскопки.
 // Здесь же — запись незаконченной партии 'game:treasure' ({ seed, first, digs, lives } и выбор карты, пометки,
 // подсказки, секундомер — Р-22; версия правил rules — Р-23; лопата shovel и миноискатель scans — Р-23 п. 3) и её проверка.
-import { randomBelow, shuffle, seeded, type RandomBytes } from '../../random'
+import { daySeed, randomBelow, shuffle, seeded, type RandomBytes } from '../../random'
+import { isDay } from '../stats'
 import {
   TREASURE_BONUS_PIER_UPTO,
   TREASURE_BONUSES_BY_AREA,
@@ -37,12 +38,15 @@ import {
   BONUS_KINDS,
   canDig,
   defaultTreasures,
+  found,
   foundBonuses,
   lives,
   marksLeft,
   MARKS,
   maxTreasures,
   mineShareOf,
+  movesTotal,
+  plural,
   status,
   type Board,
   type Bonus,
@@ -93,6 +97,32 @@ export function specOf(setup: Setup, share: number = mineShareOf(setup.mines, se
 }
 
 export const DEFAULT_SPEC: MapSpec = specOf(DEFAULT_SETUP)
+
+// Карта «Уровня дня» (Р-11, Р-30) — постоянная, своими числами (не от DEFAULT_SETUP): «на ходы», 9×9, клады по
+// умолчанию для 9×9 (3), мины «мало», без «Помощника». Зерно — daySeed(день, 'treasure'): у всех в этот день те же
+// острова, причалы, клады и бонусы; мины — как всегда, от зерна и первой раскопки (Р-21), норма у каждого своя
+export const DAILY_SETUP: Setup = {
+  mode: 'moves',
+  cols: 9,
+  rows: 9,
+  treasures: defaultTreasures(9, 9),
+  mines: 'few',
+  helper: false,
+}
+
+export const dailySeed = (day: string) => daySeed(day, 'treasure')
+
+// Партия «Уровня дня»: день начала «ГГГГММДД» (местная дата) и в зачёт ли (первая партия дня) — или повтор
+export type DailyPlay = { day: string; counted: boolean }
+
+// Итог партии дня для строки «Поделиться»: победа — «9 ходов (норма 11)», проигрыш и брошенная — «клады 1 из 3»
+export function dailyResult(round: Round, hints: number, par: number | null): string {
+  if (status(round) === 'won') {
+    const n = movesTotal(round, hints)
+    return `${n} ${plural(n, 'ход', 'хода', 'ходов')} (норма ${par ?? '—'})`
+  }
+  return `клады ${found(round).length} из ${round.board.treasures.length}`
+}
 
 // Карта до первой раскопки: суша, клады и причалы; узора подсказок и мин ещё нет
 export type Island = Omit<Board, 'mines' | 'gold' | 'silent'>
@@ -398,12 +428,14 @@ export function makeBoard(seed: number, first: number, spec: MapSpec = DEFAULT_S
 }
 
 // Партия сверх раскопок (Р-22): выбор карты, доля мин, пометки, подсказок взято, сколько шёл секундомер (мс)
-export type Extra = { setup: Setup; share: number; marks: Marks; hints: number; ms: number }
+// daily — партия «Уровня дня» (Р-30); нет — обычная
+export type Extra = { setup: Setup; share: number; marks: Marks; hints: number; ms: number; daily?: DailyPlay }
 
 // Запись незаконченной партии: версия правил (Р-23); зерно, первая раскопка, раскопки по порядку, жизни (Р-21);
 // бонусы (Р-23 п. 3) — shovel: после какой по счёту раскопки включена «Лопата» (null — не включена), scans — клетки
 // «Миноискателя»; выбор карты — режим, размер, кладов, мины и их доля, «Помощник»; пометки
-// { клетка: 'no' | 'maybe' | 'mine' }, подсказки, секундомер в мс (Р-22)
+// { клетка: 'no' | 'maybe' | 'mine' }, подсказки, секундомер в мс (Р-22); daily — партия «Уровня дня»: день начала и
+// в зачёт ли (Р-30; нет поля — обычная партия)
 export type SavedTreasure = {
   rules: number
   seed: number
@@ -422,10 +454,11 @@ export type SavedTreasure = {
   marks: Record<string, Mark>
   hints: number
   ms: number
+  daily?: DailyPlay
 }
 
 export function toSaved(seed: number, round: Round, extra: Extra): SavedTreasure {
-  const { setup, share, marks, hints, ms } = extra
+  const { setup, share, marks, hints, ms, daily } = extra
   return {
     rules: TREASURE_RULES,
     seed,
@@ -439,7 +472,18 @@ export function toSaved(seed: number, round: Round, extra: Extra): SavedTreasure
     marks: { ...marksLeft(marks, round) },
     hints,
     ms: Math.max(0, Math.round(ms)),
+    ...(daily ? { daily: { day: daily.day, counted: daily.counted } } : {}),
   }
+}
+
+// Партия дня из записи: день — настоящая дата, в зачёт — да / нет, зерно — зерно этого дня, выбор — карта дня.
+// Иное (испорчено) — null: партия обычная
+function parseDailyPlay(value: unknown, seed: number, setup: Setup): DailyPlay | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { day, counted } = value as Partial<Record<keyof DailyPlay, unknown>>
+  if (!isDay(day) || typeof counted !== 'boolean' || seed !== dailySeed(day)) return null
+  const same = (Object.keys(DAILY_SETUP) as (keyof Setup)[]).every((k) => setup[k] === DAILY_SETUP[k])
+  return same ? { day, counted } : null
 }
 
 // Восстановленная партия: та же карта, те же раскопки и норма; выбор, пометки, подсказки и секундомер
@@ -518,6 +562,7 @@ export function parseTreasure(value: unknown): Restored | null {
   if (scans.length > foundBonuses(round).filter((b) => b.kind === 'detector').length) return null
   round = { ...round, scans: [...scans] }
   if (status(round) !== 'play' || lives(round) !== saved) return null
+  const daily = parseDailyPlay(v.daily, seed, chosen.setup)
   return {
     seed,
     round,
@@ -526,5 +571,6 @@ export function parseTreasure(value: unknown): Restored | null {
     marks: parseMarks(v.marks, round),
     hints: isInt(v.hints) && v.hints >= 0 ? v.hints : 0,
     ms: isInt(v.ms) && v.ms >= 0 ? v.ms : 0,
+    ...(daily ? { daily } : {}),
   }
 }
