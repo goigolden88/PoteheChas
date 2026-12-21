@@ -29,7 +29,12 @@ export type GameResult = {
   // Записи игры (Р-24): главная кладёт их той же транзакцией, что кошелёк и статистику, — 'session:<id>' и
   // 'journal:<id>'; что внутри — считает модуль (главная не разбирает). Не сохранилось — ни одна не записана
   records?: GameRecords
+  // Уровень дня (Р-11, Р-30): только у партии в зачёт — день начала «ГГГГММДД» и строка «Поделиться»; главная
+  // пишет 'daily:<id>:<day>' той же транзакцией, если записи этого дня ещё нет (src/games/daily.ts)
+  daily?: DailyResult
 }
+
+export type DailyResult = { day: string; line: string }
 
 export type GameRecords = { session?: unknown; journal?: unknown }
 
