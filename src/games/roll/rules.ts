@@ -1,8 +1,11 @@
 // «Катись, фишка» (Р-09, Р-28): правила — чистые функции. Шаг игры step — один постоянный шаг времени ROLL_DT
 // (02-Архитектура, «Игры с движением»); в шаге — только + − × ÷, Math.floor, min, max, sqrt: при переигрывании на
 // том же устройстве итог тот же до последнего знака. Числа — config.ts, трасса — track.ts.
-import type { GameResult } from '../types'
+import { daySeed } from '../../random'
+import { shareLine } from '../daily'
 import { rollReward } from '../rewards'
+import { isDay } from '../stats'
+import type { GameResult } from '../types'
 import {
   ROLL_ARCH,
   ROLL_BOOST_DECAY,
@@ -194,9 +197,31 @@ export function abandon(s: RollState): RollState {
   return s.status === 'play' ? ended(s, 'quit') : s
 }
 
-// Итог для finish: банк забега — в кошелёк и в рекорд (вариант — «с бонусами» или «без бонусов»)
-export function rollResult(s: RollState): GameResult {
-  return { walletDelta: rollReward(s.bank), score: s.bank, variant: rollVariant(s.bonuses) }
+// ─── Уровень дня (Р-11, Р-30) ────────────────────────────────────────────────────────────────────
+
+// Название игры в строке «Поделиться» — как на плитке (src/games/index.ts)
+export const ROLL_TITLE = 'Катись, фишка'
+
+// Трасса дня — от зерна daySeed(день, 'roll'): у всех в этот день те же куски по порядку; находимые бонусы — только
+// у тех, у кого бонусы включены (настройка игры на момент старта)
+export const dailySeed = (day: string): number => daySeed(day, 'roll')
+
+// Забег «Уровня дня»: день начала «ГГГГММДД» (местная дата, localDay) и в зачёт ли (первый законченный забег дня) —
+// или повтор
+export type DailyPlay = { day: string; counted: boolean }
+
+// Строка «Поделиться»: «Потехе час · Катись, фишка · 21.12 · банк 340»; без бонусов — с пометкой « · без бонусов»
+export function rollShareLine(day: string, bank: number, bonuses: boolean): string {
+  return shareLine(ROLL_TITLE, day, `банк ${bank}`) + (bonuses ? '' : ' · без бонусов')
+}
+
+// Итог для finish: банк забега — в кошелёк и в рекорд (вариант — «с бонусами» или «без бонусов»). Забег дня в зачёт —
+// так же, без надбавки, плюс день и строка «Поделиться» (главная пишет 'daily:roll:<день>'); повтор — без фишек,
+// рекорда и зачёта
+export function rollResult(s: RollState, daily?: DailyPlay): GameResult {
+  if (daily && !daily.counted) return { walletDelta: 0 }
+  const result: GameResult = { walletDelta: rollReward(s.bank), score: s.bank, variant: rollVariant(s.bonuses) }
+  return daily ? { ...result, daily: { day: daily.day, line: rollShareLine(daily.day, s.bank, s.bonuses) } } : result
 }
 
 // ─── Трасса под фишкой ───────────────────────────────────────────────────────────────────────────
@@ -444,12 +469,23 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
 export type RollLog = [number, RollEvent][]
 
 // Запись 'game:roll' (state договора): версия правил, зерно трассы, шагов прошло, журнал нажатий, включены ли
-// бонусы (Р-29; в записи версии 1 поля нет — забег без бонусов). Положение и скорость в запись не идут —
+// бонусы (Р-29; в записи версии 1 поля нет — забег без бонусов); daily — забег «Уровня дня»: день начала и в зачёт
+// ли (Р-30; поле необязательное, нет — обычный забег, версия правил прежняя). Положение и скорость в запись не идут —
 // восстанавливаются переигрыванием step с того же зерна
-export type SavedRoll = { rules: number; seed: number; steps: number; events: RollLog; bonuses: boolean }
+export type SavedRoll = { rules: number; seed: number; steps: number; events: RollLog; bonuses: boolean; daily?: DailyPlay }
 
-export function toSaved(s: RollState, log: RollLog): SavedRoll {
-  return { rules: ROLL_RULES, seed: s.seed, steps: s.steps, events: log.map(([k, e]) => [k, e]), bonuses: s.bonuses }
+export function toSaved(s: RollState, log: RollLog, daily?: DailyPlay): SavedRoll {
+  const saved: SavedRoll = { rules: ROLL_RULES, seed: s.seed, steps: s.steps, events: log.map(([k, e]) => [k, e]), bonuses: s.bonuses }
+  return daily ? { ...saved, daily: { day: daily.day, counted: daily.counted } } : saved
+}
+
+// Забег дня из записи: день — настоящая дата, в зачёт — да / нет, зерно — зерно этого дня. Иное (испорчено) — null:
+// забег обычный
+function parseDailyPlay(value: unknown, seed: number): DailyPlay | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { day, counted } = value as Partial<Record<keyof DailyPlay, unknown>>
+  if (!isDay(day) || typeof counted !== 'boolean' || seed !== dailySeed(day)) return null
+  return { day, counted }
 }
 
 // Переигрывание: steps шагов с зерна seed по журналу; bonuses — настройка забега (трасса — с ней же)
@@ -477,8 +513,9 @@ export function staleRoll(value: unknown): boolean {
 
 // Разбор записи: версия — от ROLL_RULES_MIN до нынешней, зерно — 32 бита, шагов — не больше ROLL_MAX_STEPS, журнал —
 // по порядку шагов (каждый меньше steps), события знакомые (у версии 1 — без покупок), bonuses — да / нет (у
-// версии 1 — «нет», поле не читается), забег по переигрыванию не окончен. Иное — забега нет (null)
-export function parseRoll(value: unknown, track?: Track): { state: RollState; log: RollLog } | null {
+// версии 1 — «нет», поле не читается), забег по переигрыванию не окончен. Иное — забега нет (null). daily — забег
+// дня (parseDailyPlay); испорчено — забег обычный
+export function parseRoll(value: unknown, track?: Track): { state: RollState; log: RollLog; daily?: DailyPlay } | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const v = value as Partial<Record<keyof SavedRoll, unknown>>
   if (!isInt(v.rules) || v.rules < ROLL_RULES_MIN || v.rules > ROLL_RULES) return null
@@ -499,5 +536,7 @@ export function parseRoll(value: unknown, track?: Track): { state: RollState; lo
     last = k
   }
   const state = replay(seed, steps, log, bonuses, track ?? makeTrack(seed, bonuses))
-  return state.status === 'play' ? { state, log } : null
+  if (state.status !== 'play') return null
+  const daily = parseDailyPlay(v.daily, seed)
+  return daily ? { state, log, daily } : { state, log }
 }
