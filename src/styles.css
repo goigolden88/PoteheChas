@@ -2442,6 +2442,12 @@ button.chip.picked {
   text-align: center;
 }
 
+/* «Рекорд!» вспыхивает по центру карточки итога */
+.roll-card .anim-flash {
+  margin-inline: auto;
+  transform-origin: 50% 50%;
+}
+
 .roll-note {
   margin: 6px 0;
   text-align: center;

@@ -139,8 +139,13 @@ export function RollRules() {
             const who = smashers(kind)
             return (
               <Row key={kind} sample={<SampleCanvas sample={{ kind }} label={name.toLowerCase()} />}>
-                <b>{name}</b> — {who.length ? `сносит ${quoted(who)}, остальным — перепрыгнуть` : 'не сносит никто — перепрыгнуть'}
-                {kind === 'bigDie' ? `; «${heaviest}» его не перепрыгнуть — разменяйте заранее` : ''}.
+                <b>{name}</b> —{' '}
+                {who.length
+                  ? `сносит ${quoted(who)}, остальным — перепрыгнуть`
+                  : kind === 'bigDie'
+                    ? `не сносит никто, а «${heaviest}» его не перепрыгнуть — разменяйте заранее`
+                    : 'не сносит никто — перепрыгнуть'}
+                .
               </Row>
             )
           })}

@@ -334,6 +334,14 @@ export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: Roll
   ctx.fillRect(0, 0, c.width, c.height)
 
   const right = c.left + c.span
+  // До начала трассы — тот же стол (фишка стартует не с обрыва)
+  if (c.left < 0) {
+    const [tx, ty, tw, th] = box(c, c.left, 0, c.bottom - 1, 0)
+    ctx.fillStyle = p.table
+    ctx.fillRect(tx, ty, tw + 0.5, th)
+    ctx.fillStyle = p.tableEdge
+    ctx.fillRect(tx, ty, tw + 0.5, Math.max(2, c.scale * 0.07))
+  }
   const first = track.indexAt(Math.max(0, c.left - 1))
   const last = track.indexAt(right + 1)
   for (let i = first; i <= last; i++) drawPiece(ctx, c, p, track.piece(i), track.start(i), s)
@@ -379,10 +387,11 @@ export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: S
   }
   tableAt(-2, 2)
   if (sample.kind === 'chip') {
-    const r = (ROLL_HERO_SIZE[sample.nominal] * scale) / 2
+    // Фишки в правилах — крупнее, чем на трассе (число читается), разница номиналов — та же
+    const r = ROLL_HERO_SIZE[sample.nominal] * h * 0.36
     drawChip(ctx, w / 2, screenY(c, 0) - r, r, p.chip[sample.nominal], p, 0, String(sample.nominal))
   } else if (sample.kind === 'coin') {
-    const r = (ROLL_COIN_SIZE / 2) * scale
+    const r = ROLL_COIN_SIZE * h * 0.3
     drawChip(ctx, w / 2, screenY(c, 0.5), r, p.coin, { ...p, chipStripe: p.coinEdge }, 0, null)
   } else if (sample.kind === 'arch') {
     const top = ROLL_ARCH.top / 10
