@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { TREASURE_LOSS, TREASURE_WIN, TREASURE_WIN_LARGE, TREASURE_WIN_SMALL, treasureReward, treasureWin } from './rewards'
+import { ROLL_BANK_RATE, TREASURE_LOSS, TREASURE_WIN, TREASURE_WIN_LARGE, TREASURE_WIN_SMALL, rollReward, treasureReward, treasureWin } from './rewards'
+
+describe('награда «Катись, фишка» (Р-28)', () => {
+  it('банк забега — в кошелёк 1:1', () => {
+    expect(ROLL_BANK_RATE).toBe(1)
+    expect(rollReward(0)).toBe(0)
+    expect(rollReward(55)).toBe(55)
+    expect(rollReward(453)).toBe(453)
+  })
+
+  it('целое ≥ 0: минус, дробь и не число — без ошибок', () => {
+    expect(rollReward(-10)).toBe(0)
+    expect(rollReward(12.7)).toBe(12)
+    expect(rollReward(Number.NaN)).toBe(0)
+    expect(rollReward(Infinity)).toBe(0)
+    for (const bank of [0, 1, 37, 150, 9999]) expect(Number.isInteger(rollReward(bank))).toBe(true)
+  })
+})
 
 describe('награда «Кладоискателя» (Р-22)', () => {
   it('по размеру карты: малая 30, средняя 50, большая 100; проигрыш 0', () => {
