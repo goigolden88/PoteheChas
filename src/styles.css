@@ -113,6 +113,16 @@
   --roll-chip-500: #6a1b9a;
   --roll-chip-stripe: #f4f1e8;
   --on-roll-chip: #ffffff;
+  /* «Катись, фишка» — бонусы (Р-29): сияние щита, мостик, значок находимого, магнит, двойной прыжок, значки над холстом */
+  --roll-shield: #7fd8ff;
+  --roll-bridge: #b08a5e;
+  --roll-bridge-edge: #5b4632;
+  --roll-find: #ffd54a;
+  --roll-find-edge: #8a6a00;
+  --roll-magnet: #d32f2f;
+  --roll-double: #1565c0;
+  --roll-badge: #233045;
+  --on-roll-badge: #eceef3;
   color-scheme: dark;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   font-size: 18px;
@@ -216,6 +226,15 @@
   --roll-chip-500: #6a1b9a;
   --roll-chip-stripe: #f4f1e8;
   --on-roll-chip: #ffffff;
+  --roll-shield: #8fe3ff;
+  --roll-bridge: #c99a52;
+  --roll-bridge-edge: #6b4a26;
+  --roll-find: #ffd54a;
+  --roll-find-edge: #7a5a00;
+  --roll-magnet: #c62828;
+  --roll-double: #0d47a1;
+  --roll-badge: #1f3a2b;
+  --on-roll-badge: #f1f5f2;
   color-scheme: dark;
 }
 
@@ -313,6 +332,15 @@
   --roll-chip-500: #6a1b9a;
   --roll-chip-stripe: #f4f1e8;
   --on-roll-chip: #ffffff;
+  --roll-shield: #1e88e5;
+  --roll-bridge: #8d6e4a;
+  --roll-bridge-edge: #4e3420;
+  --roll-find: #ffca28;
+  --roll-find-edge: #7a5a00;
+  --roll-magnet: #c62828;
+  --roll-double: #0d47a1;
+  --roll-badge: #dfe9f2;
+  --on-roll-badge: #17212b;
   color-scheme: light;
 }
 
@@ -2373,6 +2401,58 @@ button.chip.picked {
   min-width: 0;
 }
 
+/* Значки бонусов над холстом (Р-29): строка держит высоту и пустой — холст не прыгает, когда бонус кончается */
+.roll-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 1.9rem;
+  margin: 0 0 8px;
+}
+
+.roll-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.9rem;
+  padding: 0 0.7rem;
+  border-radius: 999px;
+  background: var(--roll-badge);
+  color: var(--on-roll-badge);
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+/* Галочка «Бонусы» по центру карточки */
+.roll-check {
+  justify-content: center;
+}
+
+/* Кнопки забега с бонусами: на телефоне — «Разменять» и «Пауза», под ними «Щит» и «Перо»; шире — одним рядом,
+   покупки — рядом с «Разменять» */
+.roll-actions-bonus {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas:
+    'cash pause'
+    'shield feather';
+}
+
+.roll-actions-bonus > .roll-cash {
+  grid-area: cash;
+}
+
+.roll-actions-bonus > .roll-pause {
+  grid-area: pause;
+}
+
+.roll-actions-bonus > .roll-buy-shield {
+  grid-area: shield;
+}
+
+.roll-actions-bonus > .roll-buy-feather {
+  grid-area: feather;
+}
+
 /* Номинал вспыхивает при смене (anim-flash двигает transform — нужен блочный) */
 .roll-nominal {
   display: inline-block;
@@ -2502,5 +2582,10 @@ button.chip.picked {
 @media (min-width: 600px) {
   .roll-keys {
     display: block;
+  }
+
+  .roll-actions-bonus {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-areas: 'pause cash shield feather';
   }
 }

@@ -1,19 +1,27 @@
 // Правила «Катись, фишка» словами — карточка «Правила» на экране игры (Р-27). Образцы фишек и преград — тем же
 // рисунком, что на холсте (draw.ts, drawSample); числа — из настроек игры (config.ts, rewards.ts): текст не врёт
-// после подбора чисел. Правила — Р-09, Р-28
+// после подбора чисел. Правила — Р-09, Р-28, бонусы — Р-29
 import { useEffect, useRef, type ReactNode } from 'react'
 import { ROLL_BANK_RATE } from '../rewards'
 import {
   ROLL_BLOCKS,
   ROLL_COUNTDOWN,
+  ROLL_DOUBLE_CHARGES,
   ROLL_DPR_MAX,
+  ROLL_FEATHER_SECONDS,
   ROLL_FLAT_SECONDS,
   ROLL_HOLD_MS,
   ROLL_JUMP_SHARE,
+  ROLL_MAGNET_HEIGHT,
+  ROLL_MAGNET_SECONDS,
   ROLL_NOMINALS,
   ROLL_NOMINAL_FROM,
+  ROLL_PRICE,
+  ROLL_SHIELD_SECONDS,
   ROLL_SMASH_FLOORS,
   ROLL_TAP_SHARE,
+  ROLL_VARIANT_BONUSES,
+  ROLL_VARIANT_PLAIN,
   type BlockKind,
   type Nominal,
 } from './config'
@@ -23,6 +31,7 @@ import { rateText } from './screen'
 const percent = (x: number) => `${Math.round(x * 100)} %`
 const floorsWord = (n: number) => (n === 1 ? 'этаж' : n < 5 ? 'этажа' : 'этажей')
 const quoted = (ns: readonly Nominal[]) => ns.map((n) => `«${n}»`).join(' и ')
+const seconds = (x: number) => `${String(x).replace('.', ',')} с`
 
 // Образец на маленьком холсте: рисуется, когда карточка раскрыта (у свёрнутой размер 0), и при смене размера
 function SampleCanvas({ sample, label }: { sample: Sample; label: string }) {
@@ -162,6 +171,39 @@ export function RollRules() {
         <li>Ступени из стопок карт — запрыгивать; высокая ступень «{heaviest}» не по силам.</li>
         <li>Петля проходится сама: прыжок и «лечь» в ней не действуют, «Разменять» — действует.</li>
         <li>Что не по силам тяжёлой, стоит далеко от предыдущей преграды — успеть разменять.</li>
+      </ul>
+
+      <h3>Бонусы</h3>
+      <p>
+        Галочка «Бонусы» перед забегом, по умолчанию включена. Покупка — за несданное: трата делает фишку легче (номинал считается
+        от остатка). Пока бонус действует, такой же не купить; кнопка неактивна, если несданного меньше цены.
+      </p>
+      <table className="help-table">
+        <tbody>
+          <Row sample={<SampleCanvas sample={{ kind: 'shield' }} label="щит" />}>
+            <b>Щит · {ROLL_PRICE.shield}</b> — {seconds(ROLL_SHIELD_SECONDS)} неуязвимости: любая преграда разбивается, на ступень
+            вскакивает, провал перелетает мостиком (кончился посреди провала — мостик дотянется до края).
+          </Row>
+          <Row sample={<SampleCanvas sample={{ kind: 'chip', nominal: ROLL_NOMINALS[0] }} label={`фишка ${ROLL_NOMINALS[0]}`} />}>
+            <b>Перо · {ROLL_PRICE.feather}</b> — {seconds(ROLL_FEATHER_SECONDS)} прыгает как «{ROLL_NOMINALS[0]}». Сносит и меняется
+            по-прежнему по настоящему номиналу.
+          </Row>
+          <Row sample={<SampleCanvas sample={{ kind: 'find', find: 'magnet' }} label="магнит" />}>
+            <b>Магнит</b> — лежит на трассе, берётся касанием: {seconds(ROLL_MAGNET_SECONDS)} собирает мелкие фишки над и под фишкой
+            до {ROLL_MAGNET_HEIGHT} диаметров по высоте.
+          </Row>
+          <Row sample={<SampleCanvas sample={{ kind: 'find', find: 'double' }} label="двойной прыжок" />}>
+            <b>Двойной прыжок</b> — лежит на трассе: {ROLL_DOUBLE_CHARGES} заряд второго прыжка в воздухе (касание ещё раз), не
+            копится.
+          </Row>
+        </tbody>
+      </table>
+      <ul>
+        <li>
+          Рекорды — отдельно: «{ROLL_VARIANT_BONUSES}» и «{ROLL_VARIANT_PLAIN}». Без бонусов на трассе их нет и кнопок покупки
+          нет.
+        </li>
+        <li>Действующий бонус — значком над холстом с остатком секунд; щит — сиянием вокруг фишки.</li>
       </ul>
     </>
   )

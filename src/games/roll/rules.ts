@@ -11,9 +11,11 @@ import {
   ROLL_CLIMB,
   ROLL_COIN_REACH,
   ROLL_DIVE_SPEED,
+  ROLL_DOUBLE_CHARGES,
   ROLL_DOWNHILL,
   ROLL_DT,
   ROLL_FALL,
+  ROLL_FEATHER_SECONDS,
   ROLL_FLAT_HEIGHT,
   ROLL_FLAT_SECONDS,
   ROLL_FOLLOW,
@@ -21,10 +23,15 @@ import {
   ROLL_HOLD_MS,
   ROLL_JUMP_HEIGHT,
   ROLL_JUMP_SHARE,
+  ROLL_MAGNET_HEIGHT,
+  ROLL_MAGNET_SECONDS,
   ROLL_MAX_STEPS,
   ROLL_NOMINALS,
   ROLL_NOMINAL_FROM,
+  ROLL_PRICE,
   ROLL_RULES,
+  ROLL_RULES_MIN,
+  ROLL_SHIELD_SECONDS,
   ROLL_SMASH_FLOORS,
   ROLL_SPEED_GROWTH,
   ROLL_SPEED_MAX,
@@ -32,14 +39,19 @@ import {
   ROLL_STEPS_PER_SECOND,
   ROLL_TAP_SHARE,
   ROLL_UPHILL,
-  ROLL_VARIANT,
+  ROLL_VARIANT_BONUSES,
+  ROLL_VARIANT_PLAIN,
+  type BuyKind,
   type Nominal,
 } from './config'
 import { ROLL_ID_SPAN, makeTrack, type Block, type Piece, type Track } from './track'
 
-// События шага — нажатия: «прижал» и «отпустил» (прыжок, держать — выше), «лечь» (свайп вниз), «разменять»
-export type RollEvent = 'down' | 'up' | 'lie' | 'cash'
-export const ROLL_EVENTS: readonly RollEvent[] = ['down', 'up', 'lie', 'cash']
+// События шага — нажатия: «прижал» и «отпустил» (прыжок, держать — выше), «лечь» (свайп вниз), «разменять»;
+// с бонусами (Р-29) — «купить щит», «купить перо»
+export type RollEvent = 'down' | 'up' | 'lie' | 'cash' | BuyKind
+export const ROLL_EVENTS: readonly RollEvent[] = ['down', 'up', 'lie', 'cash', 'shield', 'feather']
+// События записи версии 1 (до бонусов)
+const ROLL_EVENTS_V1: readonly RollEvent[] = ['down', 'up', 'lie', 'cash']
 
 // Отчего кончился забег: врезался, упал в провал, «Закончить забег»
 export type RollCause = 'crash' | 'fall' | 'quit'
@@ -48,9 +60,13 @@ export type RollCause = 'crash' | 'fall' | 'quit'
 // скорости от горок; holding / held / cut — палец прижат, шагов с прыжка, отпущен рано (вверх летит тяжелее);
 // flat — шагов плашмя осталось, dive — лечь при касании; unbanked — несданное, bank — банк забега, burned —
 // сгорело при аварии; coins — мелких фишек собрано, cashOuts — разменов; taken и smashed — номера собранных фишек
-// и снесённых преград (ближних кусков)
+// (и находимых бонусов) и снесённых преград и арок (ближних кусков). Бонусы (Р-29): bonuses — включены в этом
+// забеге; shield, feather, magnet — шагов действия осталось (0 — не действует); double — зарядов второго прыжка;
+// bridge — фишка над провалом, который накрыл щит (мостик дотягивается до края и после щита); finds — находимых
+// подобрано
 export type RollState = {
   seed: number
+  bonuses: boolean
   steps: number
   status: 'play' | 'over'
   cause: RollCause | null
@@ -72,15 +88,27 @@ export type RollState = {
   cashOuts: number
   taken: number[]
   smashed: number[]
+  shield: number
+  feather: number
+  magnet: number
+  double: number
+  bridge: boolean
+  finds: number
 }
 
 // Шагов «держать — выше» и плашмя
 export const ROLL_HOLD_STEPS = Math.round((ROLL_HOLD_MS * ROLL_STEPS_PER_SECOND) / 1000)
 export const ROLL_FLAT_STEPS = Math.round(ROLL_FLAT_SECONDS * ROLL_STEPS_PER_SECOND)
+// Шагов действия бонусов
+export const ROLL_SHIELD_STEPS = Math.round(ROLL_SHIELD_SECONDS * ROLL_STEPS_PER_SECOND)
+export const ROLL_FEATHER_STEPS = Math.round(ROLL_FEATHER_SECONDS * ROLL_STEPS_PER_SECOND)
+export const ROLL_MAGNET_STEPS = Math.round(ROLL_MAGNET_SECONDS * ROLL_STEPS_PER_SECOND)
 
-export function startRun(seed: number): RollState {
+// Новый забег; bonuses — настройка «Бонусы» (без неё — как до бонусов)
+export function startRun(seed: number, bonuses = false): RollState {
   return {
     seed: seed >>> 0,
+    bonuses,
     steps: 0,
     status: 'play',
     cause: null,
@@ -102,6 +130,12 @@ export function startRun(seed: number): RollState {
     cashOuts: 0,
     taken: [],
     smashed: [],
+    shield: 0,
+    feather: 0,
+    magnet: 0,
+    double: 0,
+    bridge: false,
+    finds: 0,
   }
 }
 
@@ -115,6 +149,24 @@ export function nominalOf(unbanked: number): Nominal {
 // Высота прыжка с полным удержанием и скорость прыжка вверх
 export const jumpHeight = (n: Nominal): number => ROLL_JUMP_HEIGHT * ROLL_JUMP_SHARE[n]
 export const jumpSpeed = (n: Nominal): number => Math.sqrt(2 * ROLL_GRAVITY * jumpHeight(n))
+
+// Номинал прыжка: «Перо» — как у самой лёгкой, иначе — настоящий
+export const jumpNominal = (s: Pick<RollState, 'unbanked' | 'feather'>): Nominal => (s.feather > 0 ? ROLL_NOMINALS[0] : nominalOf(s.unbanked))
+
+// Вариант рекорда по настройке забега
+export const rollVariant = (bonuses: boolean): string => (bonuses ? ROLL_VARIANT_BONUSES : ROLL_VARIANT_PLAIN)
+
+// Можно ли купить бонус: бонусы включены, несданного хватает, такой же сейчас не действует
+export function canBuy(s: RollState, kind: BuyKind): boolean {
+  return s.status === 'play' && s.bonuses && s.unbanked >= ROLL_PRICE[kind] && s[kind] === 0
+}
+
+// Покупка: несданное − цена (номинал — сразу от остатка), бонус действует своё время. Нельзя — без изменений
+export function buy(s: RollState, kind: BuyKind): RollState {
+  if (!canBuy(s, kind)) return s
+  const unbanked = s.unbanked - ROLL_PRICE[kind]
+  return kind === 'shield' ? { ...s, unbanked, shield: ROLL_SHIELD_STEPS } : { ...s, unbanked, feather: ROLL_FEATHER_STEPS }
+}
 
 // Скорость от времени: растёт от старта до предела
 export const baseSpeed = (steps: number): number => Math.min(ROLL_SPEED_MAX, ROLL_SPEED_START + ROLL_SPEED_GROWTH * steps * ROLL_DT)
@@ -142,9 +194,9 @@ export function abandon(s: RollState): RollState {
   return s.status === 'play' ? ended(s, 'quit') : s
 }
 
-// Итог для finish: банк забега — в кошелёк и в рекорд (вариант «без бонусов»)
+// Итог для finish: банк забега — в кошелёк и в рекорд (вариант — «с бонусами» или «без бонусов»)
 export function rollResult(s: RollState): GameResult {
-  return { walletDelta: rollReward(s.bank), score: s.bank, variant: ROLL_VARIANT }
+  return { walletDelta: rollReward(s.bank), score: s.bank, variant: rollVariant(s.bonuses) }
 }
 
 // ─── Трасса под фишкой ───────────────────────────────────────────────────────────────────────────
@@ -164,9 +216,11 @@ function terrainAt(p: Piece, lx: number): number | null {
   return 0
 }
 
-// Опора под серединой фишки: земля или верх несснесённой преграды (block — она)
-function surfaceAt(spot: Spot, smashed: readonly number[]): { y: number | null; block: Block | null } {
+// Опора под серединой фишки: земля или верх несснесённой преграды (block — она); bridged — над провалом мостик
+// на уровне стола (щит)
+function surfaceAt(spot: Spot, smashed: readonly number[], bridged = false): { y: number | null; block: Block | null } {
   let y = terrainAt(spot.piece, spot.lx)
+  if (y === null && bridged) y = 0
   let block: Block | null = null
   for (const b of spot.piece.blocks) {
     if (spot.lx >= b.x0 && spot.lx < b.x1 && !smashed.includes(b.id) && (y === null || b.y + b.h > y)) {
@@ -195,6 +249,7 @@ function withId(ids: readonly number[], id: number, piece: number): number[] {
 
 function press(s: RollState, e: RollEvent, looping: boolean): RollState {
   if (e === 'cash') return cashOut(s)
+  if (e === 'shield' || e === 'feather') return buy(s, e)
   if (e === 'up') {
     if (!s.holding) return s
     const cut = s.cut || (!s.onGround && s.vy > 0 && s.held < ROLL_HOLD_STEPS)
@@ -202,8 +257,10 @@ function press(s: RollState, e: RollEvent, looping: boolean): RollState {
   }
   if (looping) return s // петля проходится сама
   if (e === 'down') {
-    if (!s.onGround) return s
-    return { ...s, onGround: false, vy: jumpSpeed(nominalOf(s.unbanked)), holding: true, held: 0, cut: false, flat: 0, slope: 0 }
+    if (s.onGround) return { ...s, onGround: false, vy: jumpSpeed(jumpNominal(s)), holding: true, held: 0, cut: false, flat: 0, slope: 0 }
+    // В воздухе — второй прыжок, если есть заряд «Двойного прыжка»
+    if (s.double <= 0) return s
+    return { ...s, vy: jumpSpeed(jumpNominal(s)), holding: true, held: 0, cut: false, dive: false, double: s.double - 1 }
   }
   // 'lie': на столе — плашмя; в воздухе — быстрее вниз и плашмя при касании
   if (s.onGround) return { ...s, flat: ROLL_FLAT_STEPS }
@@ -226,6 +283,11 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
   const spot = spotAt(track, x)
   let { y, vy, onGround, slope, smashed, flat, dive, cut, held } = s
   let cause: RollCause | null = null
+  // «Щит»: преграды и арки разбиваются, стена ступени не останавливает (фишка вскакивает на неё), провал —
+  // мостиком; мостик под фишкой — до края провала и после щита
+  const shielded = s.shield > 0
+  const bridged = shielded || s.bridge
+  const smashes = (b: Block) => shielded || canSmash(b, n)
 
   if (inLoop(track, x)) {
     // Петля: фишка идёт по ней сама, ввод не действует
@@ -238,11 +300,15 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     cut = false
   } else {
     if (onGround) {
-      let surf = surfaceAt(spot, smashed)
+      let surf = surfaceAt(spot, smashed, bridged)
+      let lift = false
       while (surf.y !== null && surf.y > y + dx * ROLL_FOLLOW + ROLL_CLIMB) {
-        if (surf.block && canSmash(surf.block, n)) {
+        if (surf.block && smashes(surf.block)) {
           smashed = withId(smashed, surf.block.id, spot.piece.index)
-          surf = surfaceAt(spot, smashed)
+          surf = surfaceAt(spot, smashed, bridged)
+        } else if (shielded) {
+          lift = true // стена ступени под щитом — наверх
+          break
         } else {
           cause = 'crash'
           break
@@ -253,7 +319,7 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
           onGround = false // обрыв, край стола, конец трамплина — дальше по воздуху
           vy = slope * v
         } else {
-          slope = Math.max(-ROLL_FOLLOW, Math.min(ROLL_FOLLOW, (surf.y - y) / dx))
+          slope = lift ? 0 : Math.max(-ROLL_FOLLOW, Math.min(ROLL_FOLLOW, (surf.y - y) / dx))
           y = surf.y
         }
       }
@@ -262,14 +328,14 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
       const g = cut && vy > 0 ? ROLL_GRAVITY / ROLL_TAP_SHARE : ROLL_GRAVITY
       const ny = y + vy * ROLL_DT - (g * ROLL_DT * ROLL_DT) / 2
       vy -= g * ROLL_DT
-      let surf = surfaceAt(spot, smashed)
+      let surf = surfaceAt(spot, smashed, bridged)
       for (;;) {
         if (surf.y === null || ny > surf.y) {
           y = ny
           break
         }
-        if (y >= surf.y - ROLL_CLIMB) {
-          // Приземлился
+        if (y >= surf.y - ROLL_CLIMB || (shielded && !(surf.block && smashes(surf.block)))) {
+          // Приземлился (под щитом — и на стену ступени сбоку)
           y = surf.y
           vy = 0
           onGround = true
@@ -281,9 +347,9 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
           }
           break
         }
-        if (surf.block && canSmash(surf.block, n)) {
+        if (surf.block && smashes(surf.block)) {
           smashed = withId(smashed, surf.block.id, spot.piece.index)
-          surf = surfaceAt(spot, smashed)
+          surf = surfaceAt(spot, smashed, bridged)
           continue
         }
         cause = 'crash' // врезался в бок
@@ -293,24 +359,42 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     }
   }
 
-  // Арка: просвет снизу — только плашмя
+  // Арка: просвет снизу — только плашмя; под щитом — разбивается
   const h = flat > 0 ? ROLL_FLAT_HEIGHT : 1
   if (!cause) {
     for (const a of spot.piece.arches) {
-      if (spot.lx >= a.x0 && spot.lx < a.x1 && y + h > a.y + ROLL_ARCH.gap / 10 && y < a.y + ROLL_ARCH.top / 10) cause = 'crash'
+      if (spot.lx >= a.x0 && spot.lx < a.x1 && y + h > a.y + ROLL_ARCH.gap / 10 && y < a.y + ROLL_ARCH.top / 10 && !smashed.includes(a.id)) {
+        if (shielded) smashed = withId(smashed, a.id, spot.piece.index)
+        else cause = 'crash'
+      }
     }
   }
 
-  // Мелкие фишки: коснулся — +1 несданного
-  let { taken, unbanked, coins } = s
+  // Мелкие фишки: коснулся — +1 несданного; «Магнит» — и над фишкой и под ней по высоте до ROLL_MAGNET_HEIGHT
+  let { taken, unbanked, coins, finds, double } = s
+  let magnet = s.magnet > 0 ? s.magnet - 1 : 0
   const cy = y + h / 2
+  const reach2 = ROLL_COIN_REACH * ROLL_COIN_REACH
   for (const c of spot.piece.coins) {
     const ddx = c.x - spot.lx
     const ddy = c.y - cy
-    if (ddx * ddx + ddy * ddy <= ROLL_COIN_REACH * ROLL_COIN_REACH && !taken.includes(c.id)) {
+    const near = ddx * ddx + ddy * ddy <= reach2 || (s.magnet > 0 && Math.abs(ddx) <= ROLL_COIN_REACH && Math.abs(ddy) <= ROLL_MAGNET_HEIGHT)
+    if (near && !taken.includes(c.id)) {
       taken = withId(taken, c.id, spot.piece.index)
       unbanked += 1
       coins += 1
+    }
+  }
+  // Находимый бонус: коснулся — действует («Магнит» — заново на всё время, «Двойной прыжок» — заряд, не копится)
+  const found = spot.piece.found
+  if (found && !taken.includes(found.id)) {
+    const ddx = found.x - spot.lx
+    const ddy = found.y - cy
+    if (ddx * ddx + ddy * ddy <= reach2) {
+      taken = withId(taken, found.id, spot.piece.index)
+      finds += 1
+      if (found.kind === 'magnet') magnet = ROLL_MAGNET_STEPS
+      else double = ROLL_DOUBLE_CHARGES
     }
   }
 
@@ -322,8 +406,35 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
 
   if (s.holding) held += 1
   if (flat > 0) flat -= 1
+  const shield = shielded ? s.shield - 1 : 0
+  const feather = s.feather > 0 ? s.feather - 1 : 0
+  // Мостик держится, пока фишка над провалом, который накрыл щит
+  const bridge = bridged && terrainAt(spot.piece, spot.lx) === null
 
-  const next: RollState = { ...s, steps: s.steps + 1, x, y, vy, onGround, slope, boost, held, cut, flat, dive, unbanked, coins, taken, smashed }
+  const next: RollState = {
+    ...s,
+    steps: s.steps + 1,
+    x,
+    y,
+    vy,
+    onGround,
+    slope,
+    boost,
+    held,
+    cut,
+    flat,
+    dive,
+    unbanked,
+    coins,
+    taken,
+    smashed,
+    shield,
+    feather,
+    magnet,
+    double,
+    bridge,
+    finds,
+  }
   return cause ? ended(next, cause) : next
 }
 
@@ -332,17 +443,18 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
 // Журнал нажатий: [шаг, событие] по порядку шагов
 export type RollLog = [number, RollEvent][]
 
-// Запись 'game:roll' (state договора): версия правил, зерно трассы, шагов прошло, журнал нажатий. Положение и
-// скорость в запись не идут — восстанавливаются переигрыванием step с того же зерна
-export type SavedRoll = { rules: number; seed: number; steps: number; events: RollLog }
+// Запись 'game:roll' (state договора): версия правил, зерно трассы, шагов прошло, журнал нажатий, включены ли
+// бонусы (Р-29; в записи версии 1 поля нет — забег без бонусов). Положение и скорость в запись не идут —
+// восстанавливаются переигрыванием step с того же зерна
+export type SavedRoll = { rules: number; seed: number; steps: number; events: RollLog; bonuses: boolean }
 
 export function toSaved(s: RollState, log: RollLog): SavedRoll {
-  return { rules: ROLL_RULES, seed: s.seed, steps: s.steps, events: log.map(([k, e]) => [k, e]) }
+  return { rules: ROLL_RULES, seed: s.seed, steps: s.steps, events: log.map(([k, e]) => [k, e]), bonuses: s.bonuses }
 }
 
-// Переигрывание: steps шагов с зерна seed по журналу
-export function replay(seed: number, steps: number, log: RollLog, track: Track = makeTrack(seed)): RollState {
-  let s = startRun(seed)
+// Переигрывание: steps шагов с зерна seed по журналу; bonuses — настройка забега (трасса — с ней же)
+export function replay(seed: number, steps: number, log: RollLog, bonuses = false, track: Track = makeTrack(seed, bonuses)): RollState {
+  let s = startRun(seed, bonuses)
   let k = 0
   for (let i = 0; i < steps && s.status === 'play'; i++) {
     const events: RollEvent[] = []
@@ -354,20 +466,25 @@ export function replay(seed: number, steps: number, log: RollLog, track: Track =
 
 const isInt = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x)
 
-// Запись забега прежних правил: объект без версии или с версией меньше нынешней — не доигрывается, экран пишет,
-// что забег сброшен. Версия больше нынешней или испорчена — просто забега нет
+// Запись забега прежних правил: объект без версии или с версией меньше ROLL_RULES_MIN — не доигрывается, экран
+// пишет, что забег сброшен. Версия 1 (до бонусов) доигрывается как забег без бонусов. Версия больше нынешней или
+// испорчена — просто забега нет
 export function staleRoll(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const { rules } = value as { rules?: unknown }
-  return rules === undefined || (isInt(rules) && rules < ROLL_RULES)
+  return rules === undefined || (isInt(rules) && rules < ROLL_RULES_MIN)
 }
 
-// Разбор записи: версия — нынешняя, зерно — 32 бита, шагов — не больше ROLL_MAX_STEPS, журнал — по порядку шагов
-// (каждый меньше steps), события знакомые, забег по переигрыванию не окончен. Иное — забега нет (null)
+// Разбор записи: версия — от ROLL_RULES_MIN до нынешней, зерно — 32 бита, шагов — не больше ROLL_MAX_STEPS, журнал —
+// по порядку шагов (каждый меньше steps), события знакомые (у версии 1 — без покупок), bonuses — да / нет (у
+// версии 1 — «нет», поле не читается), забег по переигрыванию не окончен. Иное — забега нет (null)
 export function parseRoll(value: unknown, track?: Track): { state: RollState; log: RollLog } | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const v = value as Partial<Record<keyof SavedRoll, unknown>>
-  if (v.rules !== ROLL_RULES) return null
+  if (!isInt(v.rules) || v.rules < ROLL_RULES_MIN || v.rules > ROLL_RULES) return null
+  const bonuses = v.rules === 1 ? false : v.bonuses
+  if (typeof bonuses !== 'boolean') return null
+  const known = v.rules === 1 ? ROLL_EVENTS_V1 : ROLL_EVENTS
   const { seed, steps, events } = v
   if (!isInt(seed) || seed < 0 || seed > 0xffff_ffff) return null
   if (!isInt(steps) || steps < 0 || steps > ROLL_MAX_STEPS) return null
@@ -377,10 +494,10 @@ export function parseRoll(value: unknown, track?: Track): { state: RollState; lo
   for (const entry of events) {
     if (!Array.isArray(entry) || entry.length !== 2) return null
     const [k, e] = entry as unknown[]
-    if (!isInt(k) || k < last || k >= steps || !ROLL_EVENTS.includes(e as RollEvent)) return null
+    if (!isInt(k) || k < last || k >= steps || !known.includes(e as RollEvent)) return null
     log.push([k, e as RollEvent])
     last = k
   }
-  const state = replay(seed, steps, log, track ?? makeTrack(seed))
+  const state = replay(seed, steps, log, bonuses, track ?? makeTrack(seed, bonuses))
   return state.status === 'play' ? { state, log } : null
 }
