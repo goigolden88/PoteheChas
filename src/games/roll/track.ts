@@ -6,6 +6,8 @@ import { randomBelow, seeded, type RandomBytes } from '../../random'
 import {
   ROLL_ARCH,
   ROLL_BLOCKS,
+  ROLL_CELLAR,
+  ROLL_CELLAR_COIN_STEP,
   ROLL_COIN_ARC,
   ROLL_COIN_ARCH,
   ROLL_COIN_ARC_SHARE,
@@ -24,7 +26,14 @@ import {
   ROLL_FOG_EVERY,
   ROLL_FOG_FIRST,
   ROLL_FOG_TABLES,
+  ROLL_FORK_EVERY,
+  ROLL_FORK_FIRST,
+  ROLL_FORK_OFTEN,
+  ROLL_FORK_OFTEN_EVERY,
+  ROLL_FORK_SHELVES,
   ROLL_HARD_OF,
+  ROLL_HATCH,
+  ROLL_HATCH_EVERY,
   ROLL_HILL,
   ROLL_LEVELS,
   ROLL_LOOP,
@@ -33,16 +42,11 @@ import {
   ROLL_REACT,
   ROLL_SHELF,
   ROLL_SHELF_COINS,
-  ROLL_SHELF_CYCLE,
-  ROLL_SHELF_EVERY,
   ROLL_SHELF_FIND,
   ROLL_SHELF_FIND_EDGE,
-  ROLL_SHELF_FIRST,
-  ROLL_SHELF_FOG,
+  ROLL_SHELF_FOG_EVERY,
   ROLL_SHELF_FOG_FROM,
-  ROLL_SHELF_HILL,
-  ROLL_SHELF_OFTEN,
-  ROLL_SHELF_OFTEN_EVERY,
+  ROLL_SHELF_HILL_EVERY,
   ROLL_SHELF_TRAIL,
   ROLL_SHELF_UNDER,
   ROLL_STAIRS,
@@ -51,6 +55,7 @@ import {
   ROLL_WARMUP_PIECES,
   type BlockKind,
   type FindKind,
+  type ForkKind,
   type ItemKind,
   type Nominal,
   type PieceKind,
@@ -76,6 +81,12 @@ export type Fog = { x0: number; x1: number }
 // «Полка» (Р-33): верхний этаж от x0 до x1 на высоте y — опора только сверху: снизу фишка пролетает сквозь неё
 export type Shelf = { x0: number; x1: number; y: number }
 
+// «Подвал» (Р-34): нижний этаж под столом от x0 до x1 с полом на высоте y (ниже нуля); с точки ramp пол поднимается
+// пандусом до уровня стола — в x1 этажи сошлись. Вход entry: люк (hatch — в ground на его месте провал) или трещина —
+// участок стола, который проламывает тяжёлая (номер проломленной — в smashed). Преграды подвала — свои, стоят на его полу
+export type Entry = { id: number; x0: number; x1: number; hatch: boolean }
+export type Cellar = { x0: number; x1: number; y: number; ramp: number; entry: Entry; blocks: Block[] }
+
 // Кусок трассы; координаты — от начала куска, в диаметрах
 export type Piece = {
   index: number
@@ -90,6 +101,8 @@ export type Piece = {
   loop: { x0: number; x1: number } | null
   // Полка над столом (только у куска 'shelf') или null
   shelf: Shelf | null
+  // Подвал под столом (только у куска 'cellar') или null; его мелкие фишки — в coins, ниже стола
+  cellar: Cellar | null
   // Туман куска (у стола или под полкой) или null; с бонусами и без — тот же
   fog: Fog | null
   // Находимый бонус куска и находимый на полке; бонусы выключены — всегда null (остальное — то же)
@@ -111,13 +124,31 @@ export function levelOf(index: number): RollLevel {
   return level
 }
 
-// Которая по порядку полка в куске с этим номером (0, 1, 2…); null — куска с полкой здесь нет. Только по номеру: место
-// известно без предыдущих кусков
-export function shelfNumber(index: number): number | null {
-  if (index < ROLL_SHELF_FIRST) return null
-  const rare = (ROLL_SHELF_OFTEN - ROLL_SHELF_FIRST) / ROLL_SHELF_EVERY
-  const [from, every, before] = index < ROLL_SHELF_OFTEN ? [ROLL_SHELF_FIRST, ROLL_SHELF_EVERY, 0] : [ROLL_SHELF_OFTEN, ROLL_SHELF_OFTEN_EVERY, rare]
+// Которая по порядку развилка (полка или подвал) в куске с этим номером (0, 1, 2…); null — развилки здесь нет. Только по
+// номеру: место известно без предыдущих кусков
+export function forkNumber(index: number): number | null {
+  if (index < ROLL_FORK_FIRST) return null
+  const rare = (ROLL_FORK_OFTEN - ROLL_FORK_FIRST) / ROLL_FORK_EVERY
+  const [from, every, before] = index < ROLL_FORK_OFTEN ? [ROLL_FORK_FIRST, ROLL_FORK_EVERY, 0] : [ROLL_FORK_OFTEN, ROLL_FORK_OFTEN_EVERY, rare]
   return (index - from) % every === 0 ? before + (index - from) / every : null
+}
+
+// Вид n-й развилки: первые — полки, за ними — подвал, дальше поровну — жребием из своего потока (зерно трассы и номер)
+function forkKind(seed: number, n: number): ForkKind {
+  if (n < ROLL_FORK_SHELVES) return 'shelf'
+  if (n === ROLL_FORK_SHELVES) return 'cellar'
+  return randomBelow(2, seeded(findSeed(seed, n + 0x200000))) === 0 ? 'shelf' : 'cellar'
+}
+
+// Развилка куска: вид и которая она среди своих (nth — с нуля: по нему горка и туман у полок, люк у подвалов); null —
+// развилки здесь нет. Предыдущие куски не строятся — только жребии их развилок
+export function forkOf(seed: number, index: number): { kind: ForkKind; nth: number } | null {
+  const n = forkNumber(index)
+  if (n === null) return null
+  const kind = forkKind(seed, n)
+  let nth = 0
+  for (let k = 0; k < n; k++) if (forkKind(seed, k) === kind) nth++
+  return { kind, nth }
 }
 
 // Выбор по весам целыми: вес 0 — не выпадает
@@ -144,6 +175,7 @@ class Builder {
   hazards: Hazard[] = []
   loop: { x0: number; x1: number } | null = null
   shelf: Shelf | null = null
+  cellar: Cellar | null = null
   readonly index: number
   readonly rng: RandomBytes
 
@@ -211,18 +243,28 @@ class Builder {
   finish(kind: Piece['kind'], hard: boolean, tail: number): Piece {
     this.flat(tail)
     const d = (v: number) => v / 10
+    const block = (b: Block): Block => ({ ...b, x0: d(b.x0), x1: d(b.x1), y: d(b.y), h: d(b.h) })
+    const { cellar } = this
     return {
       index: this.index,
       kind,
       hard,
       len: d(this.x),
       ground: this.ground.map((g) => ({ x0: d(g.x0), x1: d(g.x1), y0: d(g.y0), y1: d(g.y1), pit: g.pit })),
-      blocks: this.blocks.map((b) => ({ ...b, x0: d(b.x0), x1: d(b.x1), y: d(b.y), h: d(b.h) })),
+      blocks: this.blocks.map(block),
       arches: this.arches.map((a) => ({ ...a, x0: d(a.x0), x1: d(a.x1), y: d(a.y) })),
       coins: this.coins.map((c) => ({ id: c.id, x: d(c.x), y: d(c.y) })),
       hazards: this.hazards.map((h) => ({ x0: d(h.x0), x1: d(h.x1), limit: h.limit })),
       loop: this.loop && { x0: d(this.loop.x0), x1: d(this.loop.x1) },
       shelf: this.shelf && { x0: d(this.shelf.x0), x1: d(this.shelf.x1), y: d(this.shelf.y) },
+      cellar: cellar && {
+        x0: d(cellar.x0),
+        x1: d(cellar.x1),
+        y: d(cellar.y),
+        ramp: d(cellar.ramp),
+        entry: { ...cellar.entry, x0: d(cellar.entry.x0), x1: d(cellar.entry.x1) },
+        blocks: cellar.blocks.map(block),
+      },
       fog: null,
       found: null,
       shelfFound: null,
@@ -239,18 +281,22 @@ function obstacle(b: Builder, kind: BlockKind): void {
   b.flat(w)
 }
 
+// Арка из карт: просвет снизу, под ней — дорожка мелких фишек
+function arch(b: Builder): void {
+  const w = b.between(ROLL_ARCH.wMin, ROLL_ARCH.wMax)
+  b.arches.push({ id: b.id(), x0: b.x, x1: b.x + w, y: b.y })
+  b.hazard(b.x, b.x + w, 500)
+  b.coinLine(b.x + 5, b.x + w - 5, ROLL_COIN_ARCH)
+  b.flat(w)
+}
+
 // Ровный стол с преградами: perTable штук; «трудный» — первая преграда большой кубик (не по силам «500»)
 function table(b: Builder, level: RollLevel, hard: boolean): void {
   for (let k = 0; k < level.perTable; k++) {
     const kind: ItemKind | 'bigDie' = hard && k === 0 ? 'bigDie' : pickWeighted(level.items, b.rng)
     b.lead(hard && k === 0 ? ROLL_REACT : level.gap)
-    if (kind === 'arch') {
-      const w = b.between(ROLL_ARCH.wMin, ROLL_ARCH.wMax)
-      b.arches.push({ id: b.id(), x0: b.x, x1: b.x + w, y: b.y })
-      b.hazard(b.x, b.x + w, 500)
-      b.coinLine(b.x + 5, b.x + w - 5, ROLL_COIN_ARCH)
-      b.flat(w)
-    } else obstacle(b, kind)
+    if (kind === 'arch') arch(b)
+    else obstacle(b, kind)
   }
 }
 
@@ -345,9 +391,49 @@ function shelf(b: Builder, level: RollLevel, withHill: boolean): void {
   b.coinLine(x1 - clear, x1 - ROLL_COIN_STEP, ROLL_SHELF_UNDER)
 }
 
-// Кусок вида kind ступени level; rng — от зерна куска; withHill — у полки горка под началом. Для тестов — любой вид на
-// любой ступени
-export function makePiece(index: number, rng: RandomBytes, level: RollLevel, kind: PieceKind, hard: boolean, withHill = false): Piece {
+// «Подвал» (Р-34): пустой стол, вход — трещина или (hatch) люк, дальше два этажа до верха пандуса. Стол над подвалом —
+// обычные преграды с обычными расстояниями (все — до пандуса: над ним фишка снизу уже у самого стола). Внизу — стопки,
+// кубик и стакан: без арок (выше перекрытия) и большого кубика (не по силам «500»); дорожка мелочи почти без пропусков и
+// дуга над каждой преградой. За пандусом — пустой стол
+function cellar(b: Builder, level: RollLevel, hatch: boolean): void {
+  const { h, lead, crackMin, crackMax, hatchMin, hatchMax, bodyMin, bodyMax, clear, ramp: rise, wall } = ROLL_CELLAR
+  b.lead(lead)
+  const x0 = b.x
+  const w = hatch ? b.between(hatchMin, hatchMax) : b.between(crackMin, crackMax)
+  const entry: Entry = { id: b.id(), x0, x1: x0 + w, hatch }
+  if (hatch) {
+    b.hazard(x0, x0 + w, 500)
+    b.pit(w)
+  } else b.flat(w)
+  const from = b.x
+  const ramp = from + b.between(bodyMin, bodyMax)
+  for (;;) {
+    const kind = pickWeighted(level.items, b.rng)
+    if (b.x + level.gap + (kind === 'arch' ? ROLL_ARCH.wMax : ROLL_BLOCKS[kind].w) > ramp) break
+    b.lead(level.gap)
+    if (kind === 'arch') arch(b)
+    else obstacle(b, kind)
+  }
+  b.flat(ramp + rise - b.x)
+
+  const blocks: Block[] = []
+  let at = from + clear
+  for (;;) {
+    const kind = pickWeighted({ ...level.items, arch: 0 }, b.rng) as Exclude<ItemKind, 'arch'>
+    const block = ROLL_BLOCKS[kind]
+    const left = at + level.gap
+    if (left + block.w > ramp) break
+    blocks.push({ id: b.id(), kind, x0: left, x1: left + block.w, y: -h, h: block.h, floors: block.floors })
+    for (let x = at + ROLL_CELLAR_COIN_STEP; x <= left - ROLL_CELLAR_COIN_STEP; x += ROLL_CELLAR_COIN_STEP) b.coin(x, ROLL_COIN_LIFT - h)
+    b.coinArc(left + block.w / 2, -h, true)
+    at = left + block.w
+  }
+  b.cellar = { x0: x0 - wall, x1: ramp + rise, y: -h, ramp, entry, blocks }
+}
+
+// Кусок вида kind ступени level; rng — от зерна куска; second — второй вариант развилки: у полки горка под началом, у
+// подвала люк вместо трещины. Для тестов — любой вид на любой ступени
+export function makePiece(index: number, rng: RandomBytes, level: RollLevel, kind: PieceKind, hard: boolean, second = false): Piece {
   const b = new Builder(index, rng)
   const isHard = hard && (kind === 'table' || kind === 'pit' || kind === 'stairs')
   if (kind === 'table') table(b, level, isHard)
@@ -355,9 +441,17 @@ export function makePiece(index: number, rng: RandomBytes, level: RollLevel, kin
   else if (kind === 'ramp') ramp(b, level)
   else if (kind === 'pit') pit(b, level, isHard)
   else if (kind === 'stairs') stairs(b, level, isHard)
-  else if (kind === 'shelf') shelf(b, level, withHill)
+  else if (kind === 'shelf') shelf(b, level, second)
+  else if (kind === 'cellar') cellar(b, level, second)
   else loop(b, level)
-  return b.finish(kind, isHard, kind === 'loop' ? ROLL_REACT : kind === 'shelf' ? ROLL_SHELF.tail : ROLL_TAIL)
+  return b.finish(kind, isHard, tailOf(kind))
+}
+
+// Пустой стол в конце куска
+function tailOf(kind: PieceKind): number {
+  if (kind === 'loop') return ROLL_REACT
+  if (kind === 'shelf') return ROLL_SHELF.tail
+  return kind === 'cellar' ? ROLL_CELLAR.tail : ROLL_TAIL
 }
 
 // Разгон: ровный стол без преград с дорожкой мелких фишек
@@ -378,7 +472,7 @@ export const findSeed = (seed: number, group: number): number => pieceSeed((seed
 
 // Где находимый можно взять фишкой «5»: между двумя соседними мелкими фишками одной дорожки или дуги (шаг не
 // больше ROLL_COIN_STEP по длине, не больше шага дуги по высоте; не в петле; у куска с полкой — только на столе под
-// ней: у полки свой находимый); нет таких — посреди пустого стола перед преградой на высоте мелкой фишки (катящаяся
+// ней: у полки свой находимый; у куска с подвалом — тоже только на столе); нет таких — посреди пустого стола перед преградой на высоте мелкой фишки (катящаяся
 // фишка берёт сама)
 export function findSpots(p: Piece): { x: number; y: number }[] {
   const out: { x: number; y: number }[] = []
@@ -391,6 +485,7 @@ export function findSpots(p: Piece): { x: number; y: number }[] {
     if (Math.abs(b.x - a.x) > ROLL_COIN_STEP / 10 + eps || Math.abs(b.y - a.y) > rise + eps) continue
     if (inLoop(a.x) || inLoop(b.x)) continue
     if (p.shelf && (a.x < p.shelf.x0 || Math.max(a.y, b.y) > p.shelf.y)) continue
+    if (Math.min(a.y, b.y) < 0) continue
     out.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
   }
   if (!out.length) out.push({ x: (p.ground[0].x0 + p.ground[0].x1) / 2, y: p.ground[0].y0 + ROLL_COIN_LIFT / 10 })
@@ -434,19 +529,26 @@ function basePiece(seed: number, index: number): Piece {
   const level = levelOf(index)
   const drawn = pickWeighted(level.kinds, rng)
   const hard = randomBelow(ROLL_HARD_OF, rng) < level.hard
-  const n = shelfNumber(index) // полки — по номеру куска, жребий вида им не нужен
-  const piece = n === null ? makePiece(index, rng, level, drawn, hard) : makePiece(index, rng, level, 'shelf', false, n % ROLL_SHELF_CYCLE === ROLL_SHELF_HILL)
-  return { ...piece, fog: fogOf(piece, rng) }
+  const fork = forkOf(seed, index) // развилки — по номеру куска, жребий вида им не нужен
+  if (!fork) {
+    const piece = makePiece(index, rng, level, drawn, hard)
+    return { ...piece, fog: fogOf(piece, rng, false) }
+  }
+  const { kind, nth } = fork
+  const second = kind === 'shelf' ? nth % ROLL_SHELF_HILL_EVERY === ROLL_SHELF_HILL_EVERY - 1 : nth % ROLL_HATCH_EVERY === ROLL_HATCH
+  const piece = makePiece(index, rng, level, kind, false, second)
+  return { ...piece, fog: fogOf(piece, rng, nth % ROLL_SHELF_FOG_EVERY === ROLL_SHELF_FOG_EVERY - 1) }
 }
 
 // Туман куска p или null — из того же потока зерна куска, после всего остального (преграды и мелкие фишки от него
-// не зависят). Под полкой — у каждой третьей (первый туман трассы — ROLL_FOG_FIRST — под ней), на столах — через
-// ROLL_FOG_EVERY после него, по жребию. Решения — целыми, в десятых долях диаметра; места меньше — туман короче
-export function fogOf(p: Piece, rng: RandomBytes): Fog | null {
+// не зависят). Под полкой — у каждой второй (underShelf; первый туман трассы — ROLL_FOG_FIRST — под ней), на столах —
+// через ROLL_FOG_EVERY после него, по жребию; у подвала — нет. Решения — целыми, в десятых долях диаметра; места
+// меньше — туман короче
+export function fogOf(p: Piece, rng: RandomBytes, underShelf: boolean): Fog | null {
   let from: number = ROLL_FOG.edge
   let to = Math.round(p.len * 10) - ROLL_FOG.edge
   if (p.shelf) {
-    if ((shelfNumber(p.index) ?? 0) % ROLL_SHELF_CYCLE !== ROLL_SHELF_FOG) return null
+    if (!underShelf) return null
     from = Math.round(p.shelf.x0 * 10) + ROLL_SHELF_FOG_FROM
     to = Math.round(p.shelf.x1 * 10) - ROLL_FOG.edge
   } else {

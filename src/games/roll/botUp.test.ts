@@ -5,9 +5,9 @@ import { ROLL_BOT_CASH_UP, ROLL_BOT_SECONDS, ROLL_SPEED_MAX } from './config'
 import { baseSpeed, replay } from './rules'
 
 // Бот-тест, линия «вверх» (Р-33): тот же бот на тех же 50 зёрнах меняет с ROLL_BOT_CASH_UP — всегда лёгкий — и
-// запрыгивает на каждую полку, куда достаёт. Линия «стол» — bot.test.ts, таблица — botTable.ts
+// запрыгивает на каждую полку, куда достаёт. Линии «стол» — bot.test.ts, «вниз» — botDown.test.ts, таблица — botTable.ts
 for (const bonuses of [false, true]) {
-  const runs = runsOf(bonuses, ROLL_BOT_CASH_UP, true)
+  const runs = runsOf(bonuses, ROLL_BOT_CASH_UP, 'up')
   const avg = (f: (r: BotRun) => number) => average(runs, f)
   describe(`бот «вверх» на 50 зёрнах, ${bonuses ? 'с бонусами' : 'без бонусов'}`, () => {
     it('таблица', () => {
@@ -27,11 +27,12 @@ for (const bonuses of [false, true]) {
       for (const { seed, run } of runs) expect({ seed, missed: run.shelfSteps.length - run.shelvesUp <= 1 }).toEqual({ seed, missed: true })
     })
 
-    it('верх беднее стола: за первые 150 с — 170–230 мелких фишек', () => {
+    // Полок стало вдвое меньше, а через люки бывает и в подвале (Р-34) — мелочи больше, чем было с одними полками
+    it('верх беднее стола: за первые 150 с — 200–255 мелких фишек', () => {
       const collected = avg((r) => r.coinsAt)
       expect(COINS_AT).toBe(150)
-      expect(collected).toBeGreaterThanOrEqual(170)
-      expect(collected).toBeLessThanOrEqual(230)
+      expect(collected).toBeGreaterThanOrEqual(200)
+      expect(collected).toBeLessThanOrEqual(255)
     })
 
     it('переигранная запись = живое состояние', () => {

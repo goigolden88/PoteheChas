@@ -15,7 +15,8 @@
 // Туман «Инфляция» (Р-32): съеденное — числом «−12» у «Несданного» (место под него занято заранее), в итоге — строка
 // «Съела инфляция: N». Холст высокий: в забеге, на отсчёте и паузе экран сам прокручивается к счётчикам, если они,
 // холст и кнопки не видны целиком (showField).
-// «Полка» (Р-33): нажатия те же; камера за «стол» считает стол под полкой (groundAt) — на полке не прыгает.
+// «Полка» (Р-33): нажатия те же; камера за «стол» считает стол под полкой (floorAt) — на полке не прыгает.
+// «Подвал» (Р-34): нажатия те же — над трещиной свайп вниз у тяжёлой проламывает пол; внизу камера считает «столом» его пол.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { animTiming, FLASH } from '../../anim/fly'
 import { motionEnabled } from '../../anim/motion'
@@ -67,7 +68,7 @@ import {
 } from './rules'
 import { loadRollSettings, ROLL_DEFAULTS, saveRollSettings } from './settings'
 import { makeTrack, type Track } from './track'
-import { cameraFor, groundAt, heroPose, type Camera } from './view'
+import { cameraFor, floorAt, heroPose, type Camera } from './view'
 
 // Забег: трасса, состояние правил, журнал нажатий; daily — забег «Уровня дня» (нет — обычный)
 type Run = { track: Track; state: RollState; log: RollLog; daily?: DailyPlay }
@@ -248,7 +249,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     const r = run.current
     const s = r.state
     const pose = heroPose(r.track, s)
-    const focus = { x: pose.x, y: pose.y, top: pose.y + heightOf(s), ground: groundAt(r.track, s.x) ?? 0, speed: speedOf(s) }
+    const focus = { x: pose.x, y: pose.y, top: pose.y + heightOf(s), ground: floorAt(r.track, s), speed: speedOf(s) }
     camera.current = cameraFor(focus, w, h, dt > 0 ? camera.current : null, dt)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     drawScene(ctx, camera.current, palette.current, r.track, s, motionRef.current)
@@ -622,7 +623,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
       {phase === 'ready' && (
         <div className="card roll-card">
           {stale && <p className="lead tr-note">Незаконченный забег был по прежним правилам — начните новый</p>}
-          <p className="roll-note">Тап — прыжок (держать — выше), свайп вниз — лечь, на полке — спрыгнуть. Собирайте фишки и вовремя жмите «Разменять»: врезались — несданное сгорит.</p>
+          <p className="roll-note">Тап — прыжок (держать — выше), свайп вниз — лечь, на полке — спрыгнуть, на треснувшем полу тяжёлой фишкой — проломить. Собирайте фишки и вовремя жмите «Разменять»: врезались — несданное сгорит.</p>
           {bonusesChoice}
           <p className="muted roll-note">
             Уровень дня — одна трасса на всех в этот день, бонусы — по галочке. В зачёт — первый законченный забег, повтор — без
@@ -659,7 +660,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
               Пауза
             </button>
           </div>
-          <p className="muted roll-keys">Компьютер: пробел или ↑ — прыжок (держать — выше), ↓ — лечь (на полке — спрыгнуть), C — разменять.</p>
+          <p className="muted roll-keys">Компьютер: пробел или ↑ — прыжок (держать — выше), ↓ — лечь (на полке — спрыгнуть; в прыжке над трещиной тяжёлой — проломить пол), C — разменять.</p>
         </>
       )}
 

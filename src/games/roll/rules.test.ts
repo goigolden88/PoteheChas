@@ -45,11 +45,11 @@ import {
   type RollLog,
   type RollState,
 } from './rules'
-import { makeTrack, trackFrom, type Block, type Piece, type Track } from './track'
+import { makeTrack, trackFrom, type Block, type Cellar, type Piece, type Track } from './track'
 
 // Пробная трасса: кусок 0 — свой, дальше ровные столы
 function piece(over: Partial<Piece> = {}, len = 60): Piece {
-  return { index: 0, kind: 'table', hard: false, len, ground: [{ x0: 0, x1: len, y0: 0, y1: 0, pit: false }], blocks: [], arches: [], coins: [], hazards: [], loop: null, shelf: null, fog: null, found: null, shelfFound: null, ...over }
+  return { index: 0, kind: 'table', hard: false, len, ground: [{ x0: 0, x1: len, y0: 0, y1: 0, pit: false }], blocks: [], arches: [], coins: [], hazards: [], loop: null, shelf: null, cellar: null, fog: null, found: null, shelfFound: null, ...over }
 }
 const trackOf = (first: Piece): Track => trackFrom((i) => (i === 0 ? first : { ...piece({}, 40), index: i }))
 const flatTrack = trackOf(piece())
@@ -299,8 +299,8 @@ describe('запись забега', () => {
     }
   })
 
-  it('версии 1–4, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
-    expect(ROLL_RULES).toBe(5)
+  it('версии 1–5, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
+    expect(ROLL_RULES).toBe(6)
     const good = toSaved(live.state, live.log)
     // Запись версии 1 — без bonuses (до Р-29), версии 2 — с ним; журнал и по новой трассе годный — всё равно сброс
     const { bonuses: _, ...v1 } = { ...good, rules: 1 }
@@ -311,6 +311,7 @@ describe('запись забега', () => {
       { ...good, rules: 2 },
       { ...good, rules: 3 }, // до тумана (Р-32)
       { ...good, rules: 4 }, // до полки (Р-33)
+      { ...good, rules: 5 }, // до подвала (Р-34)
       { rules: 2, seed: dailySeed(day), steps: 0, events: [], bonuses: true, daily: { day, counted: true } },
       { ...good, rules: 0 },
       { seed: 1, steps: 1, events: [] },
@@ -849,7 +850,7 @@ describe('полка', () => {
   it('переигранная запись равна живому состоянию — на полке, в прыжке с неё и после «лечь»', () => {
     const seed = 0x5e1f
     const t = makeTrack(seed, true)
-    const bot = makeBot(t, 55, true)
+    const bot = makeBot(t, 55, 'up')
     let s = startRun(seed, true)
     const log: RollLog = []
     const go = (events: RollEvent[]) => {
@@ -866,6 +867,203 @@ describe('полка', () => {
     go(['lie', 'up'])
     for (let k = 0; k < 10; k++) go([])
     expect(s).toMatchObject({ floor: 0, status: 'play' })
+    expect(parseRoll(JSON.parse(JSON.stringify(toSaved(s, log))))?.state).toEqual(s)
+  })
+})
+
+// ─── «Подвал» (Р-34) ─────────────────────────────────────────────────────────────────────────────
+
+describe('подвал', () => {
+  // Ровный стол; трещина (или люк) 20…30, пол на 2,5 ниже, пандус 50…58
+  const D = 2.5
+  const cellarOf = (over: Partial<Cellar> = {}): Cellar => ({ x0: 19, x1: 58, y: -D, ramp: 50, entry: { id: 9, x0: 20, x1: 30, hatch: false }, blocks: [], ...over })
+  const crack = piece({ cellar: cellarOf() }, 90)
+  const hatchAt = (x0: number, x1: number, over: Partial<Piece> = {}): Piece =>
+    piece(
+      {
+        cellar: cellarOf({ entry: { id: 9, x0, x1, hatch: true } }),
+        ground: [
+          { x0: 0, x1: x0, y0: 0, y1: 0, pit: false },
+          { x0, x1, y0: 0, y1: 0, pit: true },
+          { x0: x1, x1: 90, y0: 0, y1: 0, pit: false },
+        ],
+        ...over,
+      },
+      90,
+    )
+  const track = trackOf(crack)
+  const die = (x0: number, y = 0): Block => ({ id: 7, kind: 'die', x0, x1: x0 + 1, y, h: 1, floors: 0 })
+  const from = (x: number, unbanked: number, over: Partial<RollState> = {}): RollState => ({ ...startRun(1, true), x, unbanked, ...over })
+  const landed = (s: RollState, on: Track = track) => run(s, on, (k) => k.onGround)
+  const below = (x = 35, unbanked = 0, over: Partial<RollState> = {}): RollState => from(x, unbanked, { y: -D, floor: -1, ...over })
+  // Свайп: касание даёт прыжок, через wait шагов — «лечь»
+  const swipe = (s: RollState, wait: number, on: Track = track): RollState => {
+    s = step(s, ['down'], on)
+    for (let k = 1; k < wait; k++) s = step(s, [], on)
+    return landed(step(s, wait ? ['lie'] : [], on), on)
+  }
+  const jump = (s: RollState, on: Track = track): RollState => landed(step(s, ['down'], on), on)
+
+  it('свайп на трещине: «100» и «500» проламывают и лежат плашмя на полу подвала, «5» и «25» — плашмя на столе', () => {
+    for (const n of [100, 500] as Nominal[]) {
+      const s = swipe(from(22, UNBANKED[n]), 5)
+      expect(s).toMatchObject({ y: -D, floor: -1, status: 'play', smashed: [9], flat: ROLL_FLAT_STEPS - 1, dive: false })
+    }
+    for (const n of [5, 25] as Nominal[]) {
+      expect(swipe(from(22, UNBANKED[n]), 5)).toMatchObject({ y: 0, floor: 0, status: 'play', smashed: [], flat: ROLL_FLAT_STEPS - 1 })
+    }
+  })
+
+  it('прыжок и «лечь» в один шаг — тоже удар; «лечь» с опоры — просто лечь; катиться и приземлиться без «лечь» — пол держит', () => {
+    expect(step(from(22, 60), ['down', 'lie'], track)).toMatchObject({ floor: -1, smashed: [9] })
+    const lying = step(from(22, 60), ['lie'], track)
+    expect(lying).toMatchObject({ onGround: true, floor: 0, y: 0, flat: ROLL_FLAT_STEPS - 1 })
+    expect(run(lying, track, (k) => k.x > 32)).toMatchObject({ y: 0, floor: 0, smashed: [] })
+    for (const unbanked of [60, 150]) {
+      expect(run(from(5, unbanked), track, (k) => k.x > 60)).toMatchObject({ y: 0, floor: 0, smashed: [], status: 'play' })
+      expect(jump(from(21, unbanked))).toMatchObject({ y: 0, floor: 0, smashed: [], flat: 0 })
+    }
+  })
+
+  it('решает настоящий номинал: «Перо» тяжёлой не мешает, лёгкой не помогает', () => {
+    expect(swipe(from(21, 60, { feather: 300 }), 8)).toMatchObject({ floor: -1, y: -D })
+    expect(swipe(from(21, 20, { feather: 300 }), 8)).toMatchObject({ floor: 0, y: 0, smashed: [] })
+  })
+
+  it('«лечь» поздно, на спуске с вершины прыжка, — проламывает; прыгнула до трещины — тоже', () => {
+    let s = step(from(18, 100), ['down'], track)
+    while (s.vy > 0) s = step(s, [], track)
+    for (let k = 0; k < 8; k++) s = step(s, [], track)
+    expect(s).toMatchObject({ onGround: false, floor: 0 })
+    expect(landed(step(s, ['lie'], track))).toMatchObject({ floor: -1, y: -D, smashed: [9] })
+  })
+
+  it('удар на краю трещины: последняя десятая — проламывает и проходит под столом, за краем — нет', () => {
+    for (const steps of [0, 20_000]) {
+      const dx = speedOf({ steps, boost: 0 }) / ROLL_STEPS_PER_SECOND
+      const edge = step(from(30 - dx - 0.05, 60, { steps }), ['down', 'lie'], track)
+      expect(edge).toMatchObject({ floor: -1, status: 'play' })
+      expect(run(edge, track, (k) => k.x > 70)).toMatchObject({ status: 'play', y: 0, floor: 0 })
+      expect(step(from(30 - dx + 0.05, 60, { steps }), ['down', 'lie'], track)).toMatchObject({ floor: 0, smashed: [] })
+      expect(step(from(20 - dx - 0.05, 60, { steps }), ['down', 'lie'], track)).toMatchObject({ floor: 0, smashed: [] })
+      expect(step(from(20 - dx + 0.05, 60, { steps }), ['down', 'lie'], track)).toMatchObject({ floor: -1 })
+    }
+  })
+
+  it('пролом один раз: номер трещины — в списке снесённого один', () => {
+    const s = run(swipe(from(21, 150), 3), track, (k) => k.x > 45, (k) => (k.onGround && k.x < 40 ? ['down', 'lie'] : []))
+    expect(s).toMatchObject({ smashed: [9], status: 'play' })
+  })
+
+  it('люк: не прыгнул — упал в подвал, жизнь цела, у любого номинала; перепрыгнул — на столе; без подвала под дырой — конец', () => {
+    const hatch = trackOf(hatchAt(20, 22.5))
+    for (const unbanked of [0, 20, 60, 150]) {
+      for (const steps of [0, 20_000]) {
+        const s = run(from(15, unbanked, { steps }), hatch, (k) => k.floor === -1 && k.onGround)
+        expect(s).toMatchObject({ y: -D, status: 'play', flat: 0 })
+        expect(run(s, hatch, (k) => k.x > 70)).toMatchObject({ status: 'play', y: 0, floor: 0 })
+      }
+    }
+    expect(jump(from(19, 0), hatch)).toMatchObject({ y: 0, floor: 0 })
+    const bare = trackOf({ ...hatchAt(20, 22.5), cellar: null })
+    expect(run(from(15, 0), bare, (k) => k.x > 30)).toMatchObject({ status: 'over', cause: 'fall' })
+  })
+
+  it('щит над люком — мостиком, как над любым провалом; трещину под щитом тяжёлая проламывает', () => {
+    const hatch = trackOf(hatchAt(20, 22.5))
+    const over = run(from(15, 0, { shield: 180 }), hatch, (k) => k.x > 21)
+    expect(over).toMatchObject({ y: 0, floor: 0, bridge: true, onGround: true })
+    expect(run(over, hatch, (k) => k.x > 40)).toMatchObject({ y: 0, floor: 0, bridge: false, status: 'play' })
+    // «Лечь» в прыжке над люком — мостик держит и её
+    expect(landed(step(from(20, 150, { shield: 180 }), ['down', 'lie'], hatch), hatch)).toMatchObject({ y: 0, floor: 0, smashed: [] })
+    expect(landed(step(from(22, 60, { shield: 180 }), ['down', 'lie'], track))).toMatchObject({ y: -D, floor: -1, smashed: [9] })
+  })
+
+  it('преграды чужого этажа не задевает: низом — под кубиком стола, верхом — над кубиком подвала', () => {
+    const both = trackOf(piece({ cellar: cellarOf({ blocks: [die(42, -D)] }), blocks: [die(38)], arches: [{ id: 3, x0: 44, x1: 46, y: 0 }] }, 90))
+    expect(run(below(35), both, (k) => k.x > 41)).toMatchObject({ status: 'play', y: -D })
+    expect(run(below(35), both, (k) => k.x > 47)).toMatchObject({ status: 'over', cause: 'crash' })
+    expect(run(from(40, 0), both, (k) => k.x > 43)).toMatchObject({ status: 'play', y: 0, floor: 0 })
+    // В прыжке из подвала над столом — арка и кубик стола тоже мимо
+    const arch = trackOf(piece({ cellar: cellarOf(), arches: [{ id: 3, x0: 36, x1: 42, y: 0 }] }, 90))
+    expect(run(step(below(35), ['down'], arch), arch, (k) => k.onGround)).toMatchObject({ status: 'play', y: -D, floor: -1 })
+  })
+
+  it('разменял в подвале и выпрыгнул: «5» и «25» полным прыжком — на стол, «100» и «500» — нет; снизу стол не бьёт', () => {
+    const cashed = step(swipe(from(21, 100), 3), ['cash'], track)
+    expect(cashed).toMatchObject({ floor: -1, unbanked: 0, bank: 200 })
+    expect(jump(run(cashed, track, (k) => k.x > 32))).toMatchObject({ y: 0, floor: 0, status: 'play', onGround: true })
+    expect(([5, 25, 100, 500] as Nominal[]).map((n) => jump(below(35, UNBANKED[n])).floor)).toEqual([0, 0, -1, -1])
+    expect(jump(below(35, 60, { feather: 300 }))).toMatchObject({ y: 0, floor: 0 })
+    // Летит вниз по «лечь» — стола для неё нет
+    let s = step(below(35), ['down'], track)
+    while (s.y < 0.3) s = step(s, [], track)
+    expect(landed(step(s, ['lie'], track))).toMatchObject({ y: -D, floor: -1 })
+  })
+
+  it('выпрыгнул под преградой — упал обратно, без аварии; снесённая преграда не мешает; из-под пролома — тоже обратно', () => {
+    // Прыжок с 35 опускается к столу около 40
+    const at = jump(below(35)).x
+    const blocked = trackOf(piece({ cellar: cellarOf(), blocks: [die(at - 0.5)] }, 90))
+    expect(jump(below(35), blocked)).toMatchObject({ y: -D, floor: -1, status: 'play' })
+    expect(jump(below(35, 0, { smashed: [7] }), blocked)).toMatchObject({ y: 0, floor: 0 })
+    // Корпусом задевает — тоже мимо
+    const near = trackOf(piece({ cellar: cellarOf(), blocks: [die(at + 0.4)] }, 90))
+    expect(jump(below(35), near)).toMatchObject({ y: -D, floor: -1, status: 'play' })
+    expect(jump(below(22, 0, { smashed: [9] }))).toMatchObject({ y: -D, floor: -1 })
+  })
+
+  it('пандус выводит на стол сам; прыжок на пандусе — «100» и «500» встают на стол, жизнь цела', () => {
+    for (const steps of [0, 20_000]) {
+      for (const n of [5, 25, 100, 500] as Nominal[]) {
+        expect(run(below(40, UNBANKED[n], { steps }), track, (k) => k.x > 60)).toMatchObject({ status: 'play', y: 0, floor: 0, onGround: true })
+        for (let x = 49; x < 58; x += 0.5) {
+          const y = x < 50 ? -D : (-D * (58 - x)) / 8
+          const s = jump(below(x, UNBANKED[n], { y, steps }))
+          expect({ n, x, status: s.status }).toEqual({ n, x, status: 'play' })
+          expect(run(s, track, (k) => k.x > 70)).toMatchObject({ status: 'play', y: 0, floor: 0 })
+        }
+      }
+    }
+    expect(jump(below(56, 150, { y: (-D * 2) / 8 }))).toMatchObject({ y: 0, floor: 0 })
+  })
+
+  it('внизу «лечь» — плашмя, кубик — авария, «500» сносит стопку, щит разбивает; тумана и провала нет', () => {
+    expect(step(below(), ['lie'], track)).toMatchObject({ floor: -1, onGround: true, y: -D, flat: ROLL_FLAT_STEPS - 1 })
+    const low = trackOf(piece({ cellar: cellarOf({ blocks: [die(40, -D)] }) }, 90))
+    expect(run(below(35, 150), low, (k) => k.x > 42)).toMatchObject({ status: 'over', cause: 'crash' })
+    expect(run(below(35, 0, { shield: 180 }), low, (k) => k.x > 42)).toMatchObject({ status: 'play', smashed: [7], floor: -1 })
+    const stack: Block = { id: 8, kind: 'stack2', x0: 40, x1: 41.4, y: -D, h: 1.6, floors: 2 }
+    expect(run(below(35, 150), trackOf(piece({ cellar: cellarOf({ blocks: [stack] }) }, 90)), (k) => k.x > 42)).toMatchObject({ status: 'play', smashed: [8] })
+  })
+
+  it('мелочь — своя на каждом этаже; «Магнит» достаёт и соседний', () => {
+    const rich = trackOf(piece({ cellar: cellarOf(), coins: [{ id: 1, x: 40, y: 0.5 }, { id: 2, x: 42, y: 0.5 - D }] }, 90))
+    const past = (k: RollState) => k.x > 45
+    expect(run(from(35, 0), rich, past).taken).toEqual([1])
+    expect(run(below(35), rich, past).taken).toEqual([2])
+    expect(run(from(35, 0, { magnet: 300 }), rich, past).coins).toBe(2)
+  })
+
+  it('переигранная запись равна живому состоянию — в проломе, внизу, после размена и прыжка на стол', () => {
+    const seed = 0xce11
+    const t = makeTrack(seed, true)
+    const bot = makeBot(t, Infinity, 'down')
+    let s = startRun(seed, true)
+    const log: RollLog = []
+    const go = (events: RollEvent[]) => {
+      for (const e of events) log.push([s.steps, e])
+      s = step(s, events, t)
+      if (s.floor === -1 && s.steps % 5 === 0) expect(parseRoll(JSON.parse(JSON.stringify(toSaved(s, log))), t)?.state).toEqual(s)
+    }
+    while (s.status === 'play' && s.floor !== -1 && s.x < t.start(40)) go(bot(s))
+    expect(s).toMatchObject({ floor: -1, status: 'play' })
+    while (!s.onGround) go([])
+    go(['cash'])
+    for (let k = 0; k < 10; k++) go([])
+    go(['down'])
+    while (s.status === 'play' && !s.onGround) go([])
+    expect(s.status).toBe('play')
     expect(parseRoll(JSON.parse(JSON.stringify(toSaved(s, log))))?.state).toEqual(s)
   })
 })
@@ -932,14 +1130,14 @@ describe('уровень дня', () => {
     const s: RollState = { ...startRun(seed, true), status: 'over', cause: 'crash', bank: 340 }
     expect(rollResult(s, { day, counted: true })).toEqual({
       ...rollResult(s),
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 5' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 6' },
     })
     const plain: RollState = { ...s, bonuses: false }
     expect(rollResult(plain, { day, counted: true })).toEqual({
       walletDelta: 113,
       score: 340,
       variant: 'без бонусов #2',
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 5' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 6' },
     })
     expect(rollShareLine('20270105', 0, true)).toBe(`Потехе час · Катись, фишка · 05.01 · банк 0 · правила ${ROLL_RULES}`)
   })

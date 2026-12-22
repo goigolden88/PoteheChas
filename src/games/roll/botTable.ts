@@ -1,9 +1,11 @@
-// Бот-тест «Катись, фишка» (Р-12, Р-28, Р-29, Р-33): 50 зёрен и таблица прогона — общее для линий «стол» (bot.test.ts) и
-// «вверх» (botUp.test.ts); линии — в разных файлах, Vitest гонит файлы параллельно. В приложение не входит.
+// Бот-тест «Катись, фишка» (Р-12, Р-28, Р-29, Р-33, Р-34): 50 зёрен и таблица прогона — общее для линий «стол»
+// (bot.test.ts), «вверх» (botUp.test.ts) и «вниз» (botDown.test.ts); линии — в разных файлах, Vitest гонит файлы
+// параллельно. В приложение не входит.
 // Столбцы: секунд прожито, фишек собрано (всего и за первые 150 с), на какой секунде собраны первые 20, 60 и 150
 // (номинал «25», «100», «500», если не менять, — Р-31), находимых подобрано, туманов на пути и сколько они съели (Р-32),
-// полок на пути, на какой секунде первая и на скольких побывал (Р-33), разменов, банк, скорость в конце
-import { runBot, type BotRun } from './bot'
+// полок на пути, на какой секунде первая и на скольких побывал (Р-33), подвалов на пути, на какой секунде первый, сколько
+// раз попал в них ударом и через люк (Р-34), разменов, банк, скорость в конце
+import { runBot, type BotLine, type BotRun } from './bot'
 import { ROLL_BOT_SECONDS, ROLL_DT, ROLL_NOMINAL_FROM } from './config'
 import { speedOf } from './rules'
 import { makeTrack } from './track'
@@ -14,9 +16,10 @@ const MARKS = [ROLL_NOMINAL_FROM[25], ROLL_NOMINAL_FROM[100], ROLL_NOMINAL_FROM[
 
 export type SeedRun = { seed: number; run: BotRun }
 
-export const playSeed = (seed: number, bonuses: boolean, cashFrom: number, up: boolean): BotRun =>
-  runBot(seed, makeTrack(seed, bonuses), ROLL_BOT_SECONDS, COINS_AT, bonuses, cashFrom, up)
-export const runsOf = (bonuses: boolean, cashFrom: number, up = false): SeedRun[] => SEEDS.map((seed) => ({ seed, run: playSeed(seed, bonuses, cashFrom, up) }))
+export const playSeed = (seed: number, bonuses: boolean, cashFrom: number, line: BotLine): BotRun =>
+  runBot(seed, makeTrack(seed, bonuses), ROLL_BOT_SECONDS, COINS_AT, bonuses, cashFrom, line)
+export const runsOf = (bonuses: boolean, cashFrom: number, line: BotLine = 'table'): SeedRun[] =>
+  SEEDS.map((seed) => ({ seed, run: playSeed(seed, bonuses, cashFrom, line) }))
 
 const fixed = (x: number, d = 1) => x.toFixed(d).replace('.', ',')
 // На какой секунде собрана n-я мелкая фишка (не собрана — NaN: среднее не сойдётся, проверка упадёт)
@@ -34,6 +37,10 @@ const COLUMNS: [string, (r: BotRun) => number][] = [
   ['полок', (r) => r.shelfSteps.length],
   ['первая — на с', (r) => r.shelfSteps[0] * ROLL_DT],
   ['на полках', (r) => r.shelvesUp],
+  ['подвалов', (r) => r.cellarSteps.length],
+  ['первый — на с', (r) => r.cellarSteps[0] * ROLL_DT],
+  ['ударом', (r) => r.strikes],
+  ['люком', (r) => r.drops],
   ['разменов', (r) => r.state.cashOuts],
   ['банк', (r) => r.state.bank],
   ['скорость', (r) => speedOf(r.state)],
@@ -55,6 +62,6 @@ export function botTable(title: string, runs: SeedRun[], more: [string, SeedRun[
     ...runs.map(({ seed, run }) => row([String(seed), ...COLUMNS.map(([, f]) => fixed(f(run)).replace(/,0$/, '')), run.state.status === 'play' ? 'жив' : String(run.state.cause)])),
     averages('среднее', runs),
     ...more.map(([name, of]) => averages(name, of)),
-    `Первый туман — на ${span(runs, (r) => r.fogSteps[0] * ROLL_DT)}-й секунде, первая полка — на ${span(runs, (r) => r.shelfSteps[0] * ROLL_DT)}-й; полок за забег — ${span(runs, (r) => r.shelfSteps.length)}`,
+    `Первый туман — на ${span(runs, (r) => r.fogSteps[0] * ROLL_DT)}-й секунде, первая полка — на ${span(runs, (r) => r.shelfSteps[0] * ROLL_DT)}-й; полок за забег — ${span(runs, (r) => r.shelfSteps.length)}; первый подвал — на ${span(runs, (r) => r.cellarSteps[0] * ROLL_DT)}-й, за забег — ${span(runs, (r) => r.cellarSteps.length)}, туманов — ${span(runs, (r) => r.fogSteps.length)}`,
   ].join('\n')
 }

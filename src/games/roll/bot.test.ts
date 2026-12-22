@@ -5,9 +5,9 @@ import type { BotRun } from './bot'
 import { baseSpeed, replay } from './rules'
 
 // Бот-тест, линия «стол» (Р-12, Р-28, Р-29): 50 зёрен, бот играет ROLL_BOT_SECONDS игрового времени — без бонусов и с
-// бонусами (находимые на трассе, бот их подбирает, если по пути, но ничего не покупает); на полки сам не стремится.
-// Таблица (botTable.ts) — в выводе теста: npm test -- roll/bot --reporter=default; под средним — средние осторожного
-// бота (меняет с ROLL_BOT_CASH_EARLY). Линия «вверх» — botUp.test.ts
+// бонусами (находимые на трассе, бот их подбирает, если по пути, но ничего не покупает); на полки и в подвал сам не
+// стремится. Таблица (botTable.ts) — в выводе теста: npm test -- roll/bot --reporter=default; под средним — средние
+// осторожного бота (меняет с ROLL_BOT_CASH_EARLY). Линии «вверх» — botUp.test.ts, «вниз» — botDown.test.ts
 const MODES = [false, true]
 const RUNS = new Map(MODES.map((bonuses) => [bonuses, runsOf(bonuses, ROLL_BOT_CASH)]))
 // Осторожный — только с бонусами (как по умолчанию у человека): прогон дорогой
@@ -44,13 +44,24 @@ for (const bonuses of MODES) {
       expect(at60).toBeLessThanOrEqual(42)
     })
 
-    it('полки (Р-33): начало первой — на 12–20-й секунде, за забег — 17–20', () => {
+    it('развилки: первая полка — на 12–20-й секунде (Р-33), полок и подвалов за забег — 17–20, в среднем тех и других — по 8–11 (Р-34)', () => {
       for (const { run } of runs) {
         expect(run.shelfSteps[0] * ROLL_DT).toBeGreaterThanOrEqual(12)
         expect(run.shelfSteps[0] * ROLL_DT).toBeLessThanOrEqual(20)
-        expect(run.shelfSteps.length).toBeGreaterThanOrEqual(17)
-        expect(run.shelfSteps.length).toBeLessThanOrEqual(20)
+        expect(run.shelfSteps.length + run.cellarSteps.length).toBeGreaterThanOrEqual(17)
+        expect(run.shelfSteps.length + run.cellarSteps.length).toBeLessThanOrEqual(20)
       }
+      for (const f of [(r: BotRun) => r.shelfSteps.length, (r: BotRun) => r.cellarSteps.length]) {
+        expect(avg(f)).toBeGreaterThanOrEqual(8)
+        expect(avg(f)).toBeLessThanOrEqual(11)
+      }
+    })
+
+    it('туманов за забег — в среднем 6–9 (Р-32, Р-34); в подвал — только через люк', () => {
+      expect(avg((r) => r.fogSteps.length)).toBeGreaterThanOrEqual(6)
+      expect(avg((r) => r.fogSteps.length)).toBeLessThanOrEqual(9)
+      expect(avg((r) => r.drops)).toBeGreaterThan(1)
+      expect(avg((r) => r.strikes)).toBeLessThan(0.5)
     })
 
     it('туманы попадаются на каждом зерне и съедают; кто меняет раньше — теряет меньше (Р-32)', () => {
@@ -72,7 +83,7 @@ for (const bonuses of MODES) {
     it('то же зерно и тот же журнал — тот же итог; переигранная запись = живое состояние', () => {
       for (const { seed, run } of runs.slice(0, 5)) {
         expect(replay(seed, run.state.steps, run.log, bonuses)).toEqual(run.state)
-        const fresh = playSeed(seed, bonuses, ROLL_BOT_CASH, false)
+        const fresh = playSeed(seed, bonuses, ROLL_BOT_CASH, 'table')
         expect(fresh.state).toEqual(run.state)
         expect(fresh.log).toEqual(run.log)
       }

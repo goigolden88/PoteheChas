@@ -3258,11 +3258,11 @@ function findRollSave(
   bonuses: boolean,
   what: string,
   pick: (state: RollState, log: RollLog, track: ReturnType<RollGame['makeTrack']>) => RollSave | null,
-  up = false, // линия бота «вверх» (Р-33): запрыгивает на полки, меняет с ROLL_BOT_CASH_UP
+  line: import('../src/games/roll/bot.ts').BotLine = 'table', // «вверх» (Р-33) меняет с ROLL_BOT_CASH_UP, «вниз» (Р-34) — как «стол»
 ): RollSave {
   for (let seed = ROLL_SAVE_SEED; seed < ROLL_SAVE_SEED + ROLL_SAVE_SEEDS; seed++) {
     const track = g.makeTrack(seed, bonuses)
-    const run = g.runBot(seed, track, ROLL_SAVE_SECONDS, ROLL_SAVE_SECONDS, bonuses, up ? ROLL_BOT_CASH_UP : ROLL_BOT_CASH, up)
+    const run = g.runBot(seed, track, ROLL_SAVE_SECONDS, ROLL_SAVE_SECONDS, bonuses, line === 'up' ? ROLL_BOT_CASH_UP : ROLL_BOT_CASH, line)
     let s = g.startRun(seed, bonuses)
     let k = 0
     while (s.steps < run.state.steps && s.status === 'play') {
@@ -3294,7 +3294,8 @@ function rollToFog(g: RollGame, s: RollState, track: ReturnType<RollGame['makeTr
 // «100»: ahead — туман ещё не в кадре, знак «%»; enter — вот-вот въедет, без нажатий жива ещё 2,5 с; inside — в тумане,
 // часть съедена, впереди в тумане стоит преграда. Полка (Р-33), всё на пределе скорости и с номиналом «25»: shelf — полка
 // впереди, без горки; over — фишка на полке над туманом; hill — впереди полка с горкой; drop — на полке, спрыгнуть
-// безопасно ещё полсекунды
+// безопасно ещё полсекунды. Подвал (Р-34), фишка тяжёлая: crack и hatch — трещина и люк впереди, cellar — внизу, впереди
+// преграды обоих этажей, exit — на пандусе (всё на пределе скорости); strike — у самой трещины, проломить можно ещё полсекунды
 type RollSaves = {
   game: RollGame
   paused: RollSave
@@ -3306,6 +3307,11 @@ type RollSaves = {
   over: RollSave
   hill: RollSave
   drop: RollSave
+  crack: RollSave
+  hatch: RollSave
+  cellar: RollSave
+  exit: RollSave
+  strike: RollSave
 }
 let rollSavesOnce: Promise<RollSaves> | null = null
 function rollSaves(): Promise<RollSaves> {
@@ -3356,7 +3362,7 @@ function rollSaves(): Promise<RollSaves> {
           if (!shelf || !light(state) || lx < shelf.x0 - 7 || lx > shelf.x0 - 5) return null
           return ground.some((g) => g.y1 > 0) === withHill ? { saved: game.toSaved(state, log), state } : null
         },
-        true,
+        'up',
       )
     const shelf = before('забег перед полкой', false)
     const hill = before('забег перед полкой с горкой', true)
@@ -3368,7 +3374,7 @@ function rollSaves(): Promise<RollSaves> {
         const { fog, lx } = near(state, track)
         return state.floor === 1 && fog && light(state) && lx > fog.x0 + 2 && lx < fog.x1 - 5 ? { saved: game.toSaved(state, log), state } : null
       },
-      true,
+      'up',
     )
     const drop = findRollSave(
       game,
@@ -3389,9 +3395,70 @@ function rollSaves(): Promise<RollSaves> {
         }
         return { saved: game.toSaved(state, log), state }
       },
-      true,
+      'up',
     )
-    const saves = { paused, shield, ahead, enter, inside, shelf, over, hill, drop }
+    // Подвал (Р-34): тяжёлая на пределе скорости
+    const heavy = (state: RollState) => game.speedOf(state) > ROLL_SPEED_MAX - 0.2 && state.unbanked >= 60
+    const entry = (what: string, hatch: boolean) =>
+      findRollSave(
+        game,
+        true,
+        what,
+        (state, log, track) => {
+          const { cellar, lx } = near(state, track)
+          if (!cellar || cellar.entry.hatch !== hatch || !heavy(state) || state.y !== 0) return null
+          return lx > cellar.entry.x0 - 4 && lx < cellar.entry.x0 - 2 ? { saved: game.toSaved(state, log), state } : null
+        },
+        'down',
+      )
+    const crack = entry('забег перед трещиной', false)
+    const hatch = entry('забег перед люком', true)
+    const cellar = findRollSave(
+      game,
+      true,
+      'забег в подвале под преградой стола',
+      (state, log, track) => {
+        const { cellar: at, blocks, lx } = near(state, track)
+        if (state.floor !== -1 || !at || at.entry.hatch || !heavy(state)) return null
+        const seen = (b: { x0: number; x1: number }) => b.x0 > lx + 1.5 && b.x1 < lx + 13.5
+        return at.blocks.some(seen) && blocks.some(seen) ? { saved: game.toSaved(state, log), state } : null
+      },
+      'down',
+    )
+    const exit = findRollSave(
+      game,
+      true,
+      'забег на пандусе',
+      (state, log, track) => {
+        const { cellar: at, lx } = near(state, track)
+        return state.floor === -1 && at && heavy(state) && lx > at.ramp + 1 && lx < at.ramp + 3 ? { saved: game.toSaved(state, log), state } : null
+      },
+      'down',
+    )
+    const strike = findRollSave(
+      game,
+      true,
+      'забег у трещины, которую можно проломить',
+      (state, log, track) => {
+        const { cellar: at, lx } = near(state, track)
+        if (!at || at.entry.hatch || state.floor !== 0 || state.unbanked < 60 || lx > at.entry.x0 + 1 || lx < at.entry.x0 - 3) return null
+        let s = state
+        for (let k = 0; k < 40; k++) {
+          s = game.step(s, [], track)
+          if (s.x - track.start(track.indexAt(s.x)) < at.entry.x0) continue
+          // Клавишами (пробел и сразу ↓) и свайпом (прыжок, через несколько шагов — «лечь»)
+          const key = game.step(s, ['down', 'lie', 'up'], track)
+          let swipe = game.step(s, ['down'], track)
+          for (let j = 0; j < 8; j++) swipe = game.step(swipe, [], track)
+          swipe = game.step(swipe, ['lie'], track)
+          for (let j = 0; j < 20; j++) swipe = game.step(swipe, [], track)
+          for (const next of [key, swipe]) if (next.floor !== -1 || rollIdle(game, next, track, 60) < 60) return null
+        }
+        return { saved: game.toSaved(state, log), state }
+      },
+      'down',
+    )
+    const saves = { paused, shield, ahead, enter, inside, shelf, over, hill, drop, crack, hatch, cellar, exit, strike }
     for (const [name, { state }] of Object.entries(saves)) {
       console.log(`«Катись, фишка», запись ${name}: зерно ${state.seed}, шагов ${state.steps}, банк ${state.bank}, несданное ${state.unbanked}, съедено ${state.eaten}`)
     }
@@ -3695,6 +3762,76 @@ async function rollDrop(d: Device): Promise<void> {
   }
 }
 
+// Подвал (Р-34) на холсте: пустота под столом и стол над ней нарисованы; мелочь, полосы фишки и кромка трещины отличимы от
+// пустоты (от 3 : 1); crack — видны ещё и доски трещины
+async function rollCellarSeen(d: Device, crack: boolean): Promise<void> {
+  const r = await d.eval<{ cellar: number; table: number; boards: number; contrast: [string, number][] }>(`(() => {
+    const css = getComputedStyle(document.documentElement)
+    // Сборка сокращает #ffffff до #fff
+    const long = (hex) => (hex.length === 4 ? '#' + [...hex.slice(1)].map((v) => v + v).join('') : hex)
+    const rgb = (name) => { const hex = long(css.getPropertyValue(name).trim()); return [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)) }
+    const lum = (c) => c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+    const cv = document.querySelector('canvas.roll-canvas')
+    const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data
+    const count = (want) => { let n = 0; for (let i = 0; i < px.length; i += 4) if (want.every((v, k) => px[i + k] === v)) n++; return n / cv.width }
+    const names = ['--roll-coin', '--roll-chip-stripe', '--roll-crack-edge']
+    return { cellar: count(rgb('--roll-cellar')), table: count(rgb('--roll-table')), boards: count(rgb('--roll-crack')), contrast: names.map((n) => [n, ratio(rgb(n), rgb('--roll-cellar'))]) }
+  })()`)
+  if (r.cellar < 5 || r.table < 15) throw new Error(`подвал или стол не нарисованы: точек на ширину холста — ${r.cellar.toFixed(1)} и ${r.table.toFixed(1)}`)
+  if (crack && r.boards < 0.5) throw new Error(`доски трещины не нарисованы: ${r.boards.toFixed(2)} точки на ширину холста`)
+  for (const [name, k] of r.contrast) if (k < 3) throw new Error(`${name} сливается с пустотой подвала: контраст ${k.toFixed(2)}`)
+}
+
+// Трещина впереди, люк впереди, фишка в подвале и на пандусе — на пределе скорости; на телефоне — ещё снимки 320 и 360 px
+async function rollCellar(d: Device, theme: Theme): Promise<void> {
+  const { crack, hatch, cellar, exit } = await rollSaves()
+  for (const [name, save] of [['17-treshchina', crack], ['18-lyuk', hatch], ['19-v-podvale', cellar], ['21-pandus', exit]] as const) {
+    await rollOpenSave(d, save)
+    await rollFits(d)
+    for (const width of d.size.width < 600 ? [NARROW, 360] : []) {
+      await d.setWidth(width)
+      await d.shot(`${theme}-roll-${name}-${width}`, false)
+      await rollCellarSeen(d, save === crack)
+    }
+    await d.setWidth()
+    await d.shot(`${theme}-roll-${name}`)
+    await rollCellarSeen(d, save === crack)
+    await rollLeave(d)
+  }
+}
+
+// Проломить трещину вживую: пробел и сразу ↓, свайп вниз по холсту — трещина в снесённом, фишка в подвале
+async function rollStrike(d: Device): Promise<void> {
+  const { game, strike } = await rollSaves()
+  for (const how of ['пробел и ↓', 'свайп']) {
+    await rollOpenSave(d, strike)
+    await d.click('Продолжить')
+    await waitTrue(d, `[...document.querySelectorAll('button.roll-cash')].some((b) => !b.disabled)`, 'забег идёт')
+    // До трещины — сколько не доехала при записи, и ещё чуть
+    const track = game.makeTrack(strike.state.seed, true)
+    const i = track.indexAt(strike.state.x)
+    const wait = Math.max(0, track.start(i) + track.piece(i).cellar!.entry.x0 - strike.state.x) / game.speedOf(strike.state)
+    await sleep(wait * 1000)
+    if (how === 'свайп') await d.swipeDown('canvas.roll-canvas', 60)
+    else {
+      await d.eval(`for (const [type, code] of [['keydown', 'Space'], ['keydown', 'ArrowDown'], ['keyup', 'Space']]) window.dispatchEvent(new KeyboardEvent(type, { code, cancelable: true }))`)
+    }
+    await sleep(450)
+    await d.click('Пауза')
+    await d.waitText('Забег на паузе')
+    const record = await getRecord<{ state: RollSave['saved'] } | null>(d, 'game:roll')
+    const parsed = game.parseRoll(record?.state)
+    const events = parsed?.log.slice(strike.saved.events.length).map(([, e]) => e)
+    if (!parsed || !events?.includes('down') || !events.includes('lie')) throw new Error(`${how}: нажатия ${JSON.stringify(events)}`)
+    if (parsed.state.floor !== -1 || !parsed.state.smashed.includes(track.piece(i).cellar!.entry.id)) {
+      throw new Error(`${how}: пол не проломлен — этаж ${parsed.state.floor}, высота ${parsed.state.y}, место ${parsed.state.x - track.start(i)}`)
+    }
+    if (how === 'свайп') await d.shot('night-roll-20-prolom')
+    await rollLeave(d)
+  }
+}
+
 // Окна замера «видно без прокрутки» (Р-32): три телефона и ноутбук; у широкого устройства — только своё
 const ROLL_WINDOWS: [number, number][] = [
   [320, 568],
@@ -3763,7 +3900,7 @@ async function rollWindows(d: Device): Promise<void> {
 // «Катись, фишка»: главная (плитка есть, «скоро» нет) → экран до забега → запись незаконченного забега — пауза
 // (счётчики, строка паузы) → «Продолжить» — отсчёт → без нажатий до аварии — «Забег окончен», кошелёк вырос на
 // треть банка, рекорд; туман (Р-32) — знак «%», «−N», итог, въезд вживую без прыжка экрана; «Полка» (Р-33) — впереди, над
-// туманом, с горкой; спрыгнуть вживую; счётчики, холст и кнопки
+// туманом, с горкой; спрыгнуть вживую; «Подвал» (Р-34) — трещина, люк, внизу; проломить вживую; счётчики, холст и кнопки
 // без прокрутки на четырёх окнах; «Уменьшить движение» — отсчёт без анимации; запись прежних правил — сброс; пауза в трёх
 // гаммах; замер на 320, 360 и своей ширине
 async function roll(cdp: Cdp, size: Size): Promise<void> {
@@ -3890,6 +4027,10 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
     await rollShelf(d, 'night')
     await rollDrop(d)
   })
+  await screen('Катись, фишка — «Подвал»', size, async () => {
+    await rollCellar(d, 'night')
+    await rollStrike(d)
+  })
   await screen('Катись, фишка — видно без прокрутки', size, async () => {
     await rollWindows(d)
   })
@@ -3934,6 +4075,7 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
       await rollFog(d, id)
       await rollLeave(d)
       await rollShelf(d, id)
+      await rollCellar(d, id)
     })
   }
 }
@@ -4112,7 +4254,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'roll',
     about:
-      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; туман «Инфляция» — знак «%» до него, фишка в нём с «−N» (и при «Уменьшить движение»), «Съела инфляция: N» в итоге; «Полка» на пределе скорости — впереди, фишка на ней над туманом, с горкой под началом (и на 320 и 360), спрыгнуть клавишей ↓ и свайпом; счётчики, холст и кнопки без прокрутки на 320×568, 360×640, 390×844 и 1366×768; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
+      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; туман «Инфляция» — знак «%» до него, фишка в нём с «−N» (и при «Уменьшить движение»), «Съела инфляция: N» в итоге; «Полка» на пределе скорости — впереди, фишка на ней над туманом, с горкой под началом (и на 320 и 360), спрыгнуть клавишей ↓ и свайпом; «Подвал» на пределе скорости — трещина, люк, фишка внизу и на пандусе (и на 320 и 360), проломить пробелом и ↓ и свайпом; счётчики, холст и кнопки без прокрутки на 320×568, 360×640, 390×844 и 1366×768; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
     run: roll,
   },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { seeded } from '../../random'
-import { ROLL_BLOCKS, ROLL_CANVAS_ASPECT, ROLL_JUMP_HEIGHT, ROLL_LEVELS, ROLL_REACT_SECONDS, ROLL_SHELF, ROLL_SPEED_MAX, ROLL_SPEED_START, ROLL_VIEW_HERO, ROLL_VIEW_MIN } from './config'
+import { ROLL_BLOCKS, ROLL_CANVAS_ASPECT, ROLL_CELLAR,ROLL_JUMP_HEIGHT, ROLL_LEVELS, ROLL_REACT_SECONDS, ROLL_SHELF, ROLL_SPEED_MAX, ROLL_SPEED_START, ROLL_VIEW_HERO, ROLL_VIEW_MIN } from './config'
 import { startRun } from './rules'
 import { makePiece, makeTrack, trackFrom } from './track'
-import { cameraFor, fogWarning, groundAt, heroPose, LOOP_R, loopPath, screenX, screenY, spanFor, type Camera, type Focus } from './view'
+import { cameraFor, floorAt, fogWarning, groundAt, heroPose, LOOP_R, loopPath, screenX, screenY, spanFor, type Camera, type Focus } from './view'
 
 // Самая широкая и самая высокая преграда на столе (в диаметрах)
 const BLOCK_W = Math.max(...Object.values(ROLL_BLOCKS).map((b) => b.w)) / 10
@@ -87,6 +87,48 @@ describe('камера «Катись, фишка»', () => {
         }
       }
     }
+  })
+
+  describe('подвал (Р-34)', () => {
+    const track = makeTrack(7)
+    const start = track.start(12)
+    const cellar = track.piece(12).cellar!
+    const D = ROLL_CELLAR.h / 10
+
+    it('«стол» для камеры: на столе — уровень 0 и над трещиной, в подвале — его пол, на пандусе — пандус', () => {
+      const at = (lx: number, floor: 0 | -1) => floorAt(track, { x: start + lx, floor })
+      expect([cellar.entry.x0 - 2, cellar.entry.x0 + 1, cellar.ramp + 4].map((lx) => at(lx, 0))).toEqual([0, 0, 0])
+      expect([cellar.entry.x0 + 1, cellar.ramp - 1].map((lx) => at(lx, -1))).toEqual([-D, -D])
+      expect(at(cellar.ramp + 4, -1)).toBeCloseTo(-D / 2, 9)
+      // Люк — дыра в столе: пока фишка на столе, камера не ныряет
+      const hatched = trackFrom((i) => makePiece(i, seeded(i + 1), ROLL_LEVELS[3], 'cellar', false, true))
+      expect(floorAt(hatched, { x: hatched.piece(0).cellar!.entry.x0 + 1, floor: 0 })).toBe(0)
+    })
+
+    it('со стола пол подвала виден и так; внизу прыжок кадр не качает, перекрытие над головой — в кадре', () => {
+      for (const speed of [ROLL_SPEED_START, ROLL_SPEED_MAX]) {
+        for (const width of [288, 328, 358, 608]) {
+          const height = width * ROLL_CANVAS_ASPECT
+          const table = cameraFor(onTable(speed), width, height, null, 0)
+          expect(inside(table, 40, 41, -D, 0)).toBe(true)
+          const low: Focus = { x: 40, y: -D, top: 1 - D, ground: -D, speed }
+          const down = cameraFor(low, width, height, null, 0)
+          for (const up of [0, ROLL_JUMP_HEIGHT]) {
+            const c = cameraFor({ ...low, y: up - D, top: up - D + 1 }, width, height, down, 1 / 60)
+            expect(c.bottom).toBeCloseTo(down.bottom, 9)
+            // Перекрытие и преграды на нём, пол и сама фишка
+            expect(inside(c, 39.5, 40.5, -D, Math.max(BLOCK_H, up - D + 1))).toBe(true)
+          }
+        }
+      }
+    })
+
+    it('начало трещины видно не меньше чем за секунду', () => {
+      for (const speed of [ROLL_SPEED_START, ROLL_SPEED_MAX]) {
+        const c = cameraFor(onTable(speed, start + cellar.entry.x0 - speed), 288, 288 * ROLL_CANVAS_ASPECT, null, 0)
+        expect(screenX(c, start + cellar.entry.x0 + 1)).toBeLessThanOrEqual(c.width)
+      }
+    })
   })
 })
 

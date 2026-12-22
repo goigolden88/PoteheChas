@@ -14,7 +14,7 @@ import {
   ROLL_VIEW_ZOOM,
   ROLL_REACT_SECONDS,
 } from './config'
-import { heightOf, speedOf, type RollState } from './rules'
+import { cellarFloor, heightOf, speedOf, type RollState } from './rules'
 import type { Piece, Track } from './track'
 
 // Кадр: левый край и низ (в диаметрах), ширина кадра span (диаметров), px на диаметр; холст — width × height px
@@ -61,6 +61,15 @@ export function groundAt(track: Track, x: number): number | null {
     if (lx >= g.x0 && lx < g.x1) return g.pit ? null : g.y0 + ((g.y1 - g.y0) * (lx - g.x0)) / (g.x1 - g.x0)
   }
   return 0
+}
+
+// «Стол» для камеры: под фишкой в подвале (Р-34) — его пол (на пандусе — пандус), иначе — стол; над провалом, люком и
+// проломленной трещиной и под полкой — тоже уровень стола: на нём и в прыжке кадр не двигается
+export function floorAt(track: Track, s: Pick<RollState, 'x' | 'floor'>): number {
+  const i = track.indexAt(s.x)
+  const { cellar } = track.piece(i)
+  if (s.floor === -1 && cellar) return cellarFloor(cellar, s.x - track.start(i))
+  return groundAt(track, s.x) ?? 0
 }
 
 // Предупреждение о тумане (Р-32): знак «%» у правого края кадра — до ближайшего тумана впереди осталось не больше

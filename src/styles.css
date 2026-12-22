@@ -131,6 +131,10 @@
   /* «Полка» (Р-33): доска с кронштейнами и её верхняя кромка */
   --roll-shelf: #b9773f;
   --roll-shelf-edge: #f0d0a4;
+  /* «Подвал» (Р-34): пустота под столом, доски трещины и их кромка */
+  --roll-cellar: #33283f;
+  --roll-crack: #c98a4b;
+  --roll-crack-edge: #ffe2b0;
   --roll-badge: #233045;
   --on-roll-badge: #eceef3;
   color-scheme: dark;
@@ -248,6 +252,9 @@
   --roll-fog-edge: #be98ff;
   --roll-shelf: #b5602c;
   --roll-shelf-edge: #f6cfa8;
+  --roll-cellar: #3a2420;
+  --roll-crack: #d07a3c;
+  --roll-crack-edge: #ffe0bd;
   --roll-fog-sign: #6f35d6;
   --on-roll-fog-sign: #ffffff;
   --roll-loss: #cbb0ff;
@@ -362,6 +369,9 @@
   --roll-fog-edge: #8b52e0;
   --roll-shelf: #a4551f;
   --roll-shelf-edge: #4a230d;
+  --roll-cellar: #46505e;
+  --roll-crack: #d98f45;
+  --roll-crack-edge: #ffe6bf;
   --roll-fog-sign: #5e27c2;
   --on-roll-fog-sign: #ffffff;
   --roll-loss: #5e27c2;

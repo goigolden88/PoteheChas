@@ -4,11 +4,15 @@
 // открытии экрана (readPalette), цвета номиналов — одинаковые во всех гаммах. Бонусы (Р-29): сияние «Щита» вокруг
 // фишки, мостик над провалом, значки находимых — «Магнит» подковой, «Двойной прыжок» двумя стрелками вверх. Туман
 // «Инфляция» (Р-32): лиловая полоса с «%» и знак «%» у правого края перед ним. «Полка» (Р-33) — тонкая доска на
-// кронштейнах над столом.
+// кронштейнах над столом. «Подвал» (Р-34) — тёмная пустота под столом с полом и пандусом; вход — тонкие доски с изломом
+// (проломленные — дыра с обломками) или открытый люк.
 import {
   ROLL_ARCH,
   ROLL_BLOCKS,
+  ROLL_CELLAR,
+  ROLL_CELLAR_ROOF,
   ROLL_COIN_SIZE,
+  ROLL_CRACK_BOARD,
   ROLL_DT,
   ROLL_FIND_SIZE,
   ROLL_FLAT_HEIGHT,
@@ -26,7 +30,7 @@ import {
   type Nominal,
 } from './config'
 import { nominalOf, speedOf, type RollState } from './rules'
-import type { Block, Piece, Track } from './track'
+import type { Block, Cellar, Piece, Track } from './track'
 import { fogWarning, heroPose, loopPath, LOOP_R, screenX, screenY, type Camera } from './view'
 
 export type Palette = {
@@ -64,6 +68,9 @@ export type Palette = {
   onFogSign: string
   shelf: string
   shelfEdge: string
+  cellar: string
+  crack: string
+  crackEdge: string
 }
 
 // Переменные гаммы → палитра; нет переменной — запасной цвет (холст не остаётся пустым)
@@ -110,6 +117,9 @@ export function readPalette(el: Element = document.documentElement): Palette {
     onFogSign: v('--on-roll-fog-sign', '#ffffff'),
     shelf: v('--roll-shelf', '#b9773f'),
     shelfEdge: v('--roll-shelf-edge', '#f0d0a4'),
+    cellar: v('--roll-cellar', '#2a2233'),
+    crack: v('--roll-crack', '#c98a4b'),
+    crackEdge: v('--roll-crack-edge', '#ffe2b0'),
   }
 }
 
@@ -477,6 +487,116 @@ export function drawShelf(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: numbe
   ctx.fillRect(sx, top, w, Math.max(2, Math.round(c.scale * 0.08)))
 }
 
+// ─── «Подвал» (Р-34) ─────────────────────────────────────────────────────────────────────────────
+
+// Ломаная по точкам мира
+function path(ctx: Ctx, c: Camera, points: readonly (readonly [number, number])[]): void {
+  ctx.beginPath()
+  points.forEach(([x, y], k) => (k ? ctx.lineTo(screenX(c, x), screenY(c, y)) : ctx.moveTo(screenX(c, x), screenY(c, y))))
+}
+
+// Трещина x0…x1: доски тоньше стола, через одну просели; посреди каждой — излом зубцом сквозь всю доску и вниз от неё
+export function drawCrack(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: number): void {
+  const n = Math.max(2, Math.round(x1 - x0))
+  const w = (x1 - x0) / n
+  const edge = Math.max(2, c.scale * 0.08)
+  for (let k = 0; k < n; k++) {
+    const a = x0 + k * w
+    const mid = a + w * (k % 2 ? 0.4 : 0.6)
+    const sag = k % 2 ? 0.1 : 0.05
+    const top: [number, number][] = [
+      [a + 0.04, 0],
+      [mid, -sag],
+      [a + w - 0.04, 0],
+    ]
+    path(ctx, c, [...top, [a + w - 0.04, -ROLL_CRACK_BOARD], [mid, -ROLL_CRACK_BOARD - sag], [a + 0.04, -ROLL_CRACK_BOARD]])
+    ctx.closePath()
+    ctx.fillStyle = p.crack
+    ctx.fill()
+    path(ctx, c, top)
+    ctx.strokeStyle = p.crackEdge
+    ctx.lineWidth = edge
+    ctx.stroke()
+    path(ctx, c, [
+      [mid - 0.07, 0.03],
+      [mid + 0.07, -0.1],
+      [mid - 0.05, -0.2],
+      [mid + 0.05, -ROLL_CRACK_BOARD - sag - 0.02],
+    ])
+    ctx.strokeStyle = p.cellar
+    ctx.lineWidth = Math.max(1.5, c.scale * 0.07)
+    ctx.stroke()
+  }
+}
+
+// Проломленная трещина: обломки досок торчат по краям дыры и лежат на полу подвала floor
+function drawBroken(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: number, floor: number): void {
+  ctx.fillStyle = p.crack
+  const shard = (points: [number, number][]) => {
+    path(ctx, c, points)
+    ctx.closePath()
+    ctx.fill()
+  }
+  for (const [x, side] of [
+    [x0, 1],
+    [x1, -1],
+  ]) {
+    shard([
+      [x, 0],
+      [x + side * 0.55, -0.12],
+      [x + side * 0.35, -0.2],
+      [x + side * 0.7, -0.42],
+      [x, -ROLL_CRACK_BOARD],
+    ])
+  }
+  const n = Math.max(2, Math.round((x1 - x0) / 2))
+  for (let k = 0; k < n; k++) {
+    const x = x0 + ((x1 - x0) * (k + 0.5)) / n
+    const tilt = k % 2 ? 0.16 : -0.16
+    shard([
+      [x - 0.4, floor + 0.08 + Math.max(0, tilt)],
+      [x + 0.4, floor + 0.08 + Math.max(0, -tilt)],
+      [x + 0.4, floor + Math.max(0, -tilt)],
+      [x - 0.4, floor + Math.max(0, tilt)],
+    ])
+  }
+}
+
+// Подвал со сдвигом start поверх уже нарисованного стола: пустота до пола и пандуса, над ней — стол толщиной
+// ROLL_CELLAR_ROOF; вход — трещина, пролом или люк (крышка висит внутрь)
+export function drawCellar(ctx: Ctx, c: Camera, p: Palette, start: number, cellar: Cellar, broken: boolean): void {
+  const { entry, y } = cellar
+  const [x0, x1, ramp] = [start + cellar.x0, start + cellar.x1, start + cellar.ramp]
+  const [e0, e1] = [start + entry.x0, start + entry.x1]
+  const edge = Math.max(2, c.scale * 0.07)
+  path(ctx, c, [[x0, 0], [x1, 0], [ramp, y], [x0, y]])
+  ctx.closePath()
+  ctx.fillStyle = p.cellar
+  ctx.fill()
+  path(ctx, c, [[x0, y], [ramp, y], [x1, 0]])
+  ctx.strokeStyle = p.tableEdge
+  ctx.lineWidth = edge
+  ctx.stroke()
+  for (const [a, b] of [
+    [x0, e0],
+    [e1, x1],
+  ]) {
+    const [tx, ty, tw, th] = box(c, a, b, -ROLL_CELLAR_ROOF, 0)
+    ctx.fillStyle = p.table
+    ctx.fillRect(tx, ty, tw, th)
+    ctx.fillStyle = p.tableEdge
+    ctx.fillRect(tx, ty, tw, edge)
+  }
+  if (entry.hatch) {
+    const [lx, ly, lw, lh] = box(c, e0, e0 + 0.16, -(e1 - e0) * 0.75, 0)
+    ctx.fillStyle = p.crack
+    ctx.fillRect(lx, ly, lw, lh)
+    ctx.fillStyle = p.crackEdge
+    for (const x of [e0, e1]) ctx.fillRect(screenX(c, x) - edge, screenY(c, 0), edge * 2, c.scale * ROLL_CELLAR_ROOF)
+  } else if (broken) drawBroken(ctx, c, p, e0, e1, y)
+  else drawCrack(ctx, c, p, e0, e1)
+}
+
 // ─── Трасса ──────────────────────────────────────────────────────────────────────────────────────
 
 // Кусок земли выше стола: горка и трамплин — дерево, ступени — стопки карт
@@ -509,15 +629,16 @@ function bridgeReach(s: RollState): number | null {
   return s.bridge ? s.x : null
 }
 
-// Кусок трассы со сдвигом start: стол, рельеф, провалы (под щитом — с мостиком), туман (за преградами — их видно),
-// полка, петля, преграды, мелкие фишки, находимые бонусы
+// Кусок трассы со сдвигом start: стол, рельеф, провалы (под щитом — с мостиком), подвал, туман (за преградами — их
+// видно), полка, петля, преграды, мелкие фишки, находимые бонусы
 function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number, s: RollState, drift: number): void {
   const floor = c.bottom - 1
   const reach = bridgeReach(s)
+  const { shelf, cellar } = piece
   for (const g of piece.ground) {
     const x0 = start + g.x0
     const x1 = start + g.x1
-    if (g.pit) {
+    if (g.pit && !cellar) {
       const [px, py, pw, ph] = box(c, x0, x1, floor, 0)
       ctx.fillStyle = p.pit
       ctx.fillRect(px, py, pw, ph)
@@ -534,8 +655,13 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
       ctx.fillRect(tx - 0.5, ty, tw + 1, Math.max(2, c.scale * 0.07))
     }
   }
+  if (cellar) {
+    const { entry } = cellar
+    const broken = s.smashed.includes(entry.id)
+    drawCellar(ctx, c, p, start, cellar, broken)
+    if ((entry.hatch || broken) && reach !== null && start + entry.x0 <= reach) drawBridge(ctx, c, p, start + entry.x0, start + entry.x1)
+  }
   // Под полкой туман ей по кромку: видно, что наверху его нет
-  const { shelf } = piece
   if (piece.fog) drawFog(ctx, c, p, start + piece.fog.x0, start + piece.fog.x1, shelf ? shelf.y - ROLL_SHELF_BOARD : ROLL_FOG_HEIGHT, drift)
   if (shelf) drawShelf(ctx, c, p, start + shelf.x0, start + shelf.x1, shelf.y)
   if (piece.loop) {
@@ -546,7 +672,7 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
     ctx.arc(screenX(c, cx), screenY(c, 0.5 + LOOP_R), (LOOP_R + 0.62) * c.scale, 0, Math.PI * 2)
     ctx.stroke()
   }
-  for (const b of piece.blocks) {
+  for (const b of cellar ? [...piece.blocks, ...cellar.blocks] : piece.blocks) {
     if (s.smashed.includes(b.id)) continue
     drawBlock(ctx, c, p, { ...b, x0: start + b.x0, x1: start + b.x1 })
   }
@@ -602,6 +728,14 @@ export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: Roll
   if (s.shield > 0) drawShieldGlow(ctx, cx, bottom - (pose.flat ? ROLL_FLAT_HEIGHT * c.scale : size) / 2, ROLL_SHIELD_GLOW * c.scale, p, s.shield)
   if (pose.flat) drawFlatChip(ctx, cx, bottom, size, ROLL_FLAT_HEIGHT * c.scale, p.chip[n], p)
   else drawChip(ctx, cx, bottom - size / 2, size / 2, p.chip[n], p, pose.angle, String(n))
+  if (s.floor === -1) {
+    // В подвале темно, а «100» — чёрная: светлый ободок по краю фишки
+    const h = pose.flat ? ROLL_FLAT_HEIGHT * c.scale : size
+    rrect(ctx, cx - size / 2, bottom - h, size, h, h / 2)
+    ctx.strokeStyle = p.chipStripe
+    ctx.lineWidth = Math.max(1.5, c.scale * 0.06)
+    ctx.stroke()
+  }
 }
 
 // ─── Образцы для правил (help.tsx) ───────────────────────────────────────────────────────────────
@@ -618,6 +752,8 @@ export type Sample =
   | { kind: 'find'; find: FindKind }
   | { kind: 'fog' }
   | { kind: 'shelf' }
+  | { kind: 'crack' }
+  | { kind: 'hatch' }
 
 // Образец на маленьком холсте w × h px: кусок стола и предмет посередине, тем же видом, что в игре
 export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: Sample): void {
@@ -681,6 +817,17 @@ export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: S
     drawShelf(ctx, fit, p, fit.left + 0.5, -fit.left + 1, y)
     const r = (ROLL_HERO_SIZE[5] * zoom) / 2
     drawChip(ctx, w / 2, screenY(fit, y) - r, r, p.chip[5], p, 0, '5')
+  } else if (sample.kind === 'crack' || sample.kind === 'hatch') {
+    // Вход в подвал и пол внизу: размеры — как на трассе, трещина короче
+    const deep = ROLL_CELLAR.h / 10
+    const zoom = h / (deep + 1.2)
+    const fit: Camera = { ...c, scale: zoom, bottom: -deep - 0.5, left: -w / zoom / 2, span: w / zoom }
+    const [tx, ty, tw, th] = box(fit, fit.left, fit.left + fit.span, -deep - 1, 0)
+    ctx.fillStyle = p.table
+    ctx.fillRect(tx, ty, tw, th)
+    const half = sample.kind === 'hatch' ? ROLL_CELLAR.hatchMin / 20 : fit.span * 0.32
+    const far = fit.span
+    drawCellar(ctx, fit, p, 0, { x0: -far, x1: far + 1, y: -deep, ramp: far, entry: { id: 0, x0: -half, x1: half, hatch: sample.kind === 'hatch' }, blocks: [] }, false)
   } else {
     // Размеры — как на трассе (в десятых — в диаметры)
     const b = ROLL_BLOCKS[sample.kind]
