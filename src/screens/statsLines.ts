@@ -10,6 +10,7 @@ import {
 } from '../config'
 import { dayNet, firstDay, lastDays, type Days } from '../days'
 import { RED_NUMBERS } from '../games/roulette/rules'
+import { rollVariantLabel } from '../games/roll/records'
 import { parseStats, PLAIN_VARIANT, type Stats } from '../games/stats'
 import { formatClock, TIME_VARIANT, variantLabel } from '../games/treasure/rules'
 import type { GameKind } from '../games/types'
@@ -35,13 +36,17 @@ function totalPart(total: number): Part {
 
 // Азартная: «Партий: 12 · итог: −350 · лучший выигрыш: 500»; с рекордом серии — ещё « · лучшая серия: 7».
 // Приносящая: «Партий: N», ниже — рекорд по каждому варианту («на ходы · 9×9 — 11»; без варианта — «рекорд — 11»).
-// «Кладоискатель» (Р-23): вариант нынешних правил — без метки правил, прежних — с пометкой «(прежние правила)»
+// «Кладоискатель» (Р-23) и «Катись, фишка» (Р-31): вариант нынешних правил — без метки правил, прежних — с пометкой
+// «(прежние правила)» (VARIANT_LABEL)
 // Ниже — подробные строки (Р-25), если в записи есть общий счёт counts, и последней — «Подробно — с ДД.ММ»
 export function gameStatsLines(game: { kind: GameKind; id?: string }, record: unknown): Line[] {
   const stats = parseStats(record)
   if (stats.played === 0) return [[{ text: NOT_PLAYED }]]
   return [...baseLines(game, stats), ...detailLines(game.id, stats)]
 }
+
+// Игры с меткой правил в ключе рекорда: ключ → подпись; у прочих ключ показывается как есть
+const VARIANT_LABEL: Record<string, (key: string) => string> = { treasure: variantLabel, roll: rollVariantLabel }
 
 // Прежние строки игры: партии, итог, лучший выигрыш, рекорды
 function baseLines(game: { kind: GameKind; id?: string }, stats: Stats): Line[] {
@@ -61,7 +66,7 @@ function baseLines(game: { kind: GameKind; id?: string }, stats: Stats): Line[] 
     .sort(([a], [b]) => a.localeCompare(b, 'ru'))
     .map(([variant, score]): Line => {
       const shown = variant.startsWith(TIME_VARIANT) ? formatClock(score) : formatScore(score)
-      const name = variant === PLAIN_VARIANT ? 'рекорд' : game.id === 'treasure' ? variantLabel(variant) : variant
+      const name = variant === PLAIN_VARIANT ? 'рекорд' : (VARIANT_LABEL[game.id ?? '']?.(variant) ?? variant)
       return [{ text: `${name} — ${shown}` }]
     })
   return [[{ text: played }], ...records]

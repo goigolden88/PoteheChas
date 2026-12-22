@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { daySeed } from '../../random'
+import { recordGame } from '../stats'
 import {
   ROLL_BLOCKS,
   ROLL_FEATHER_SECONDS,
@@ -12,11 +13,11 @@ import {
   ROLL_SPEED_MAX,
   ROLL_SPEED_START,
   ROLL_STEPS_PER_SECOND,
-  ROLL_VARIANT_PLAIN,
   type BlockKind,
   type Nominal,
 } from './config'
 import { makeBot, runBot } from './bot'
+import { rollVariant, rollVariantLabel } from './records'
 import {
   ROLL_FEATHER_STEPS,
   ROLL_FLAT_STEPS,
@@ -170,11 +171,11 @@ describe('преграды', () => {
     expect(s.flat).toBe(ROLL_FLAT_STEPS - 1)
   })
 
-  it('провал — конец: несданное сгорело, walletDelta = банк', () => {
+  it('провал — конец: несданное сгорело, в кошелёк — треть банка, в рекорд — банк целиком', () => {
     const track = trackOf(piece({ ground: [{ x0: 0, x1: 10, y0: 0, y1: 0, pit: false }, { x0: 10, x1: 13, y0: 0, y1: 0, pit: true }, { x0: 13, x1: 60, y0: 0, y1: 0, pit: false }] }))
     const s = run({ ...startRun(1), unbanked: 30, bank: 40 }, track, (s) => s.x > 15)
     expect(s).toMatchObject({ status: 'over', cause: 'fall', unbanked: 0, burned: 30, bank: 40 })
-    expect(rollResult(s)).toEqual({ walletDelta: 40, score: 40, variant: ROLL_VARIANT_PLAIN })
+    expect(rollResult(s)).toEqual({ walletDelta: 13, score: 40, variant: 'без бонусов #2' })
     // Перепрыгнул — жив
     const jumped = run(startRun(1), track, (s) => s.x > 15, (s) => (s.x > 9.6 && s.x < 9.75 ? ['down'] : []))
     expect(jumped.status).toBe('play')
@@ -183,7 +184,7 @@ describe('преграды', () => {
   it('«Закончить забег» — тот же итог, что авария', () => {
     const s = abandon({ ...startRun(1), unbanked: 12, bank: 99 })
     expect(s).toMatchObject({ status: 'over', cause: 'quit', unbanked: 0, burned: 12 })
-    expect(rollResult(s)).toEqual({ walletDelta: 99, score: 99, variant: 'без бонусов' })
+    expect(rollResult(s)).toEqual({ walletDelta: 33, score: 99, variant: 'без бонусов #2' })
     expect(step(s, ['down'], flatTrack)).toBe(s)
   })
 })
@@ -289,57 +290,42 @@ describe('запись забега', () => {
       { ...good, events: [[1, 'jump']] }, // незнакомое
       { ...good, events: [[1]] },
       { rules: ROLL_RULES, seed, steps: 3000, events: [], bonuses: false }, // без нажатий разбился раньше
-      { ...good, bonuses: undefined }, // версия 2 без поля бонусов
+      { ...good, bonuses: undefined }, // без поля бонусов
       { ...good, bonuses: 'да' },
-      { ...good, rules: 1, events: [[1, 'shield']] }, // покупка в записи до бонусов
     ]
-    for (const v of bad) expect(parseRoll(v)).toBeNull()
+    for (const v of bad) {
+      expect(parseRoll(v)).toBeNull()
+      expect(staleRoll(v)).toBe(false) // испорчена или новее — просто нет забега, без строки о прежних правилах
+    }
   })
 
-  it('без версии или версии 0 — признак «сброшен»; версия 1 — не сброшена', () => {
+  it('версии 1 и 2, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
+    expect(ROLL_RULES).toBe(3)
     const good = toSaved(live.state, live.log)
-    expect(staleRoll({ ...good, rules: 0 })).toBe(true)
-    expect(staleRoll({ seed: 1, steps: 1, events: [] })).toBe(true)
-    expect(parseRoll({ ...good, rules: 0 })).toBeNull()
-    expect(staleRoll({ ...good, rules: 1 })).toBe(false)
-    expect(staleRoll({ ...good, rules: ROLL_RULES + 1 })).toBe(false)
+    // Запись версии 1 — без bonuses (до Р-29), версии 2 — с ним; журнал и по новой трассе годный — всё равно сброс
+    const { bonuses: _, ...v1 } = { ...good, rules: 1 }
+    const day = '20261221'
+    const old: unknown[] = [
+      v1,
+      { ...good, rules: 1 },
+      { ...good, rules: 2 },
+      { rules: 2, seed: dailySeed(day), steps: 0, events: [], bonuses: true, daily: { day, counted: true } },
+      { ...good, rules: 0 },
+      { seed: 1, steps: 1, events: [] },
+    ]
+    for (const v of old) {
+      expect(parseRoll(v)).toBeNull()
+      expect(staleRoll(v)).toBe(true)
+    }
     expect(staleRoll(null)).toBe(false)
+    expect(staleRoll({ ...good, rules: 'x' })).toBe(false)
   })
 
   it('пустой забег — годная запись', () => {
     expect(parseRoll({ rules: ROLL_RULES, seed: 1, steps: 0, events: [], bonuses: true })?.state).toEqual(startRun(1, true))
   })
 
-  // Запись версии 1 из снимков (scripts/shots.ts, ROLL_SAVED): зерно 777, журнал бота за 8110 шагов — до бонусов
-  // переигрывалась в несданное 22 и банк 168
-  const V1 = {
-    rules: 1,
-    seed: 777,
-    steps: 8110,
-    events: [
-      [433, 'down'], [444, 'up'], [1978, 'down'], [1989, 'up'], [2098, 'lie'], [2226, 'down'], [2237, 'up'], [2321, 'down'], [2332, 'up'],
-      [2962, 'down'], [2973, 'up'], [3054, 'down'], [3065, 'up'], [3238, 'down'], [3249, 'up'], [3341, 'down'], [3352, 'up'], [3416, 'down'],
-      [3427, 'up'], [3673, 'lie'], [3753, 'down'], [3764, 'up'], [4015, 'down'], [4026, 'up'], [4085, 'down'], [4096, 'up'], [4212, 'down'],
-      [4223, 'up'], [4291, 'down'], [4302, 'up'], [4388, 'down'], [4399, 'up'], [4461, 'down'], [4472, 'up'], [4532, 'down'], [4543, 'up'],
-      [5199, 'down'], [5210, 'up'], [5292, 'down'], [5303, 'up'], [5377, 'down'], [5388, 'up'], [5439, 'down'], [5450, 'up'], [5849, 'down'],
-      [5860, 'up'], [5913, 'down'], [5924, 'up'], [6271, 'down'], [6282, 'up'], [6575, 'down'], [6586, 'up'], [6740, 'down'], [6751, 'up'],
-      [6759, 'cash'], [6759, 'down'], [6770, 'up'], [6855, 'down'], [6866, 'up'], [6925, 'down'], [6936, 'up'], [7114, 'down'], [7125, 'up'],
-      [7185, 'down'], [7196, 'up'], [7391, 'down'], [7402, 'up'], [7467, 'lie'], [7529, 'down'], [7540, 'up'], [7597, 'down'], [7608, 'up'],
-      [7995, 'down'], [8006, 'up'],
-    ],
-  }
-
-  it('запись версии 1 (до бонусов) — тот же забег, вариант «без бонусов»; поле bonuses в ней не читается', () => {
-    const parsed = parseRoll(V1)
-    expect(parsed?.state).toMatchObject({ status: 'play', steps: 8110, unbanked: 22, bank: 168, bonuses: false, shield: 0, finds: 0 })
-    expect(parseRoll({ ...V1, bonuses: true })?.state).toEqual(parsed?.state)
-    expect(parsed && rollResult(parsed.state).variant).toBe('без бонусов')
-    // Доигрывается дальше и пишется уже нынешней версией
-    expect(parsed && toSaved(parsed.state, parsed.log)).toMatchObject({ rules: ROLL_RULES, seed: 777, steps: 8110, bonuses: false })
-    expect(parsed && step(parsed.state, [], makeTrack(777)).status).toBe('play')
-  })
-
-  it('запись версии 2 с покупками — то же состояние, что вживую', () => {
+  it('запись с покупками — то же состояние, что вживую', () => {
     const seed = 0xbeef
     const track = makeTrack(seed, true)
     const bot = makeBot(track)
@@ -363,7 +349,7 @@ describe('запись забега', () => {
     const saved = JSON.parse(JSON.stringify(toSaved(s, log)))
     expect(saved.bonuses).toBe(true)
     expect(parseRoll(saved)?.state).toEqual(s)
-    expect(rollResult(s).variant).toBe('с бонусами')
+    expect(rollResult(s).variant).toBe('с бонусами #2')
   })
 })
 
@@ -469,13 +455,13 @@ describe('бонусы', () => {
     })
 
     it('кончился посреди провала — мостик дотягивается до края', () => {
-      // Щит на 3 с со старта (x 1, скорость ≈ 6) кончается около x 19 — посреди провала 15…25
-      const track = trackOf(piece({ ground: pitAt(15, 25) }))
+      // Щит на 3 с со старта (x 1, скорость ≈ 8) кончается около x 25 — посреди провала 20…30
+      const track = trackOf(piece({ ground: pitAt(20, 30) }))
       const mid = run(shielded(), track, (s) => s.shield === 0)
-      expect(mid.x).toBeGreaterThan(15)
-      expect(mid.x).toBeLessThan(25)
+      expect(mid.x).toBeGreaterThan(20)
+      expect(mid.x).toBeLessThan(30)
       expect(mid).toMatchObject({ status: 'play', y: 0, bridge: true })
-      expect(run(mid, track, (s) => s.x > 27)).toMatchObject({ status: 'play', y: 0, bridge: false })
+      expect(run(mid, track, (s) => s.x > 32)).toMatchObject({ status: 'play', y: 0, bridge: false })
     })
 
     it('купленный в падении — мостик подхватывает', () => {
@@ -561,10 +547,25 @@ describe('бонусы', () => {
     })
   })
 
-  it('вариант рекорда — по настройке забега', () => {
-    expect(rollResult(startRun(1, true)).variant).toBe('с бонусами')
-    expect(rollResult(startRun(1, false)).variant).toBe('без бонусов')
-    expect(rollResult(startRun(1)).variant).toBe('без бонусов')
+  it('вариант рекорда — по настройке забега, с меткой правил рекордов', () => {
+    expect(rollResult(startRun(1, true)).variant).toBe('с бонусами #2')
+    expect(rollResult(startRun(1, false)).variant).toBe('без бонусов #2')
+    expect(rollResult(startRun(1)).variant).toBe('без бонусов #2')
+  })
+
+  it('подпись варианта (Р-31): нынешний — без метки, прежний — с пометкой', () => {
+    expect([rollVariant(true), rollVariant(false)].map(rollVariantLabel)).toEqual(['с бонусами', 'без бонусов'])
+    expect(rollVariantLabel('с бонусами')).toBe('с бонусами (прежние правила)')
+    expect(rollVariantLabel('без бонусов')).toBe('без бонусов (прежние правила)')
+    expect(rollVariantLabel('с бонусами #1')).toBe('с бонусами (прежние правила)')
+  })
+
+  it('первый забег по новым правилам — рекорд, даже если прежний был больше; прежняя запись цела (Р-31)', () => {
+    const before = { played: 7, best: { 'с бонусами': 900, 'без бонусов': 229 } }
+    const s: RollState = { ...startRun(1, true), status: 'over', cause: 'crash', bank: 120 }
+    const after = recordGame(before, { kind: 'earn', better: 'more' }, 0, rollResult(s), '20261223')
+    expect(after.played).toBe(8)
+    expect(after.best).toEqual({ 'с бонусами': 900, 'без бонусов': 229, 'с бонусами #2': 120 })
   })
 })
 
@@ -630,16 +631,16 @@ describe('уровень дня', () => {
     const s: RollState = { ...startRun(seed, true), status: 'over', cause: 'crash', bank: 340 }
     expect(rollResult(s, { day, counted: true })).toEqual({
       ...rollResult(s),
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 3' },
     })
     const plain: RollState = { ...s, bonuses: false }
     expect(rollResult(plain, { day, counted: true })).toEqual({
-      walletDelta: 340,
+      walletDelta: 113,
       score: 340,
-      variant: ROLL_VARIANT_PLAIN,
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов' },
+      variant: 'без бонусов #2',
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 3' },
     })
-    expect(rollShareLine('20270105', 0, true)).toBe('Потехе час · Катись, фишка · 05.01 · банк 0')
+    expect(rollShareLine('20270105', 0, true)).toBe(`Потехе час · Катись, фишка · 05.01 · банк 0 · правила ${ROLL_RULES}`)
   })
 
   it('повтор — без фишек, рекорда и зачёта', () => {

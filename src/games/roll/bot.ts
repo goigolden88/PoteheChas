@@ -1,8 +1,9 @@
 // «Катись, фишка» (Р-28): простой игрок для бот-теста (02-Архитектура, «Игры с движением»). Смотрит вперёд по трассе
 // тем же шагом step: если без нажатий впереди авария — прыгает с полным удержанием (в миг, после которого больше
 // разбега до следующей преграды), под аркой ложится; не выходит на нынешнем номинале — меняет. Несданного
-// ROLL_BOT_CASH и больше — меняет сразу, когда катится по опоре. Бонусов не покупает (Р-29).
-import { ROLL_BOT_CASH, ROLL_BOT_LOOK, ROLL_BOT_SETTLE, ROLL_DT, ROLL_GRAVITY } from './config'
+// ROLL_BOT_CASH и больше — меняет, когда катится по опоре и после размена жив ещё ROLL_BOT_CASH_STEPS шагов (Р-31).
+// Бонусов не покупает (Р-29).
+import { ROLL_BOT_CASH, ROLL_BOT_CASH_STEPS, ROLL_BOT_LOOK, ROLL_BOT_SETTLE, ROLL_DT, ROLL_GRAVITY } from './config'
 import { ROLL_HOLD_STEPS, jumpSpeed, nominalOf, speedOf, step, startRun, type RollEvent, type RollLog, type RollState } from './rules'
 import type { Track } from './track'
 
@@ -47,7 +48,7 @@ export function makeBot(track: Track): Bot {
       releaseAt = -1
     }
     if (s.status !== 'play') return out
-    if (s.unbanked >= ROLL_BOT_CASH && s.onGround) {
+    if (s.unbanked >= ROLL_BOT_CASH && s.onGround && simulate(s, track, { now: ['cash'], delay: 0 }, ROLL_BOT_CASH_STEPS).status === 'play') {
       safeUntil = -1
       danger = null
       return [...out, 'cash']
@@ -81,8 +82,9 @@ export function makeBot(track: Track): Bot {
   }
 }
 
-// Итог бота на зерне: прожито, собрано, разменов, банк, скорость в конце, журнал нажатий
-export type BotRun = { state: RollState; log: RollLog; seconds: number; coinsAt: number }
+// Итог бота на зерне: прожито, собрано, разменов, банк, скорость в конце, журнал нажатий; coinSteps — на каком шаге
+// собрана каждая мелкая фишка по порядку (coinSteps[19] — двадцатая)
+export type BotRun = { state: RollState; log: RollLog; seconds: number; coinsAt: number; coinSteps: number[] }
 
 // Бот играет seconds игрового времени (или до аварии); coinsAt — собрано за первые atSeconds; bonuses — забег с
 // бонусами (трасса — с находимыми; бот их подбирает, если по пути, но ничего не покупает)
@@ -93,11 +95,13 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
   const total = Math.round(seconds / ROLL_DT)
   const at = Math.round(atSeconds / ROLL_DT)
   let coinsAt = 0
+  const coinSteps: number[] = []
   for (let i = 0; i < total && s.status === 'play'; i++) {
     const events = bot(s)
     for (const e of events) log.push([s.steps, e])
     s = step(s, events, track)
     if (s.steps <= at) coinsAt = s.coins
+    while (coinSteps.length < s.coins) coinSteps.push(s.steps)
   }
-  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt }
+  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps }
 }
