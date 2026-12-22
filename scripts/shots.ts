@@ -16,8 +16,11 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { build, preview } from 'vite'
 import { ANIM_COIN_TOSS, ANIM_ZERO_BURSTS, ANIM_ZERO_SPARKS, FEEDBACK_URL } from '../src/config.ts'
+import { rateWords, ROLL_BANK_RATE, rollReward } from '../src/games/rewards.ts'
+import { ROLL_CASH_RATE, ROLL_PRICE, ROLL_RULES, ROLL_STEPS_PER_SECOND } from '../src/games/roll/config.ts'
 import { daySeed } from '../src/random.ts'
 import { hourglassIcon } from './icons.ts'
 
@@ -422,7 +425,8 @@ function dayKey(back: number): string {
 const dayShown = (day: string) => `${day.slice(6, 8)}.${day.slice(4, 6)}`
 const PCT = ' %' // доля на экране: «48 %» с неразрывным пробелом (statsLines.ts, percent)
 
-// Записи для «Статистики» подробно (Р-25): кошелёк с refilled, дни за 10 дней, stats:<id> с counts всех четырёх игр
+// Записи для «Статистики» подробно (Р-25): кошелёк с refilled, дни за 10 дней, stats:<id> с counts четырёх игр;
+// «Катись, фишка» — рекорды прежних правил и нынешних рядом (Р-31)
 function detailedRecords(): Record<string, unknown> {
   const first = dayKey(9)
   const days: Record<string, { net: number; end: number }> = {}
@@ -474,6 +478,7 @@ function detailedRecords(): Record<string, unknown> {
       counted: 10,
       since: dayKey(3),
     },
+    'stats:roll': { played: 12, best: { 'с бонусами': 340, 'без бонусов': 229, 'с бонусами #2': 640 } },
     'stats:coin': {
       played: 30,
       total: -50,
@@ -508,6 +513,9 @@ const detailedLines = (): [string, string][] => [
   ['Кладоискатель', 'на время · 9×9 · 3 клада · мины мало — рекорд 2:00 · в среднем 2:16'],
   ['Кладоискатель', 'на ходы · 9×9 · 3 клада · мины мало — рекорд 11 · в среднем 14'],
   ['Кладоискатель', `Подробно — с ${dayShown(dayKey(3))}`],
+  ['Катись, фишка', 'без бонусов (прежние правила) — 229'],
+  ['Катись, фишка', 'с бонусами (прежние правила) — 340'],
+  ['Катись, фишка', 'с бонусами — 640'],
   ['Монетка', 'Орлов: 120 · решек: 118 · рёбер: 0'],
   ['Монетка', 'Рекорд лесенки: 7'],
   ['Монетка', `Подробно — с ${dayShown(dayKey(1))}`],
@@ -2632,8 +2640,8 @@ async function rollQuit(d: Device): Promise<number> {
 
 // «Катись, фишка» дня (#48): до забега «Уровень дня» над «Начать» → забег дня с подписью «Уровень дня · ДД.ММ»
 // (запись забега: зерно дня, daily в зачёт; бонусы — по галочке) → «Закончить забег»: зачёт в daily:roll:<сегодня>
-// строкой «… · банк N», «Поделиться» рядом с «Ещё забег» → «Уровень дня ✓» и «Поделиться» в трёх гаммах → запись дня
-// putRecord (« · без бонусов») — её строка → повтор: подпись, запись без зачёта, кошелёк и зачёт прежние
+// строкой «… · банк N · правила N», «Поделиться» рядом с «Ещё забег» → «Уровень дня ✓» и «Поделиться» в трёх гаммах →
+// запись дня putRecord (« · без бонусов», до Р-31 — без номера правил) — её строка как есть → повтор: подпись, запись без зачёта, кошелёк и зачёт прежние
 async function dailyRoll(d: Device, size: Size, today: string): Promise<void> {
   const head = `Уровень дня · ${dayShown(today)}`
   const open = async () => {
@@ -2677,7 +2685,7 @@ async function dailyRoll(d: Device, size: Size, today: string): Promise<void> {
     await d.waitText('Поделиться')
     const daily = await getRecord<DailyRecord>(d, `daily:roll:${today}`)
     line = daily?.line ?? ''
-    if (!daily || !Number.isInteger(daily.at) || line !== `Потехе час · Катись, фишка · ${dayShown(today)} · банк ${bank}`) throw new Error(`зачёт дня: ${JSON.stringify(daily)}, банк ${bank}`)
+    if (!daily || !Number.isInteger(daily.at) || line !== `Потехе час · Катись, фишка · ${dayShown(today)} · банк ${bank} · правила ${ROLL_RULES}`) throw new Error(`зачёт дня: ${JSON.stringify(daily)}, банк ${bank}`)
     // «Поделиться» — рядом с «Ещё забег», в одном ряду
     const row = await d.eval<string[]>(`(() => {
       const share = [...document.querySelectorAll('.roll-card button')].find((b) => b.innerText.trim() === 'Поделиться')
@@ -2685,7 +2693,7 @@ async function dailyRoll(d: Device, size: Size, today: string): Promise<void> {
     })()`)
     if (JSON.stringify(row) !== JSON.stringify(['Ещё забег', 'Поделиться'])) throw new Error(`ряд «Поделиться»: ${JSON.stringify(row)}`)
     const now = (await getRecord<{ balance: number } | null>(d, 'wallet'))?.balance
-    if (now !== balance + bank) throw new Error(`кошелёк ${balance} → ${now}, банк ${bank}`)
+    if (now !== balance + rollReward(bank)) throw new Error(`кошелёк ${balance} → ${now}, банк ${bank}`)
     if ((await getRecord<DailyRoll>(d, 'game:roll')) !== null) throw new Error('после итога осталась запись забега')
     await d.measure()
     await d.shot('night-49-den-katis-itog')
@@ -3161,44 +3169,125 @@ async function trBonusesOk(d: Device): Promise<void> {
 
 // ─── «Катись, фишка» (Р-09) ───────────────────────────────────────────────────
 
-// Незаконченный забег (запись 'game:roll', формат — 02-Архитектура, «Модель»): зерно 777, журнал нажатий бота за
-// 8110 шагов (≈ 2 мин 15 с). Переигрыванием — несданное 22 (номинал 25, ×1,5) и банк 168; без нажатий дальше
-// фишка врезается через ≈ 2,8 с
-const ROLL_SAVED = {
-  rules: 1,
-  seed: 777,
-  steps: 8110,
-  events: [
-    [433, 'down'], [444, 'up'], [1978, 'down'], [1989, 'up'], [2098, 'lie'], [2226, 'down'], [2237, 'up'], [2321, 'down'], [2332, 'up'],
-    [2962, 'down'], [2973, 'up'], [3054, 'down'], [3065, 'up'], [3238, 'down'], [3249, 'up'], [3341, 'down'], [3352, 'up'], [3416, 'down'],
-    [3427, 'up'], [3673, 'lie'], [3753, 'down'], [3764, 'up'], [4015, 'down'], [4026, 'up'], [4085, 'down'], [4096, 'up'], [4212, 'down'],
-    [4223, 'up'], [4291, 'down'], [4302, 'up'], [4388, 'down'], [4399, 'up'], [4461, 'down'], [4472, 'up'], [4532, 'down'], [4543, 'up'],
-    [5199, 'down'], [5210, 'up'], [5292, 'down'], [5303, 'up'], [5377, 'down'], [5388, 'up'], [5439, 'down'], [5450, 'up'], [5849, 'down'],
-    [5860, 'up'], [5913, 'down'], [5924, 'up'], [6271, 'down'], [6282, 'up'], [6575, 'down'], [6586, 'up'], [6740, 'down'], [6751, 'up'],
-    [6759, 'cash'], [6759, 'down'], [6770, 'up'], [6855, 'down'], [6866, 'up'], [6925, 'down'], [6936, 'up'], [7114, 'down'], [7125, 'up'],
-    [7185, 'down'], [7196, 'up'], [7391, 'down'], [7402, 'up'], [7467, 'lie'], [7529, 'down'], [7540, 'up'], [7597, 'down'], [7608, 'up'],
-    [7995, 'down'], [8006, 'up'],
-  ],
-}
-const ROLL_BANK = 168
-const ROLL_UNBANKED = 22
-const ROLL_PAUSE = `Забег на паузе · банк ${ROLL_BANK} · несданное ${ROLL_UNBANKED}`
-const ROLL_COUNTERS = `Несданное: ${ROLL_UNBANKED} · номинал 25 · ×1,5`
+// Незаконченные забеги (запись 'game:roll', формат — 02-Архитектура, «Модель») — от бота на нынешних правилах: журналы
+// нажатий здесь не зашиты, после смены трассы или шага сценарий сам находит годные (Р-31). Ожидаемые банк,
+// несданное, номинал и остаток щита — из состояния правил
+type RollGame = typeof import('../src/games/roll/bot.ts') &
+  typeof import('../src/games/roll/records.ts') &
+  typeof import('../src/games/roll/rules.ts') &
+  typeof import('../src/games/roll/track.ts')
+type RollState = import('../src/games/roll/rules.ts').RollState
+type RollLog = import('../src/games/roll/rules.ts').RollLog
+type RollSave = { saved: import('../src/games/roll/rules.ts').SavedRoll; state: RollState }
 
-// Забег с бонусами (Р-29, запись версии 2): зерно 777, журнал бота за 3782 шага, на шаге 3762 куплен «Щит».
-// Переигрыванием — несданное 26 (после щита), банк 0, щита осталось 160 шагов (≈ 3 с), подобран «Двойной прыжок»
-const ROLL_SHIELD_SAVED = {
-  rules: 2,
-  seed: 777,
-  steps: 3782,
-  events: [
-    [433, 'down'], [444, 'up'], [1978, 'down'], [1989, 'up'], [2098, 'lie'], [2226, 'down'], [2237, 'up'], [2321, 'down'], [2332, 'up'],
-    [2963, 'down'], [2974, 'up'], [3055, 'down'], [3066, 'up'], [3240, 'down'], [3251, 'up'], [3343, 'down'], [3354, 'up'], [3418, 'down'],
-    [3429, 'up'], [3674, 'lie'], [3755, 'down'], [3762, 'shield'], [3766, 'up'],
-  ],
-  bonuses: true,
+const ROLL_SAVE_SEED = 777 // с какого зерна искать
+const ROLL_SAVE_SEEDS = 60 // сколько зёрен перебрать
+const ROLL_SAVE_SECONDS = 150 // сколько играет бот
+// Пауза из записи: без нажатий авария — не раньше и не позже стольких шагов
+const ROLL_CRASH_FROM = 1.5 * ROLL_STEPS_PER_SECOND
+const ROLL_CRASH_TO = 6 * ROLL_STEPS_PER_SECOND
+// Щит из записи: куплен столько шагов назад; без нажатий жива не меньше — успеть замер, снимок и «Паузу»
+const ROLL_SHIELD_AGO = 20
+const ROLL_SHIELD_ALIVE = 6 * ROLL_STEPS_PER_SECOND
+
+// Правила и бот игры для Node: модули игры импортируют соседей без расширения, поэтому — сборкой Vite (SSR) во
+// временную папку
+async function loadRollGame(): Promise<RollGame> {
+  const dir = await mkdtemp(join(tmpdir(), 'potehe-roll-'))
+  const names = ['bot', 'records', 'rules', 'track']
+  try {
+    await build({
+      configFile: false,
+      publicDir: false,
+      logLevel: 'warn',
+      build: {
+        ssr: true,
+        outDir: dir,
+        emptyOutDir: true,
+        rollupOptions: {
+          input: Object.fromEntries(names.map((name) => [name, join(process.cwd(), 'src', 'games', 'roll', `${name}.ts`)])),
+          output: { entryFileNames: '[name].mjs', chunkFileNames: 'chunk-[name]-[hash].mjs' },
+        },
+      },
+    })
+    const modules = await Promise.all(names.map((name) => import(pathToFileURL(join(dir, `${name}.mjs`)).href)))
+    return Object.assign({}, ...modules) as RollGame
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 }
-const ROLL_SHIELD_PAUSE = 'Забег на паузе · банк 0 · несданное 26'
+
+// Сколько шагов фишка проживёт без нажатий (не больше limit)
+function rollIdle(g: RollGame, state: RollState, track: ReturnType<RollGame['makeTrack']>, limit: number): number {
+  let s = state
+  let k = 0
+  while (k < limit && s.status === 'play') {
+    s = g.step(s, [], track)
+    k++
+  }
+  return s.status === 'play' ? limit : k
+}
+
+// Первый годный миг забега бота: зёрна по порядку, шаги по порядку; фишка катится по опоре, палец отпущен.
+// pick — запись из состояния и журнала до него или null (не годится)
+function findRollSave(
+  g: RollGame,
+  bonuses: boolean,
+  what: string,
+  pick: (state: RollState, log: RollLog, track: ReturnType<RollGame['makeTrack']>) => RollSave | null,
+): RollSave {
+  for (let seed = ROLL_SAVE_SEED; seed < ROLL_SAVE_SEED + ROLL_SAVE_SEEDS; seed++) {
+    const track = g.makeTrack(seed, bonuses)
+    const run = g.runBot(seed, track, ROLL_SAVE_SECONDS, ROLL_SAVE_SECONDS, bonuses)
+    let s = g.startRun(seed, bonuses)
+    let k = 0
+    while (s.steps < run.state.steps && s.status === 'play') {
+      const from = k
+      while (k < run.log.length && run.log[k][0] === s.steps) k++
+      s = g.step(s, run.log.slice(from, k).map(([, e]) => e), track)
+      if (s.status !== 'play' || !s.onGround || s.holding || s.flat > 0) continue
+      const found = pick(s, run.log.slice(0, k), track)
+      if (!found) continue
+      if (JSON.stringify(g.parseRoll(found.saved)?.state) !== JSON.stringify(found.state)) throw new Error(`${what}: запись не переигрывается в то же состояние`)
+      return found
+    }
+  }
+  throw new Error(`${what}: у бота нет такого мига на ${ROLL_SAVE_SEEDS} зёрнах — поправьте условия поиска в scripts/shots.ts`)
+}
+
+// Обе записи: paused — без бонусов, есть банк (в кошелёк придёт хоть одна фишка), номинал не «5», без нажатий скоро
+// авария; shield — с бонусами, куплен «Щит», есть заряд двойного прыжка и на «Перо» хватает
+type RollSaves = { game: RollGame; paused: RollSave; shield: RollSave }
+let rollSavesOnce: Promise<RollSaves> | null = null
+function rollSaves(): Promise<RollSaves> {
+  rollSavesOnce ??= loadRollGame().then((game) => {
+    const paused = findRollSave(game, false, 'забег на паузе', (state, log, track) => {
+      if (rollReward(state.bank) < 1 || game.nominalOf(state.unbanked) === 5) return null
+      const idle = rollIdle(game, state, track, ROLL_CRASH_TO + 1)
+      return idle >= ROLL_CRASH_FROM && idle <= ROLL_CRASH_TO ? { saved: game.toSaved(state, log), state } : null
+    })
+    const shield = findRollSave(game, true, 'забег с щитом', (before, log, track) => {
+      if (before.double < 1 || before.feather > 0 || before.magnet > 0 || !game.canBuy(before, 'shield')) return null
+      if (game.nominalOf(before.unbanked - ROLL_PRICE.shield) === 5) return null
+      let state = game.step(before, ['shield'], track)
+      for (let k = 1; k < ROLL_SHIELD_AGO; k++) state = game.step(state, [], track)
+      if (!game.canBuy(state, 'feather') || rollIdle(game, state, track, ROLL_SHIELD_ALIVE) < ROLL_SHIELD_ALIVE) return null
+      return { saved: game.toSaved(state, [...log, [before.steps, 'shield']]), state }
+    })
+    for (const [name, { state }] of Object.entries({ paused, shield })) {
+      console.log(`«Катись, фишка», запись ${name}: зерно ${state.seed}, шагов ${state.steps}, банк ${state.bank}, несданное ${state.unbanked}`)
+    }
+    return { game, paused, shield }
+  })
+  return rollSavesOnce
+}
+
+// Строка паузы и счётчики над холстом для состояния (счётчики — как их отдаёт rollBar, с простыми пробелами)
+const rollPauseText = (s: RollState) => `Забег на паузе · банк ${chips(s.bank)} · несданное ${chips(s.unbanked)}`
+const rollCounters = (g: RollGame, s: RollState) => {
+  const [num, den] = ROLL_CASH_RATE[g.nominalOf(s.unbanked)]
+  return `Несданное: ${s.unbanked} · номинал ${g.nominalOf(s.unbanked)} · ×${String(num / den).replace('.', ',')}`
+}
 
 // Кнопки покупки на экране: надпись и нажимается ли
 const rollBuyButtons = (d: Device) =>
@@ -3213,18 +3302,20 @@ const rollBadges = (d: Device) =>
   })()`)
 
 // Забег с действующим щитом из записи: пауза (значки «Щит 3 с» и «Двойной прыжок») → «Продолжить» → отсчёт →
-// забег: «Щит · 20» неактивна (щит действует), «Перо · 10» активна (несданного 26), значок «Щит N с», снимок →
-// «Пауза» — забег записан версией 2 с бонусами
+// забег: «Щит · 20» неактивна (щит действует), «Перо · 10» активна (несданного хватает), значок «Щит N с», снимок →
+// «Пауза» — забег записан нынешней версией с бонусами
 async function rollShield(d: Device, theme: Theme): Promise<void> {
-  await putRecord(d, 'game:roll', { stake: 0, state: ROLL_SHIELD_SAVED })
+  const { game, shield } = await rollSaves()
+  await putRecord(d, 'game:roll', { stake: 0, state: shield.saved })
   await d.reload()
   await d.waitText('Катись, фишка')
   await openTile(d, 'Катись, фишка')
-  await d.waitText(ROLL_SHIELD_PAUSE)
+  await d.waitText(rollPauseText(shield.state))
   const bar = await rollBar(d)
-  if (!bar.includes('Несданное: 26 · номинал 25 · ×1,5')) throw new Error(`счётчики: «${bar}»`)
+  if (!bar.includes(rollCounters(game, shield.state))) throw new Error(`счётчики: «${bar}»`)
   const paused = await rollBadges(d)
-  if (!paused || !paused.includes('Щит 3 с') || !paused.includes('Двойной прыжок')) throw new Error(`значки на паузе: ${JSON.stringify(paused)}`)
+  const left = `Щит ${Math.ceil(shield.state.shield / ROLL_STEPS_PER_SECOND)} с`
+  if (!paused || !paused.includes(left) || !paused.includes('Двойной прыжок')) throw new Error(`значки на паузе: ${JSON.stringify(paused)}, а должно «${left}»`)
   await rollPainted(d)
   await d.click('Продолжить')
   await waitTrue(d, `[...document.querySelectorAll('button.roll-buy-feather')].some((b) => !b.disabled)`, '«Перо · 10» активна после отсчёта')
@@ -3240,7 +3331,7 @@ async function rollShield(d: Device, theme: Theme): Promise<void> {
   await d.click('Пауза')
   await d.waitText('Забег на паузе')
   const saved = await getRecord<{ state: { rules: number; bonuses: boolean; steps: number } } | null>(d, 'game:roll')
-  if (!saved || saved.state.rules !== 2 || saved.state.bonuses !== true || saved.state.steps <= ROLL_SHIELD_SAVED.steps) {
+  if (!saved || saved.state.rules !== ROLL_RULES || saved.state.bonuses !== true || saved.state.steps <= shield.saved.steps) {
     throw new Error(`на паузе забег с бонусами не записан: ${JSON.stringify(saved)}`)
   }
   await d.measure()
@@ -3299,21 +3390,27 @@ const rollBar = (d: Device) => d.eval<string>(`document.querySelector('.roll-bar
 
 // Забег на паузе из записи: положить запись, открыть игру — пауза, счётчики, строка паузы
 async function rollPaused(d: Device): Promise<void> {
-  await putRecord(d, 'game:roll', { stake: 0, state: ROLL_SAVED })
+  const { game, paused } = await rollSaves()
+  await putRecord(d, 'game:roll', { stake: 0, state: paused.saved })
   await d.reload()
   await d.waitText('Катись, фишка')
   await openTile(d, 'Катись, фишка')
-  await d.waitText(ROLL_PAUSE)
+  await d.waitText(rollPauseText(paused.state))
   const bar = await rollBar(d)
-  if (!bar.includes(ROLL_COUNTERS) || !bar.includes(`Банк: ${ROLL_BANK}`)) throw new Error(`счётчики: «${bar}»`)
+  if (!bar.includes(rollCounters(game, paused.state)) || !bar.includes(`Банк: ${chips(paused.state.bank).replace(/\s/g, ' ')}`)) throw new Error(`счётчики: «${bar}»`)
   await d.waitText('Продолжить')
   await d.waitText('Закончить забег')
+  await d.waitText(`банк в кошелёк — ${rateWords(ROLL_BANK_RATE)}, несданное сгорит`)
   await rollPainted(d)
 }
 
 // «Продолжить» → отсчёт крупно поверх холста (с анимацией или без) → забег без нажатий до первой аварии →
-// «Забег окончен», банк в кошелёк, рекорд в 'stats:roll'
-async function rollResume(d: Device, motion: boolean, before: number): Promise<void> {
+// «Забег окончен», банк в кошелёк один к трём, рекорд — банк целиком в 'stats:roll' под ключом нынешних правил
+// (Р-31); прежний рекорд old, если был, на месте
+async function rollResume(d: Device, motion: boolean, before: number, old?: number): Promise<void> {
+  const { game, paused } = await rollSaves()
+  const { bank, unbanked } = paused.state
+  const reward = rollReward(bank)
   await d.click('Продолжить')
   await d.waitFor('.roll-veil .roll-countdown')
   const count = await d.eval<{ text: string; animated: boolean }>(`(() => {
@@ -3327,23 +3424,24 @@ async function rollResume(d: Device, motion: boolean, before: number): Promise<v
   const cashOff = await d.eval<boolean>(`[...document.querySelectorAll('button')].find((b) => b.innerText.trim().startsWith('Разменять')).disabled`)
   if (!cashOff) throw new Error('«Разменять» нажимается во время отсчёта')
   await d.waitText('Забег окончен')
-  await d.waitText(`Банк: ${ROLL_BANK} → в кошелёк`)
+  await d.waitText(`Банк: ${chips(bank)} → в кошелёк ${chips(reward)}`)
   // Сгорело — несданное на паузе и подобранное до аварии
   const burned = await d.eval<string>(`(/Сгорело несданного: (\\d+)/.exec(document.body.innerText) || [])[1] || ''`)
-  if (!(Number(burned) >= ROLL_UNBANKED)) throw new Error(`сгорело несданного «${burned}», а должно не меньше ${ROLL_UNBANKED}`)
+  if (!(Number(burned) >= unbanked)) throw new Error(`сгорело несданного «${burned}», а должно не меньше ${unbanked}`)
   await d.waitText('Рекорд без бонусов!')
   await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Ещё забег' && !b.disabled)`, '«Ещё забег»')
   const wallet = await getRecord<{ balance: number }>(d, 'wallet')
-  if (wallet.balance !== before + ROLL_BANK) throw new Error(`фишек ${wallet.balance}, а должно ${before + ROLL_BANK}: банк не пришёл в кошелёк`)
-  await d.waitText(`Фишки: ${chips(before + ROLL_BANK)}`)
+  if (wallet.balance !== before + reward) throw new Error(`фишек ${wallet.balance}, а должно ${before + reward}: банк ${bank} не пришёл в кошелёк один к трём`)
+  await d.waitText(`Фишки: ${chips(before + reward)}`)
   if (await getRecord<unknown>(d, 'game:roll')) throw new Error('после итога запись забега осталась')
   const stats = await getRecord<{ played: number; best?: Record<string, number> } | null>(d, 'stats:roll')
-  if (stats?.best?.['без бонусов'] !== ROLL_BANK) throw new Error(`рекорд в stats:roll: ${JSON.stringify(stats)}`)
+  if (stats?.best?.[game.rollVariant(false)] !== bank || stats.best['без бонусов'] !== old) throw new Error(`рекорд в stats:roll: ${JSON.stringify(stats)}`)
 }
 
 // «Катись, фишка»: главная (плитка есть, «скоро» нет) → экран до забега → запись незаконченного забега — пауза
 // (счётчики, строка паузы) → «Продолжить» — отсчёт → без нажатий до аварии — «Забег окончен», кошелёк вырос на
-// банк, рекорд; «Уменьшить движение» — отсчёт без анимации; пауза в трёх гаммах; замер на 320, 360 и своей ширине
+// треть банка, рекорд; «Уменьшить движение» — отсчёт без анимации; запись прежних правил — сброс; пауза в трёх
+// гаммах; замер на 320, 360 и своей ширине
 async function roll(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
   await screen('Катись, фишка — главная', size, async () => {
@@ -3395,7 +3493,7 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
     await d.click('Пауза')
     await d.waitText('Забег на паузе')
     const saved = await getRecord<{ state: { rules: number; steps: number; bonuses: boolean } } | null>(d, 'game:roll')
-    if (!saved || saved.state.rules !== 2 || saved.state.bonuses !== true || saved.state.steps < 1) throw new Error(`на паузе забег не записан: ${JSON.stringify(saved)}`)
+    if (!saved || saved.state.rules !== ROLL_RULES || saved.state.bonuses !== true || saved.state.steps < 1) throw new Error(`на паузе забег не записан: ${JSON.stringify(saved)}`)
     // Свёрнуто и снова — пауза стоит, отсчёт только по «Продолжить»
     await setHidden(d, true)
     await setHidden(d, false)
@@ -3447,10 +3545,29 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
   await screen('Катись, фишка — «Уменьшить движение»', size, async () => {
     await d.reducedMotion(true)
     const { balance } = await getRecord<{ balance: number }>(d, 'wallet')
-    await putRecord(d, 'stats:roll', { played: 0 })
+    // Рекорд прежних правил больше — забег по новым всё равно рекорд (Р-31)
+    const old = (await rollSaves()).paused.state.bank + 1000
+    await putRecord(d, 'stats:roll', { played: 1, best: { 'без бонусов': old } })
     await rollPaused(d)
-    await rollResume(d, false, balance)
+    await rollResume(d, false, balance, old)
     await d.reducedMotion(false)
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+  })
+  await screen('Катись, фишка — забег прежних правил сброшен', size, async () => {
+    await putRecord(d, 'game:roll', { stake: 0, state: { rules: ROLL_RULES - 1, seed: 777, steps: 600, events: [], bonuses: true } })
+    await d.reload()
+    await d.waitText('Катись, фишка')
+    await openTile(d, 'Катись, фишка')
+    await d.waitText('Незаконченный забег был по прежним правилам — начните новый')
+    await d.waitText('Начать')
+    await rollFits(d)
+    await d.shot('night-roll-08-prezhnie-pravila')
+    // Новый забег перезаписывает прежнюю запись
+    await d.click('Начать')
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`, 'забег идёт («Пауза»)')
+    await rollQuit(d)
+    if (await getRecord<unknown>(d, 'game:roll')) throw new Error('после итога запись забега осталась')
     await d.click('← Игры')
     await d.waitText('Кладоискатель')
   })
@@ -3641,7 +3758,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'roll',
     about:
-      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; «Уменьшить движение»; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
+      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
     run: roll,
   },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
