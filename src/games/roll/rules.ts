@@ -13,6 +13,7 @@ import {
   ROLL_CASH_RATE,
   ROLL_CLIMB,
   ROLL_COIN_REACH,
+  ROLL_CRACK_FROM,
   ROLL_DIVE_SPEED,
   ROLL_DOUBLE_CHARGES,
   ROLL_DOWNHILL,
@@ -47,7 +48,7 @@ import {
   type Nominal,
 } from './config'
 import { rollVariant } from './records'
-import { ROLL_ID_SPAN, makeTrack, type Block, type Fog, type Piece, type Track } from './track'
+import { ROLL_ID_SPAN, makeTrack, type Block, type Cellar, type Fog, type Piece, type Track } from './track'
 
 // События шага — нажатия: «прижал» и «отпустил» (прыжок, держать — выше), «лечь» (свайп вниз), «разменять»;
 // с бонусами (Р-29) — «купить щит», «купить перо»
@@ -60,13 +61,14 @@ export type RollCause = 'crash' | 'fall' | 'quit'
 // скорости от горок; holding / held / cut — палец прижат, шагов с прыжка, отпущен рано (вверх летит тяжелее);
 // flat — шагов плашмя осталось, dive — лечь при касании; unbanked — несданное, bank — банк забега, burned —
 // сгорело при аварии; coins — мелких фишек собрано, cashOuts — разменов; taken и smashed — номера собранных фишек
-// (и находимых бонусов) и снесённых преград и арок (ближних кусков). Бонусы (Р-29): bonuses — включены в этом
+// (и находимых бонусов) и снесённых преград, арок и проломленных трещин (ближних кусков). Бонусы (Р-29): bonuses — включены в этом
 // забеге; shield, feather, magnet — шагов действия осталось (0 — не действует); double — зарядов второго прыжка;
 // bridge — фишка над провалом, который накрыл щит (мостик дотягивается до края и после щита); finds — находимых
 // подобрано. Туман «Инфляция» (Р-32): fogTake — сколько съест полный проход нынешнего тумана (0 — ничего: «5», размен,
 // несданного меньше 20); fogLost — съедено в этом тумане (число у «Несданного»), fogNote — шагов ещё показывать его;
-// eaten — съедено за забег. Этаж (Р-33): floor — 1, пока фишка едет по полке или прыгает с неё (не ниже полки), 0 — стол
-// и всё остальное; dive и на полку действует: пока летит вниз по «лечь», полки для фишки нет
+// eaten — съедено за забег. Этаж: floor — 1, пока фишка едет по полке или прыгает с неё (не ниже полки, Р-33); −1 —
+// подвал (Р-34): с мига, когда прошла сквозь стол вниз, и пока не встала на стол (даже если в прыжке выше него), 0 — стол
+// и всё остальное; dive действует и на полку, и на стол над подвалом: пока летит вниз по «лечь», их для фишки нет
 export type RollState = {
   seed: number
   bonuses: boolean
@@ -77,7 +79,7 @@ export type RollState = {
   y: number
   vy: number
   onGround: boolean
-  floor: 0 | 1
+  floor: -1 | 0 | 1
   slope: number
   boost: number
   holding: boolean
@@ -252,13 +254,25 @@ function terrainAt(p: Piece, lx: number): number | null {
   return 0
 }
 
-// Опора под серединой фишки: земля или верх несснесённой преграды (block — она); bridged — над провалом мостик
-// на уровне стола (щит)
-function surfaceAt(spot: Spot, smashed: readonly number[], bridged = false): { y: number | null; block: Block | null } {
-  let y = terrainAt(spot.piece, spot.lx)
+// Трещина (Р-34) в этой точке стола; проломлена ли она — вместо пола дыра
+const crackAt = ({ piece, lx }: Spot): boolean =>
+  piece.cellar !== null && !piece.cellar.entry.hatch && lx >= piece.cellar.entry.x0 && lx < piece.cellar.entry.x1
+const brokenAt = (spot: Spot, smashed: readonly number[]): boolean => crackAt(spot) && smashed.includes(spot.piece.cellar!.entry.id)
+
+// Стол в точке: земля; провал, люк и проломленная трещина — null
+const tableAt = (spot: Spot, smashed: readonly number[]): number | null => (brokenAt(spot, smashed) ? null : terrainAt(spot.piece, spot.lx))
+
+// Пол подвала в точке: ровный, с пандуса — вверх до уровня стола
+export const cellarFloor = (c: Cellar, lx: number): number => (lx < c.ramp ? c.y : (c.y * (c.x1 - lx)) / (c.x1 - c.ramp))
+
+// Опора этажа floor под серединой фишки: земля (в подвале — его пол) или верх несснесённой преграды этого этажа
+// (block — она); bridged — над провалом мостик на уровне стола (щит)
+function surfaceAt(spot: Spot, smashed: readonly number[], floor: RollState['floor'], bridged = false): { y: number | null; block: Block | null } {
+  const below = floor === -1 ? spot.piece.cellar : null
+  let y = below ? cellarFloor(below, spot.lx) : tableAt(spot, smashed)
   if (y === null && bridged) y = 0
   let block: Block | null = null
-  for (const b of spot.piece.blocks) {
+  for (const b of below ? below.blocks : spot.piece.blocks) {
     if (spot.lx >= b.x0 && spot.lx < b.x1 && !smashed.includes(b.id) && (y === null || b.y + b.h > y)) {
       y = b.y + b.h
       block = b
@@ -269,6 +283,17 @@ function surfaceAt(spot: Spot, smashed: readonly number[], bridged = false): { y
 
 // Полка (Р-33) под серединой фишки — вторая опора; в surfaceAt её нет: она держит только сверху (step). Нет — null
 const shelfAt = ({ piece, lx }: Spot): number | null => (piece.shelf && lx >= piece.shelf.x0 && lx < piece.shelf.x1 ? piece.shelf.y : null)
+
+// Есть ли куда встать на стол снизу, из подвала: стол цел (или мостик щита) и фишка не задевает его преград и арок —
+// иначе она пролетает мимо и падает обратно
+function tableFree(spot: Spot, smashed: readonly number[], bridged: boolean): boolean {
+  if (tableAt(spot, smashed) === null && !bridged) return false
+  const clear = (b: { id: number; x0: number; x1: number }) => spot.lx + 0.5 <= b.x0 || spot.lx - 0.5 >= b.x1 || smashed.includes(b.id)
+  return spot.piece.blocks.every(clear) && spot.piece.arches.every(clear)
+}
+
+// Проламывает ли фишка номинала n трещину (Р-34) — по настоящему номиналу, «Перо» не считается
+export const canCrack = (n: Nominal): boolean => n >= ROLL_CRACK_FROM
 
 const loopAt = ({ piece, lx }: Spot): boolean => piece.loop !== null && lx >= piece.loop.x0 && lx < piece.loop.x1
 export const inLoop = (track: Track, x: number): boolean => loopAt(spotAt(track, x))
@@ -298,7 +323,7 @@ const fogDue = (fog: Fog, lx: number, take: number): number =>
 // несданное с мелочью этого шага. Съедает по одной, пока несданного не меньше 20; под щитом и на полке над туманом
 // (floor — этаж после движения) путь идёт, а фишки целы. Несданного стало меньше 20 (съедено, разменяно, потрачено) —
 // до конца этого тумана больше не берёт
-function fogStep(s: RollState, spot: Spot, unbanked: number, floor: RollState['floor']):Pick<RollState, 'unbanked' | 'fogTake' | 'fogLost' | 'fogNote' | 'eaten'> {
+function fogStep(s: RollState, spot: Spot, unbanked: number, floor: RollState['floor']): Pick<RollState, 'unbanked' | 'fogTake' | 'fogLost' | 'fogNote' | 'eaten'> {
   const fog = spot.piece.fog
   const from = s.x - spot.start
   if (!fog || spot.lx < fog.x0 || from >= fog.x1) {
@@ -338,9 +363,10 @@ function press(s: RollState, e: RollEvent, looping: boolean): RollState {
     if (s.double <= 0) return s
     return { ...s, vy: jumpSpeed(jumpNominal(s)), holding: true, held: 0, cut: false, dive: false, double: s.double - 1 }
   }
-  // 'lie': на столе — плашмя; на полке — спрыгнуть; в воздухе — быстрее вниз и плашмя при касании стола (сквозь полку)
-  if (s.onGround && s.floor === 0) return { ...s, flat: ROLL_FLAT_STEPS }
-  return { ...s, onGround: false, floor: 0, vy: Math.min(s.vy, -ROLL_DIVE_SPEED), dive: true, cut: false }
+  // 'lie': на столе и в подвале — плашмя; на полке — спрыгнуть; в воздухе — быстрее вниз и плашмя при касании опоры
+  // (сквозь полку, а тяжёлая — и сквозь трещину)
+  if (s.onGround && s.floor !== 1) return { ...s, flat: ROLL_FLAT_STEPS }
+  return { ...s, onGround: false, floor: s.floor === 1 ? 0 : s.floor, vy: Math.min(s.vy, -ROLL_DIVE_SPEED), dive: true, cut: false }
 }
 
 // ─── Шаг ─────────────────────────────────────────────────────────────────────────────────────────
@@ -361,6 +387,9 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
   const spot = spotAt(track, x)
   let { y, vy, onGround, floor, slope, smashed, flat, dive, cut, held } = s
   const shelf = shelfAt(spot)
+  // Подвал (Р-34) кончился верхом пандуса — этажи сошлись, дальше обычный стол
+  const { cellar } = spot.piece
+  if (floor === -1 && (cellar === null || spot.lx >= cellar.x1)) floor = 0
   let cause: RollCause | null = null
   // «Щит»: преграды и арки разбиваются, стена ступени не останавливает (фишка вскакивает на неё), провал —
   // мостиком; мостик под фишкой — до края провала и после щита
@@ -370,7 +399,7 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
 
   if (loopAt(spot)) {
     // Петля: фишка идёт по ней сама, ввод не действует
-    y = surfaceAt(spot, smashed).y ?? 0
+    y = surfaceAt(spot, smashed, floor).y ?? 0
     vy = 0
     onGround = true
     slope = 0
@@ -387,12 +416,12 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
         vy = 0
       }
     } else if (onGround) {
-      let surf = surfaceAt(spot, smashed, bridged)
+      let surf = surfaceAt(spot, smashed, floor, bridged)
       let lift = false
       while (surf.y !== null && surf.y > y + dx * ROLL_FOLLOW + ROLL_CLIMB) {
         if (surf.block && smashes(surf.block)) {
           smashed = withId(smashed, surf.block.id, spot.piece.index)
-          surf = surfaceAt(spot, smashed, bridged)
+          surf = surfaceAt(spot, smashed, floor, bridged)
         } else if (shielded) {
           lift = true // стена ступени под щитом — наверх
           break
@@ -415,20 +444,31 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
       const g = cut && vy > 0 ? ROLL_GRAVITY / ROLL_TAP_SHARE : ROLL_GRAVITY
       const ny = y + vy * ROLL_DT - (g * ROLL_DT * ROLL_DT) / 2
       vy -= g * ROLL_DT
-      let surf = surfaceAt(spot, smashed, bridged)
-      // Полка держит только сверху и ровно на своей высоте: был не ниже неё — стал ниже. Летит вниз по «лечь» — её нет
-      const lands = shelf !== null && !dive && y >= shelf && ny <= shelf
+      let surf = surfaceAt(spot, smashed, floor, bridged)
+      // Верхняя опора — полка, а для фишки из подвала — стол (если под ней свободное место) — держит только сверху и ровно
+      // на своей высоте: был не ниже неё — стал ниже. Летит вниз по «лечь» — её нет
+      const above = floor === -1 ? 0 : shelf
+      const lands = above !== null && !dive && y >= above && ny <= above && (floor !== -1 || tableFree(spot, smashed, bridged))
       if (lands) {
-        y = shelf
+        y = above
         vy = 0
         onGround = true
-        floor = 1
+        floor = floor === -1 ? 0 : 1
         slope = 0
         cut = false
       }
       while (!lands) {
         if (surf.y === null || ny > surf.y) {
           y = ny
+          // Под дырой подвал: ниже стола — уже его этаж, край дыры не заденет
+          if (floor === 0 && surf.y === null && cellar !== null && y < 0) floor = -1
+          break
+        }
+        if (dive && floor === 0 && cellar !== null && canCrack(n) && crackAt(spot) && !brokenAt(spot, smashed)) {
+          // Тяжёлая ударила по трещине сверху — проломила и летит дальше, в подвал
+          smashed = withId(smashed, cellar.entry.id, spot.piece.index)
+          y = ny
+          floor = -1
           break
         }
         if (y >= surf.y - ROLL_CLIMB || (shielded && !(surf.block && smashes(surf.block)))) {
@@ -446,20 +486,20 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
         }
         if (surf.block && smashes(surf.block)) {
           smashed = withId(smashed, surf.block.id, spot.piece.index)
-          surf = surfaceAt(spot, smashed, bridged)
+          surf = surfaceAt(spot, smashed, floor, bridged)
           continue
         }
         cause = 'crash' // врезался в бок
         break
       }
-      if (shelf === null) floor = 0 // прыжок с полки перелетел её край
-      if (!cause && y < -ROLL_FALL) cause = 'fall'
+      if (floor === 1 && shelf === null) floor = 0 // прыжок с полки перелетел её край
+      if (!cause && floor !== -1 && y < -ROLL_FALL) cause = 'fall'
     }
   }
 
-  // Арка: просвет снизу — только плашмя; под щитом — разбивается
+  // Арка: просвет снизу — только плашмя; под щитом — разбивается. Фишке из подвала арки стола не мешают
   const h = flat > 0 ? ROLL_FLAT_HEIGHT : 1
-  if (!cause) {
+  if (!cause && floor !== -1) {
     for (const a of spot.piece.arches) {
       if (spot.lx >= a.x0 && spot.lx < a.x1 && y + h > a.y + ROLL_ARCH.gap / 10 && y < a.y + ROLL_ARCH.top / 10 && !smashed.includes(a.id)) {
         if (shielded) smashed = withId(smashed, a.id, spot.piece.index)
@@ -511,7 +551,7 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
   const shield = shielded ? s.shield - 1 : 0
   const feather = s.feather > 0 ? s.feather - 1 : 0
   // Мостик держится, пока фишка над провалом, который накрыл щит
-  const bridge = bridged && terrainAt(spot.piece, spot.lx) === null
+  const bridge = bridged && floor !== -1 && tableAt(spot, smashed) === null
 
   // Поля — поимённо, без «...s»: шаг зовут и бот-тесты, десятки миллионов раз, а так он заметно быстрее
   const next: RollState = {

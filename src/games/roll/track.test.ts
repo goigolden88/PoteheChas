@@ -19,7 +19,7 @@ import {
 } from './config'
 import { makeBot } from './bot'
 import { baseSpeed, nominalOf, startRun, step, type RollState } from './rules'
-import { buildPiece, findSpots, fogOf, levelOf, makePiece, makeTrack, shelfNumber, trackFrom, warmupPiece, type Piece } from './track'
+import { buildPiece, findSpots, fogOf, levelOf, makePiece, makeTrack, trackFrom, warmupPiece, type Piece } from './track'
 import { spanFor } from './view'
 
 const SEEDS = Array.from({ length: 50 }, (_, k) => (Math.imul(k + 7, 0x51ed27) ^ 0xa5a5) >>> 0)
@@ -38,6 +38,7 @@ const flat = (index: number, len = 40): Piece => ({
   hazards: [],
   loop: null,
   shelf: null,
+  cellar: null,
   fog: null,
   found: null,
   shelfFound: null,
@@ -131,16 +132,17 @@ describe('трасса «Катись, фишка» по зерну', () => {
       return Array.from({ length: PIECES }, (_, i) => t.piece(i)).flatMap((p) => (p.fog ? [{ p, x0: t.start(p.index) + p.fog.x0, x1: t.start(p.index) + p.fog.x1 }] : []))
     }
 
-    it('кусок 9 — всегда полка с туманом под ней, раньше тумана нет; дальше — под каждой третьей полкой и на столах с нечётным номером, около половины', () => {
+    it('кусок 9 — всегда полка с туманом под ней, раньше тумана нет; дальше — под каждой второй полкой (Р-34) и на столах с нечётным номером, около половины', () => {
       let odd = 0
       let withFog = 0
       for (const seed of SEEDS) {
         const t = makeTrack(seed)
+        let shelves = 0
         expect(t.piece(ROLL_FOG_FIRST)).toMatchObject({ kind: 'shelf', fog: { x0: expect.any(Number), x1: expect.any(Number) } })
         for (let i = 0; i < PIECES; i++) {
           const p = t.piece(i)
           if (p.fog) expect(i).toBeGreaterThanOrEqual(9)
-          if (p.shelf) expect(p.fog !== null).toBe([9, 18, 24, 30, 36, 42, 48, 54, 60, 66, 72, 78].includes(i))
+          if (p.shelf) expect(p.fog !== null).toBe(shelves++ % 2 === 1)
           else if (p.fog) {
             expect(i % 2).toBe(1)
             expect(p.kind).toBe('table')
@@ -184,10 +186,10 @@ describe('трасса «Катись, фишка» по зерну', () => {
     it('стол короче — туман короче; совсем короткий — без тумана', () => {
       // Зерно, на котором жребий стола — «туман есть»
       const at = ROLL_FOG_FIRST + 2
-      const seed = Array.from({ length: 50 }, (_, k) => k).find((k) => fogOf({ ...flat(at), kind: 'table' }, seeded(k)))!
-      expect(fogOf({ ...flat(at, 10), kind: 'table' }, seeded(seed))).toEqual({ x0: 1.5, x1: 8.5 })
-      expect(fogOf({ ...flat(at, 3), kind: 'table' }, seeded(seed))).toBeNull()
-      expect(fogOf(flat(at), seeded(seed))).toBeNull() // не стол
+      const seed = Array.from({ length: 50 }, (_, k) => k).find((k) => fogOf({ ...flat(at), kind: 'table' }, seeded(k), false))!
+      expect(fogOf({ ...flat(at, 10), kind: 'table' }, seeded(seed), false)).toEqual({ x0: 1.5, x1: 8.5 })
+      expect(fogOf({ ...flat(at, 3), kind: 'table' }, seeded(seed), false)).toBeNull()
+      expect(fogOf(flat(at), seeded(seed), false)).toBeNull() // не стол
     })
 
     it('между туманами не меньше ширины кадра на пределе скорости (17,5 диаметра)', () => {
@@ -292,15 +294,13 @@ describe('трасса «Катись, фишка» по зерну', () => {
       return Array.from({ length: PIECES }, (_, i) => t.piece(i)).flatMap((p) => (p.shelf ? [{ p, shelf: p.shelf }] : []))
     })
 
-    it('места — по номеру куска: 6, 9, 12, 15, с 18-го — каждый второй; горка — у каждой третьей', () => {
-      const places = [6, 9, 12, 15, ...Array.from({ length: 31 }, (_, k) => 18 + 2 * k)]
-      const t = makeTrack(77)
-      expect(Array.from({ length: PIECES }, (_, i) => i).filter((i) => t.piece(i).kind === 'shelf')).toEqual(places)
-      expect(places.map(shelfNumber)).toEqual(places.map((_, k) => k))
-      expect([0, 5, 7, 8, 17, 19, 21].map(shelfNumber)).toEqual([null, null, null, null, null, null, null])
-      const withHill = places.filter((i) => t.piece(i).ground.some((g) => g.y1 > 0))
-      expect(withHill).toEqual(places.filter((_, k) => k % 3 === 2))
-      for (const i of withHill) expect(t.piece(i).fog).toBeNull()
+    it('куски 6 и 9 — всегда полки (остальные места — cellar.test.ts); горка — у каждой третьей по порядку', () => {
+      for (const seed of SEEDS) {
+        const t = makeTrack(seed)
+        const own = Array.from({ length: PIECES }, (_, i) => t.piece(i)).filter((p) => p.shelf)
+        expect(own.slice(0, 2).map((p) => p.index)).toEqual([6, 9])
+        expect(own.map((p) => p.ground.some((g) => g.y1 > 0))).toEqual(own.map((_, k) => k % 3 === 2))
+      }
     })
 
     it('ровная, 30–42 диаметра на высоте 2,5; кусок — 58–71; размеры — целыми в десятых', () => {
@@ -361,7 +361,7 @@ describe('трасса «Катись, фишка» по зерну', () => {
       // Бот на середине забега: верхом — «5» и «25», столом — любой номинал
       const ride = (piece: Piece, n: Nominal, up: boolean): number => {
         const track = trackFrom((i) => (i === 1 ? piece : flat(i)))
-        const bot = makeBot(track, 1000, up)
+        const bot = makeBot(track, 1000, up ? 'up' : 'table')
         let s: RollState = { ...startRun(1), steps: 3000, x: 30, unbanked: ROLL_NOMINAL_FROM[n] }
         while (s.status === 'play' && s.x < track.start(2)) s = step(s, bot(s), track)
         expect(s.status).toBe('play')
@@ -408,7 +408,7 @@ describe('трасса «Катись, фишка» по зерну', () => {
                     expect({ n, steps, x, status: s.status }).toEqual({ n, steps, x, status: 'play' })
                   } else if (x <= shelf.x0) {
                     // Прыгнул перед полкой и остался внизу — дальше ведёт бот, до конца куска
-                    const bot = makeBot(track, Infinity)
+                    const bot = makeBot(track, 10_000) // меняет, только если преграда не по силам
                     while (s.status === 'play' && s.x < end) s = step(s, bot(s), track)
                     expect({ n, steps, x, status: s.status }).toEqual({ n, steps, x, status: 'play' })
                   }
@@ -426,10 +426,10 @@ describe('трасса «Катись, фишка» по зерну', () => {
   describe('проходимость: каждый вид куска проходит фишка «5» на наименьшей и на наибольшей скорости', () => {
     const top = ROLL_LEVELS[ROLL_LEVELS.length - 1]
     const maxSteps = Math.ceil(((ROLL_SPEED_MAX - ROLL_SPEED_START) / ROLL_SPEED_GROWTH) * ROLL_STEPS_PER_SECOND)
-    // У полки второй вариант — не «трудный», а с горкой под началом
+    // У полки второй вариант — не «трудный», а с горкой под началом, у подвала — с люком
     const cases = PIECE_KINDS.flatMap((kind) => [false, true].map((hard) => ({ kind, hard })))
     for (const { kind, hard } of cases) {
-      it(`${kind}${hard ? (kind === 'shelf' ? ' (с горкой)' : ' (трудный)') : ''}`, () => {
+      it(`${kind}${hard ? (kind === 'shelf' ? ' (с горкой)' : kind === 'cellar' ? ' (с люком)' : ' (трудный)') : ''}`, () => {
         for (let k = 0; k < 15; k++) {
           // Мелкие фишки убраны — фишка остаётся «5»
           const piece = { ...makePiece(1, seeded(1000 + k), top, kind, hard, hard), coins: [] }

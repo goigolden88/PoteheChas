@@ -2,9 +2,9 @@
 // тем же шагом step: если без нажатий впереди авария — прыгает с полным удержанием (в миг, после которого больше
 // разбега до следующей преграды), под аркой ложится; не выходит на нынешнем номинале — меняет. Несданного
 // ROLL_BOT_CASH и больше — меняет, когда катится по опоре и после размена жив ещё ROLL_BOT_CASH_STEPS шагов (Р-31).
-// Бонусов не покупает (Р-29).
+// Открытый люк (Р-34) для него не опасен — падает в подвал. Бонусов не покупает (Р-29).
 import { ROLL_BOT_CASH, ROLL_BOT_CASH_STEPS, ROLL_BOT_LOOK, ROLL_BOT_SETTLE, ROLL_DT, ROLL_GRAVITY } from './config'
-import { ROLL_HOLD_STEPS, jumpSpeed, nominalOf, speedOf, step, startRun, type RollEvent, type RollLog, type RollState } from './rules'
+import { ROLL_HOLD_STEPS, canCrack, jumpSpeed, nominalOf, speedOf, step, startRun, type RollEvent, type RollLog, type RollState } from './rules'
 import type { Track } from './track'
 
 type Plan = { now: RollEvent[]; delay: number }
@@ -50,8 +50,23 @@ function reachesShelf(s: RollState, track: Track): boolean {
   return end.status === 'play' && end.floor === 1
 }
 
-// cashFrom — со скольких несданных меняет; up — линия «вверх»: запрыгивает на каждую полку, куда достаёт
-export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH, up = false): Bot {
+// Удар по трещине (Р-34): прыжок и «лечь» в один шаг — короткий свайп вниз; палец отпущен
+const STRIKE: RollEvent[] = ['down', 'lie', 'up']
+
+// Фишка катится по целой трещине и проломит её ударом отсюда
+function cracks(s: RollState, track: Track): boolean {
+  if (!s.onGround || s.floor !== 0 || !canCrack(nominalOf(s.unbanked)) || !track.piece(track.indexAt(s.x)).cellar) return false
+  const next = step(s, STRIKE, track)
+  return next.status === 'play' && next.floor === -1
+}
+
+// Линия бота: «стол» — на другие этажи сам не стремится; «вверх» — запрыгивает на каждую полку, куда достаёт (Р-33);
+// «вниз» — проламывает каждую трещину, где может (Р-34)
+export type BotLine = 'table' | 'up' | 'down'
+
+// cashFrom — со скольких несданных меняет; Infinity — не меняет вовсе, даже перед преградой (проверка «проходит без
+// размена»)
+export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH, line: BotLine = 'table'): Bot {
   let safeUntil = -1
   let releaseAt = -1
   let danger: { step: number; x: number } | null = null
@@ -64,12 +79,18 @@ export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH, up = false): Bot
       releaseAt = -1
     }
     if (s.status !== 'play') return out
+    if (line === 'down' && cracks(s, track)) {
+      releaseAt = -1
+      safeUntil = -1
+      danger = null
+      return [...out, ...STRIKE]
+    }
     if (s.unbanked >= cashFrom && s.onGround && simulate(s, track, { now: ['cash'], delay: 0 }, ROLL_BOT_CASH_STEPS).status === 'play') {
       safeUntil = -1
       danger = null
       return [...out, 'cash']
     }
-    if (up && reachesShelf(s, track)) {
+    if (line === 'up' && reachesShelf(s, track)) {
       releaseAt = s.steps + ROLL_HOLD_STEPS
       safeUntil = -1
       danger = null
@@ -92,7 +113,7 @@ export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH, up = false): Bot
     // «Лечь» на столе помогает только под аркой
     const lie = !s.onGround || track.piece(track.indexAt(danger.x)).arches.length > 0
     const plans: RollEvent[][] = lie ? [['down'], ['lie']] : [['down']]
-    if (s.unbanked > 0) plans.push(['cash', 'down'], ...(lie ? [['cash', 'lie'] satisfies RollEvent[]] : []), ['cash'])
+    if (s.unbanked > 0 && cashFrom < Infinity) plans.push(['cash', 'down'], ...(lie ? [['cash', 'lie'] satisfies RollEvent[]] : []), ['cash'])
     for (const now of plans) {
       // «Шагом позже» прошлого шага — это «сейчас» нынешнего
       const q = later?.step === s.steps && later.plan === String(now) ? later.q : quality(s, track, { now, delay: 0 }, danger.x)
@@ -114,7 +135,9 @@ export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH, up = false): Bot
 
 // Итог бота на зерне: прожито, собрано, разменов, банк, скорость в конце, журнал нажатий; coinSteps — на каком шаге
 // собрана каждая мелкая фишка по порядку (coinSteps[19] — двадцатая); fogSteps — на каком шаге фишка въехала в каждый
-// туман (Р-32), shelfSteps — на каком шаге доехала до начала каждой полки (Р-33); shelvesUp — на скольких полках побывала
+// туман (Р-32), shelfSteps — на каком шаге доехала до начала каждой полки (Р-33); shelvesUp — на скольких полках
+// побывала; cellarSteps — на каком шаге доехала до входа в каждый подвал (Р-34), strikes и drops — сколько раз попала в него
+// ударом и через люк, missed — сколько трещин проехала верхом, хотя катилась по ним тяжёлой
 export type BotRun = {
   state: RollState
   log: RollLog
@@ -124,13 +147,17 @@ export type BotRun = {
   fogSteps: number[]
   shelfSteps: number[]
   shelvesUp: number
+  cellarSteps: number[]
+  strikes: number
+  drops: number
+  missed: number
 }
 
 // Бот играет seconds игрового времени (или до аварии); coinsAt — собрано за первые atSeconds; bonuses — забег с
 // бонусами (трасса — с находимыми; бот их подбирает, если по пути, но ничего не покупает); cashFrom — со скольких
-// несданных меняет; up — линия «вверх»
-export function runBot(seed: number, track: Track, seconds: number, atSeconds = seconds, bonuses = false, cashFrom = ROLL_BOT_CASH, up = false): BotRun {
-  const bot = makeBot(track, cashFrom, up)
+// несданных меняет; line — линия
+export function runBot(seed: number, track: Track, seconds: number, atSeconds = seconds, bonuses = false, cashFrom = ROLL_BOT_CASH, line: BotLine = 'table'): BotRun {
+  const bot = makeBot(track, cashFrom, line)
   let s = startRun(seed, bonuses)
   const log: RollLog = []
   const total = Math.round(seconds / ROLL_DT)
@@ -140,17 +167,40 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
   const fogSteps: number[] = []
   const shelfSteps: number[] = []
   let shelvesUp = 0
+  const cellarSteps: number[] = []
+  let strikes = 0
+  let drops = 0
+  let missed = 0
+  let cellarPiece = -1 // кусок последнего подвала, до входа в который доехали
+  let heavyPiece = -1 // и последней трещины, по которой катились тяжёлой
   let shelfPiece = -1 // кусок последней полки, до которой доехали
   let upPiece = -1 // и последней, на которой побывали
   let fogPiece = -1 // кусок последнего тумана, в который въехали
   for (let i = 0; i < total && s.status === 'play'; i++) {
     const events = bot(s)
     for (const e of events) log.push([s.steps, e])
+    const above = s.floor !== -1
     s = step(s, events, track)
     if (s.steps <= at) coinsAt = s.coins
     while (coinSteps.length < s.coins) coinSteps.push(s.steps)
     const p = track.indexAt(s.x)
-    const { fog, shelf } = track.piece(p)
+    const { fog, shelf, cellar } = track.piece(p)
+    if (cellar) {
+      const lx = s.x - track.start(p)
+      if (p !== cellarPiece && lx >= cellar.entry.x0) {
+        cellarPiece = p
+        cellarSteps.push(s.steps)
+      }
+      if (above && s.floor === -1) {
+        if (cellar.entry.hatch) drops++
+        else strikes++
+        if (heavyPiece === p) missed--
+        heavyPiece = p
+      } else if (p !== heavyPiece && s.onGround && s.floor === 0 && !cellar.entry.hatch && lx >= cellar.entry.x0 && lx < cellar.entry.x1 && canCrack(nominalOf(s.unbanked))) {
+        heavyPiece = p
+        missed++
+      }
+    }
     if (fog && p !== fogPiece && s.x - track.start(p) >= fog.x0) {
       fogPiece = p
       fogSteps.push(s.steps)
@@ -164,5 +214,5 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
       shelvesUp++
     }
   }
-  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps, fogSteps, shelfSteps, shelvesUp }
+  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps, fogSteps, shelfSteps, shelvesUp, cellarSteps, strikes, drops, missed }
 }
