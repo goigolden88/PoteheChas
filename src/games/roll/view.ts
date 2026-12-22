@@ -3,6 +3,7 @@
 // Камера: фишка — в левой трети; впереди видно не меньше пути за время реакции на нынешней скорости (на скорости
 // кадр шире — камера «отъезжает»); по высоте плавно идёт за столом и прыжком.
 import {
+  ROLL_FOG_WARN_SECONDS,
   ROLL_VIEW_AHEAD,
   ROLL_VIEW_FLOOR,
   ROLL_VIEW_FOLLOW,
@@ -13,7 +14,7 @@ import {
   ROLL_VIEW_ZOOM,
   ROLL_REACT_SECONDS,
 } from './config'
-import { heightOf, type RollState } from './rules'
+import { heightOf, speedOf, type RollState } from './rules'
 import type { Piece, Track } from './track'
 
 // Кадр: левый край и низ (в диаметрах), ширина кадра span (диаметров), px на диаметр; холст — width × height px
@@ -60,6 +61,21 @@ export function groundAt(track: Track, x: number): number | null {
     if (lx >= g.x0 && lx < g.x1) return g.pit ? null : g.y0 + ((g.y1 - g.y0) * (lx - g.x0)) / (g.x1 - g.x0)
   }
   return 0
+}
+
+// Предупреждение о тумане (Р-32): знак «%» у правого края кадра — до ближайшего тумана впереди осталось не больше
+// ROLL_FOG_WARN_SECONDS пути на нынешней скорости. Въехали или туман в кадре целиком (правый край кадра right —
+// не левее его конца) — знака нет
+export function fogWarning(track: Track, s: Pick<RollState, 'x' | 'steps' | 'boost'>, right: number): boolean {
+  const far = s.x + speedOf(s) * ROLL_FOG_WARN_SECONDS
+  for (let i = track.indexAt(s.x); track.start(i) <= far; i++) {
+    const fog = track.piece(i).fog
+    if (!fog) continue
+    const x0 = track.start(i) + fog.x0
+    if (x0 <= s.x) continue // въехали (или уже позади)
+    return x0 <= far && track.start(i) + fog.x1 > right
+  }
+  return false
 }
 
 // ─── Петля ───────────────────────────────────────────────────────────────────────────────────────

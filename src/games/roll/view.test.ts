@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { seeded } from '../../random'
-import { ROLL_BLOCKS, ROLL_CANVAS_ASPECT, ROLL_LEVELS, ROLL_REACT_SECONDS, ROLL_SPEED_MAX, ROLL_SPEED_START, ROLL_VIEW_MIN } from './config'
+import { ROLL_BLOCKS, ROLL_CANVAS_ASPECT, ROLL_LEVELS, ROLL_REACT_SECONDS, ROLL_SPEED_MAX, ROLL_SPEED_START, ROLL_VIEW_HERO, ROLL_VIEW_MIN } from './config'
+import { startRun } from './rules'
 import { makePiece, makeTrack, trackFrom } from './track'
-import { cameraFor, groundAt, heroPose, LOOP_R, loopPath, screenX, screenY, spanFor, type Camera, type Focus } from './view'
+import { cameraFor, fogWarning, groundAt, heroPose, LOOP_R, loopPath, screenX, screenY, spanFor, type Camera, type Focus } from './view'
 
 // Самая широкая и самая высокая преграда на столе (в диаметрах)
 const BLOCK_W = Math.max(...Object.values(ROLL_BLOCKS).map((b) => b.w)) / 10
@@ -33,6 +34,15 @@ describe('камера «Катись, фишка»', () => {
     }
   }
 
+  it('по высоте в кадре не меньше 11 диаметров — на холсте телефонов и компьютера (Р-32)', () => {
+    for (const width of [288, 328, 358, 608]) {
+      for (const speed of [ROLL_SPEED_START, ROLL_SPEED_MAX]) {
+        const c = cameraFor(onTable(speed), width, width * ROLL_CANVAS_ASPECT, null, 0)
+        expect(c.height / c.scale).toBeGreaterThanOrEqual(11)
+      }
+    }
+  })
+
   it('на скорости камера отъезжает: кадр шире', () => {
     expect(spanFor(ROLL_SPEED_MAX, 390)).toBeGreaterThan(spanFor(ROLL_SPEED_START, 390))
     expect(spanFor(ROLL_SPEED_START, 390)).toBeGreaterThanOrEqual(ROLL_VIEW_MIN)
@@ -57,6 +67,42 @@ describe('камера «Катись, фишка»', () => {
     for (let k = 0; k < 120; k++) c = cameraFor(onTable(ROLL_SPEED_START, 42), 320, 192, c, 1 / 60)
     expect(inside(c, 41.5, 42.5, 0, 1)).toBe(true)
     expect(screenY(c, 0)).toBeGreaterThan(192 / 2)
+  })
+})
+
+describe('знак «%» перед туманом (Р-32)', () => {
+  // Стол 60 диаметров, туман — с 40-го; скорость старта — 8 в секунду, предупреждение — за 16 диаметров
+  const withFog = (x1: number) =>
+    trackFrom((index) => ({
+      ...makePiece(index, seeded(1), ROLL_LEVELS[0], 'table', false),
+      len: 60,
+      ground: [{ x0: 0, x1: 60, y0: 0, y1: 0, pit: false }],
+      blocks: [],
+      fog: index === 1 ? { x0: 40, x1 } : null,
+    }))
+  const at = (x: number) => ({ ...startRun(1), x })
+  const rightOf = (x: number) => x + spanFor(ROLL_SPEED_START, 358) * (1 - ROLL_VIEW_HERO)
+
+  it('за 2 с пути — есть, раньше — нет; въехали — нет; за другим куском — тоже видит', () => {
+    const track = withFog(58)
+    const warned = (x: number) => fogWarning(track, at(x), rightOf(x))
+    const x0 = 60 + 40
+    expect([x0 - 17, x0 - 15.9, x0 - 9, x0 - 0.1, x0, x0 + 5, x0 + 30].map(warned)).toEqual([false, true, true, true, false, false, false])
+    // На пределе скорости — раньше: 24 диаметра
+    const fast = { ...at(x0 - 23), steps: 100_000 }
+    expect(fogWarning(track, fast, fast.x + 14)).toBe(true)
+    expect(fogWarning(track, { ...fast, x: x0 - 25 }, fast.x + 12)).toBe(false)
+    // Туман — в следующем куске
+    const near = trackFrom((index) => ({ ...withFog(58).piece(0), index, fog: index === 1 ? { x0: 2, x1: 20 } : null }))
+    expect(fogWarning(near, at(55), rightOf(55))).toBe(true)
+  })
+
+  it('туман в кадре целиком — знака нет', () => {
+    const short = withFog(47)
+    const x = 60 + 40 - 2
+    expect(rightOf(x)).toBeGreaterThan(60 + 47)
+    expect(fogWarning(short, at(x), rightOf(x))).toBe(false)
+    expect(fogWarning(short, at(x), 60 + 46)).toBe(true)
   })
 })
 

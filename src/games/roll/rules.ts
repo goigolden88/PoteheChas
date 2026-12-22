@@ -21,6 +21,8 @@ import {
   ROLL_FEATHER_SECONDS,
   ROLL_FLAT_HEIGHT,
   ROLL_FLAT_SECONDS,
+  ROLL_FOG_NOTE_SECONDS,
+  ROLL_FOG_SHARE,
   ROLL_FOLLOW,
   ROLL_GRAVITY,
   ROLL_HOLD_MS,
@@ -45,7 +47,7 @@ import {
   type Nominal,
 } from './config'
 import { rollVariant } from './records'
-import { ROLL_ID_SPAN, makeTrack, type Block, type Piece, type Track } from './track'
+import { ROLL_ID_SPAN, makeTrack, type Block, type Fog, type Piece, type Track } from './track'
 
 // События шага — нажатия: «прижал» и «отпустил» (прыжок, держать — выше), «лечь» (свайп вниз), «разменять»;
 // с бонусами (Р-29) — «купить щит», «купить перо»
@@ -61,7 +63,9 @@ export type RollCause = 'crash' | 'fall' | 'quit'
 // (и находимых бонусов) и снесённых преград и арок (ближних кусков). Бонусы (Р-29): bonuses — включены в этом
 // забеге; shield, feather, magnet — шагов действия осталось (0 — не действует); double — зарядов второго прыжка;
 // bridge — фишка над провалом, который накрыл щит (мостик дотягивается до края и после щита); finds — находимых
-// подобрано
+// подобрано. Туман «Инфляция» (Р-32): fogTake — сколько съест полный проход нынешнего тумана (0 — ничего: «5», размен,
+// несданного меньше 20); fogLost — съедено в этом тумане (число у «Несданного»), fogNote — шагов ещё показывать его;
+// eaten — съедено за забег
 export type RollState = {
   seed: number
   bonuses: boolean
@@ -92,6 +96,10 @@ export type RollState = {
   double: number
   bridge: boolean
   finds: number
+  fogTake: number
+  fogLost: number
+  fogNote: number
+  eaten: number
 }
 
 // Шагов «держать — выше» и плашмя
@@ -101,6 +109,8 @@ export const ROLL_FLAT_STEPS = Math.round(ROLL_FLAT_SECONDS * ROLL_STEPS_PER_SEC
 export const ROLL_SHIELD_STEPS = Math.round(ROLL_SHIELD_SECONDS * ROLL_STEPS_PER_SECOND)
 export const ROLL_FEATHER_STEPS = Math.round(ROLL_FEATHER_SECONDS * ROLL_STEPS_PER_SECOND)
 export const ROLL_MAGNET_STEPS = Math.round(ROLL_MAGNET_SECONDS * ROLL_STEPS_PER_SECOND)
+// Шагов число потери видно после тумана
+export const ROLL_FOG_NOTE_STEPS = Math.round(ROLL_FOG_NOTE_SECONDS * ROLL_STEPS_PER_SECOND)
 
 // Новый забег; bonuses — настройка «Бонусы» (без неё — как до бонусов)
 export function startRun(seed: number, bonuses = false): RollState {
@@ -134,6 +144,10 @@ export function startRun(seed: number, bonuses = false): RollState {
     double: 0,
     bridge: false,
     finds: 0,
+    fogTake: 0,
+    fogLost: 0,
+    fogNote: 0,
+    eaten: 0,
   }
 }
 
@@ -167,7 +181,7 @@ export function buy(s: RollState, kind: BuyKind): RollState {
 export const baseSpeed = (steps: number): number => Math.min(ROLL_SPEED_MAX, ROLL_SPEED_START + ROLL_SPEED_GROWTH * steps * ROLL_DT)
 
 // Скорость сейчас: от времени и горок, не ниже старта и не выше предела
-export const speedOf = (s: RollState): number => Math.max(ROLL_SPEED_START, Math.min(ROLL_SPEED_MAX, baseSpeed(s.steps) + s.boost))
+export const speedOf = (s: Pick<RollState, 'steps' | 'boost'>): number => Math.max(ROLL_SPEED_START, Math.min(ROLL_SPEED_MAX, baseSpeed(s.steps) + s.boost))
 
 // Высота фишки: на ребре — диаметр, плашмя — ROLL_FLAT_HEIGHT
 export const heightOf = (s: Pick<RollState, 'flat'>): number => (s.flat > 0 ? ROLL_FLAT_HEIGHT : 1)
@@ -202,7 +216,7 @@ export const dailySeed = (day: string): number => daySeed(day, 'roll')
 // или повтор
 export type DailyPlay = { day: string; counted: boolean }
 
-// Строка «Поделиться»: «Потехе час · Катись, фишка · 23.12 · банк 340 · правила 3»; без бонусов — ещё пометка
+// Строка «Поделиться»: «Потехе час · Катись, фишка · 23.12 · банк 340 · правила 4»; без бонусов — ещё пометка
 // « · без бонусов» перед правилами. Номер правил — ROLL_RULES: разные у друзей — трассы разные (Р-31)
 export function rollShareLine(day: string, bank: number, bonuses: boolean): string {
   return shareLine(ROLL_TITLE, day, `банк ${bank}`) + (bonuses ? '' : ' · без бонусов') + ` · правила ${ROLL_RULES}`
@@ -219,11 +233,12 @@ export function rollResult(s: RollState, daily?: DailyPlay): GameResult {
 
 // ─── Трасса под фишкой ───────────────────────────────────────────────────────────────────────────
 
-type Spot = { piece: Piece; lx: number }
+type Spot = { piece: Piece; start: number; lx: number }
 
 function spotAt(track: Track, x: number): Spot {
   const i = track.indexAt(x)
-  return { piece: track.piece(i), lx: x - track.start(i) }
+  const start = track.start(i)
+  return { piece: track.piece(i), start, lx: x - start }
 }
 
 // Высота земли куска в точке (null — провал)
@@ -263,6 +278,44 @@ function withId(ids: readonly number[], id: number, piece: number): number[] {
   return [...ids.filter((k) => k >= from), id]
 }
 
+// ─── Туман «Инфляция» (Р-32) ─────────────────────────────────────────────────────────────────────
+
+// Туман трогает фишку от «25» и тяжелее: несданного меньше — ничего не берёт
+const foggy = (unbanked: number): boolean => unbanked >= ROLL_NOMINAL_FROM[25]
+
+// Сколько съест полный проход тумана, если на входе несданного столько: ⌊20 %⌋; «5» — ничего
+export const fogTakeOf = (unbanked: number): number => (foggy(unbanked) ? Math.floor((unbanked * ROLL_FOG_SHARE[0]) / ROLL_FOG_SHARE[1]) : 0)
+
+// Сколько из take положено съесть к точке lx — ровно по пути: у входа 0, на выходе — все
+const fogDue = (fog: Fog, lx: number, take: number): number =>
+  lx >= fog.x1 ? take : Math.max(0, Math.floor((take * (lx - fog.x0)) / (fog.x1 - fog.x0)))
+
+// Шаг в тумане: фишка прошла от s.x до spot.lx (высота, «плашмя» и прыжок не важны — важно место стола); unbanked —
+// несданное с мелочью этого шага. Съедает по одной, пока несданного не меньше 20; под щитом путь идёт, а фишки целы.
+// Несданного стало меньше 20 (съедено, разменяно, потрачено) — до конца этого тумана больше не берёт
+function fogStep(s: RollState, spot: Spot, unbanked: number): Pick<RollState, 'unbanked' | 'fogTake' | 'fogLost' | 'fogNote' | 'eaten'> {
+  const fog = spot.piece.fog
+  const from = s.x - spot.start
+  if (!fog || spot.lx < fog.x0 || from >= fog.x1) {
+    const fogNote = s.fogNote > 0 ? s.fogNote - 1 : 0
+    return { unbanked, fogTake: 0, fogLost: fogNote > 0 ? s.fogLost : 0, fogNote, eaten: s.eaten }
+  }
+  const entering = from < fog.x0
+  let fogTake = entering ? fogTakeOf(s.unbanked) : s.fogTake
+  let fogLost = entering ? 0 : s.fogLost
+  let eaten = s.eaten
+  if (!foggy(s.unbanked)) fogTake = 0
+  if (s.shield <= 0) {
+    for (let due = fogDue(fog, spot.lx, fogTake) - fogDue(fog, from, fogTake); due > 0 && foggy(unbanked); due--) {
+      unbanked -= 1
+      fogLost += 1
+      eaten += 1
+    }
+    if (!foggy(unbanked)) fogTake = 0
+  }
+  return { unbanked, fogTake, fogLost, fogNote: ROLL_FOG_NOTE_STEPS, eaten }
+}
+
 // ─── Нажатия ─────────────────────────────────────────────────────────────────────────────────────
 
 function press(s: RollState, e: RollEvent, looping: boolean): RollState {
@@ -287,7 +340,7 @@ function press(s: RollState, e: RollEvent, looping: boolean): RollState {
 
 // ─── Шаг ─────────────────────────────────────────────────────────────────────────────────────────
 
-// Один шаг времени: нажатия этого шага по порядку, движение, столкновения, мелкие фишки
+// Один шаг времени: нажатия этого шага по порядку, движение, столкновения, мелкие фишки, туман
 export function step(state: RollState, events: readonly RollEvent[], track: Track): RollState {
   if (state.status !== 'play') return state
   let s = state
@@ -416,6 +469,9 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     }
   }
 
+  // Туман: съедает долю несданного по пути; номинал полегчает со следующего шага
+  const fog = fogStep(s, spot, unbanked)
+
   // Горки: под горку разгон, в горку потеря (тяжёлая — сильнее); добавка гаснет
   let boost = s.boost
   if (onGround) boost -= slope * (slope < 0 ? ROLL_DOWNHILL[n] : ROLL_UPHILL[n]) * ROLL_DT
@@ -442,7 +498,7 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     cut,
     flat,
     dive,
-    unbanked,
+    ...fog,
     coins,
     taken,
     smashed,
