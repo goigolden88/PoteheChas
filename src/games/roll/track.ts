@@ -31,6 +31,20 @@ import {
   ROLL_PIT,
   ROLL_RAMP,
   ROLL_REACT,
+  ROLL_SHELF,
+  ROLL_SHELF_COINS,
+  ROLL_SHELF_CYCLE,
+  ROLL_SHELF_EVERY,
+  ROLL_SHELF_FIND,
+  ROLL_SHELF_FIND_EDGE,
+  ROLL_SHELF_FIRST,
+  ROLL_SHELF_FOG,
+  ROLL_SHELF_FOG_FROM,
+  ROLL_SHELF_HILL,
+  ROLL_SHELF_OFTEN,
+  ROLL_SHELF_OFTEN_EVERY,
+  ROLL_SHELF_TRAIL,
+  ROLL_SHELF_UNDER,
   ROLL_STAIRS,
   ROLL_TAIL,
   ROLL_WARMUP_LEN,
@@ -59,6 +73,9 @@ export type Found = { id: number; kind: FindKind; x: number; y: number }
 // Туман «Инфляция» (Р-32): полоса стола от x0 до x1 — съедает долю несданного, пока фишка над ней (rules.ts)
 export type Fog = { x0: number; x1: number }
 
+// «Полка» (Р-33): верхний этаж от x0 до x1 на высоте y — опора только сверху: снизу фишка пролетает сквозь неё
+export type Shelf = { x0: number; x1: number; y: number }
+
 // Кусок трассы; координаты — от начала куска, в диаметрах
 export type Piece = {
   index: number
@@ -71,14 +88,17 @@ export type Piece = {
   coins: Coin[]
   hazards: Hazard[]
   loop: { x0: number; x1: number } | null
-  // Туман куска (только у стола) или null; с бонусами и без — тот же
+  // Полка над столом (только у куска 'shelf') или null
+  shelf: Shelf | null
+  // Туман куска (у стола или под полкой) или null; с бонусами и без — тот же
   fog: Fog | null
-  // Находимый бонус куска; бонусы выключены — всегда null (остальное — то же)
+  // Находимый бонус куска и находимый на полке; бонусы выключены — всегда null (остальное — то же)
   found: Found | null
+  shelfFound: Found | null
 }
 
 // Номера предметов куска: index × ROLL_ID_SPAN + порядковый — собранная фишка и снесённая преграда узнаются по номеру;
-// у находимого бонуса — последний номер куска
+// у находимого бонуса — последний номер куска, у находимого на полке — предпоследний
 export const ROLL_ID_SPAN = 256
 
 // Зерно куска i — от зерна трассы и номера, без предыдущих кусков
@@ -89,6 +109,15 @@ export function levelOf(index: number): RollLevel {
   let level = ROLL_LEVELS[0]
   for (const l of ROLL_LEVELS) if (l.from <= index) level = l
   return level
+}
+
+// Которая по порядку полка в куске с этим номером (0, 1, 2…); null — куска с полкой здесь нет. Только по номеру: место
+// известно без предыдущих кусков
+export function shelfNumber(index: number): number | null {
+  if (index < ROLL_SHELF_FIRST) return null
+  const rare = (ROLL_SHELF_OFTEN - ROLL_SHELF_FIRST) / ROLL_SHELF_EVERY
+  const [from, every, before] = index < ROLL_SHELF_OFTEN ? [ROLL_SHELF_FIRST, ROLL_SHELF_EVERY, 0] : [ROLL_SHELF_OFTEN, ROLL_SHELF_OFTEN_EVERY, rare]
+  return (index - from) % every === 0 ? before + (index - from) / every : null
 }
 
 // Выбор по весам целыми: вес 0 — не выпадает
@@ -114,6 +143,7 @@ class Builder {
   coins: Coin[] = []
   hazards: Hazard[] = []
   loop: { x0: number; x1: number } | null = null
+  shelf: Shelf | null = null
   readonly index: number
   readonly rng: RandomBytes
 
@@ -192,10 +222,21 @@ class Builder {
       coins: this.coins.map((c) => ({ id: c.id, x: d(c.x), y: d(c.y) })),
       hazards: this.hazards.map((h) => ({ x0: d(h.x0), x1: d(h.x1), limit: h.limit })),
       loop: this.loop && { x0: d(this.loop.x0), x1: d(this.loop.x1) },
+      shelf: this.shelf && { x0: d(this.shelf.x0), x1: d(this.shelf.x1), y: d(this.shelf.y) },
       fog: null,
       found: null,
+      shelfFound: null,
     }
   }
+}
+
+// Преграда на столе: стопка карт, кубик или стакан; над ней — может быть дуга мелких фишек
+function obstacle(b: Builder, kind: BlockKind): void {
+  const { w, h, floors } = ROLL_BLOCKS[kind]
+  b.blocks.push({ id: b.id(), kind, x0: b.x, x1: b.x + w, y: b.y, h, floors })
+  b.hazard(b.x, b.x + w, kind === 'bigDie' ? 100 : 500)
+  b.coinArc(b.x + w / 2, b.y)
+  b.flat(w)
 }
 
 // Ровный стол с преградами: perTable штук; «трудный» — первая преграда большой кубик (не по силам «500»)
@@ -209,13 +250,7 @@ function table(b: Builder, level: RollLevel, hard: boolean): void {
       b.hazard(b.x, b.x + w, 500)
       b.coinLine(b.x + 5, b.x + w - 5, ROLL_COIN_ARCH)
       b.flat(w)
-    } else {
-      const { w, h, floors } = ROLL_BLOCKS[kind]
-      b.blocks.push({ id: b.id(), kind, x0: b.x, x1: b.x + w, y: b.y, h, floors })
-      b.hazard(b.x, b.x + w, kind === 'bigDie' ? 100 : 500)
-      b.coinArc(b.x + w / 2, b.y)
-      b.flat(w)
-    }
+    } else obstacle(b, kind)
   }
 }
 
@@ -283,8 +318,36 @@ function loop(b: Builder, level: RollLevel): void {
   b.flat(ROLL_LOOP.len)
 }
 
-// Кусок вида kind ступени level; rng — от зерна куска. Для тестов — любой вид на любой ступени
-export function makePiece(index: number, rng: RandomBytes, level: RollLevel, kind: PieceKind, hard: boolean): Piece {
+// «Полка» (Р-33): перед ней — пустой стол с дорожкой мелких фишек вверх, под ней — обычные преграды стола (без арок и
+// большого кубика) с обычными расстояниями, после края — пустой стол: фишка спрыгивает на него сама. withHill — под
+// началом полки горка-подставка: с неё достаёт любая
+function shelf(b: Builder, level: RollLevel, withHill: boolean): void {
+  const { h, lead, clear, hill } = ROLL_SHELF
+  const run = withHill ? hill * b.between(ROLL_SHELF.slopeMin, ROLL_SHELF.slopeMax) : 0
+  const x0 = b.x + lead
+  const x1 = x0 + b.between(ROLL_SHELF.lenMin, ROLL_SHELF.lenMax)
+  b.shelf = { x0, x1, y: h }
+  for (const [back, y] of ROLL_SHELF_TRAIL) b.coin(x0 - back, y)
+  for (let k = 1; k <= ROLL_SHELF_COINS; k++) b.coin(x0 + k * ROLL_COIN_STEP, h + ROLL_COIN_LIFT)
+  b.flat(lead - run)
+  if (withHill) {
+    b.slope(run, hill)
+    b.flat(ROLL_SHELF.top)
+    b.slope(run, 0)
+  }
+  for (;;) {
+    const kind = pickWeighted({ ...level.items, arch: 0 }, b.rng) as Exclude<ItemKind, 'arch'>
+    if (b.x + level.gap + ROLL_BLOCKS[kind].w > x1 - clear) break
+    b.lead(level.gap)
+    obstacle(b, kind)
+  }
+  b.flat(x1 - b.x)
+  b.coinLine(x1 - clear, x1 - ROLL_COIN_STEP, ROLL_SHELF_UNDER)
+}
+
+// Кусок вида kind ступени level; rng — от зерна куска; withHill — у полки горка под началом. Для тестов — любой вид на
+// любой ступени
+export function makePiece(index: number, rng: RandomBytes, level: RollLevel, kind: PieceKind, hard: boolean, withHill = false): Piece {
   const b = new Builder(index, rng)
   const isHard = hard && (kind === 'table' || kind === 'pit' || kind === 'stairs')
   if (kind === 'table') table(b, level, isHard)
@@ -292,8 +355,9 @@ export function makePiece(index: number, rng: RandomBytes, level: RollLevel, kin
   else if (kind === 'ramp') ramp(b, level)
   else if (kind === 'pit') pit(b, level, isHard)
   else if (kind === 'stairs') stairs(b, level, isHard)
+  else if (kind === 'shelf') shelf(b, level, withHill)
   else loop(b, level)
-  return b.finish(kind, isHard, kind === 'loop' ? ROLL_REACT : ROLL_TAIL)
+  return b.finish(kind, isHard, kind === 'loop' ? ROLL_REACT : kind === 'shelf' ? ROLL_SHELF.tail : ROLL_TAIL)
 }
 
 // Разгон: ровный стол без преград с дорожкой мелких фишек
@@ -313,8 +377,9 @@ export function warmupPiece(index: number): Piece {
 export const findSeed = (seed: number, group: number): number => pieceSeed((seed ^ 0x6b6f6e75) >>> 0, group + 0x40000)
 
 // Где находимый можно взять фишкой «5»: между двумя соседними мелкими фишками одной дорожки или дуги (шаг не
-// больше ROLL_COIN_STEP по длине, не больше шага дуги по высоте; не в петле); нет таких — посреди пустого
-// стола перед преградой на высоте мелкой фишки (катящаяся фишка берёт сама)
+// больше ROLL_COIN_STEP по длине, не больше шага дуги по высоте; не в петле; у куска с полкой — только на столе под
+// ней: у полки свой находимый); нет таких — посреди пустого стола перед преградой на высоте мелкой фишки (катящаяся
+// фишка берёт сама)
 export function findSpots(p: Piece): { x: number; y: number }[] {
   const out: { x: number; y: number }[] = []
   const eps = 1e-6
@@ -325,6 +390,7 @@ export function findSpots(p: Piece): { x: number; y: number }[] {
     const b = p.coins[k]
     if (Math.abs(b.x - a.x) > ROLL_COIN_STEP / 10 + eps || Math.abs(b.y - a.y) > rise + eps) continue
     if (inLoop(a.x) || inLoop(b.x)) continue
+    if (p.shelf && (a.x < p.shelf.x0 || Math.max(a.y, b.y) > p.shelf.y)) continue
     out.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
   }
   if (!out.length) out.push({ x: (p.ground[0].x0 + p.ground[0].x1) / 2, y: p.ground[0].y0 + ROLL_COIN_LIFT / 10 })
@@ -344,10 +410,22 @@ export function foundOf(seed: number, p: Piece): Found | null {
   return { id: p.index * ROLL_ID_SPAN + ROLL_ID_SPAN - 1, kind, x: at.x, y: at.y }
 }
 
+// Находимый на полке куска p (Р-33) или null: свой поток от зерна трассы и номера куска, сверх обычных находимых; место —
+// на высоте мелкой фишки над полкой, катящаяся по ней берёт сама
+export function shelfFoundOf(seed: number, p: Piece): Found | null {
+  if (!p.shelf) return null
+  const rng = seeded(findSeed(seed, p.index + 0x100000))
+  if (randomBelow(4, rng) >= ROLL_SHELF_FIND) return null
+  const kind = ROLL_FIND_KINDS[randomBelow(ROLL_FIND_KINDS.length, rng)]
+  const room = Math.round((p.shelf.x1 - p.shelf.x0) * 10) - 2 * ROLL_SHELF_FIND_EDGE
+  const x = Math.round(p.shelf.x0 * 10) + ROLL_SHELF_FIND_EDGE + randomBelow(room + 1, rng)
+  return { id: p.index * ROLL_ID_SPAN + ROLL_ID_SPAN - 2, kind, x: x / 10, y: p.shelf.y + ROLL_COIN_LIFT / 10 }
+}
+
 // Кусок i трассы с зерном seed; bonuses — с находимыми бонусами (остальное в куске то же)
 export function buildPiece(seed: number, index: number, bonuses = false): Piece {
   const piece = basePiece(seed, index)
-  return bonuses ? { ...piece, found: foundOf(seed, piece) } : piece
+  return bonuses ? { ...piece, found: foundOf(seed, piece), shelfFound: shelfFoundOf(seed, piece) } : piece
 }
 
 function basePiece(seed: number, index: number): Piece {
@@ -355,21 +433,29 @@ function basePiece(seed: number, index: number): Piece {
   const rng = seeded(pieceSeed(seed, index))
   const level = levelOf(index)
   const drawn = pickWeighted(level.kinds, rng)
-  const kind = index === ROLL_FOG_FIRST ? 'table' : drawn // первый туман — всегда на столе
   const hard = randomBelow(ROLL_HARD_OF, rng) < level.hard
-  const piece = makePiece(index, rng, level, kind, hard)
+  const n = shelfNumber(index) // полки — по номеру куска, жребий вида им не нужен
+  const piece = n === null ? makePiece(index, rng, level, drawn, hard) : makePiece(index, rng, level, 'shelf', false, n % ROLL_SHELF_CYCLE === ROLL_SHELF_HILL)
   return { ...piece, fog: fogOf(piece, rng) }
 }
 
 // Туман куска p или null — из того же потока зерна куска, после всего остального (преграды и мелкие фишки от него
-// не зависят). Решения — целыми, в десятых долях диаметра; стол короче — туман короче
+// не зависят). Под полкой — у каждой третьей (первый туман трассы — ROLL_FOG_FIRST — под ней), на столах — через
+// ROLL_FOG_EVERY после него, по жребию. Решения — целыми, в десятых долях диаметра; места меньше — туман короче
 export function fogOf(p: Piece, rng: RandomBytes): Fog | null {
-  if (p.kind !== 'table' || p.index < ROLL_FOG_FIRST || (p.index - ROLL_FOG_FIRST) % ROLL_FOG_EVERY !== 0) return null
-  if (p.index !== ROLL_FOG_FIRST && randomBelow(4, rng) >= ROLL_FOG_TABLES) return null
-  const room = Math.round(p.len * 10) - 2 * ROLL_FOG.edge
-  if (room <= 0) return null
-  const len = Math.min(room, ROLL_FOG.lenMin + randomBelow(ROLL_FOG.lenMax - ROLL_FOG.lenMin + 1, rng))
-  const x0 = ROLL_FOG.edge + randomBelow(room - len + 1, rng)
+  let from: number = ROLL_FOG.edge
+  let to = Math.round(p.len * 10) - ROLL_FOG.edge
+  if (p.shelf) {
+    if ((shelfNumber(p.index) ?? 0) % ROLL_SHELF_CYCLE !== ROLL_SHELF_FOG) return null
+    from = Math.round(p.shelf.x0 * 10) + ROLL_SHELF_FOG_FROM
+    to = Math.round(p.shelf.x1 * 10) - ROLL_FOG.edge
+  } else {
+    if (p.kind !== 'table' || p.index <= ROLL_FOG_FIRST || (p.index - ROLL_FOG_FIRST) % ROLL_FOG_EVERY !== 0) return null
+    if (randomBelow(4, rng) >= ROLL_FOG_TABLES) return null
+  }
+  if (to <= from) return null
+  const len = Math.min(to - from, ROLL_FOG.lenMin + randomBelow(ROLL_FOG.lenMax - ROLL_FOG.lenMin + 1, rng))
+  const x0 = from + randomBelow(to - from - len + 1, rng)
   return { x0: x0 / 10, x1: (x0 + len) / 10 }
 }
 

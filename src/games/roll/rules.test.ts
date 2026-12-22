@@ -49,7 +49,7 @@ import { makeTrack, trackFrom, type Block, type Piece, type Track } from './trac
 
 // Пробная трасса: кусок 0 — свой, дальше ровные столы
 function piece(over: Partial<Piece> = {}, len = 60): Piece {
-  return { index: 0, kind: 'table', hard: false, len, ground: [{ x0: 0, x1: len, y0: 0, y1: 0, pit: false }], blocks: [], arches: [], coins: [], hazards: [], loop: null, fog: null, found: null, ...over }
+  return { index: 0, kind: 'table', hard: false, len, ground: [{ x0: 0, x1: len, y0: 0, y1: 0, pit: false }], blocks: [], arches: [], coins: [], hazards: [], loop: null, shelf: null, fog: null, found: null, shelfFound: null, ...over }
 }
 const trackOf = (first: Piece): Track => trackFrom((i) => (i === 0 ? first : { ...piece({}, 40), index: i }))
 const flatTrack = trackOf(piece())
@@ -299,8 +299,8 @@ describe('запись забега', () => {
     }
   })
 
-  it('версии 1–3, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
-    expect(ROLL_RULES).toBe(4)
+  it('версии 1–4, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
+    expect(ROLL_RULES).toBe(5)
     const good = toSaved(live.state, live.log)
     // Запись версии 1 — без bonuses (до Р-29), версии 2 — с ним; журнал и по новой трассе годный — всё равно сброс
     const { bonuses: _, ...v1 } = { ...good, rules: 1 }
@@ -310,6 +310,7 @@ describe('запись забега', () => {
       { ...good, rules: 1 },
       { ...good, rules: 2 },
       { ...good, rules: 3 }, // до тумана (Р-32)
+      { ...good, rules: 4 }, // до полки (Р-33)
       { rules: 2, seed: dailySeed(day), steps: 0, events: [], bonuses: true, daily: { day, counted: true } },
       { ...good, rules: 0 },
       { seed: 1, steps: 1, events: [] },
@@ -701,13 +702,181 @@ describe('туман «Инфляция»', () => {
   })
 })
 
+// ─── «Полка» (Р-33) ──────────────────────────────────────────────────────────────────────────────
+
+describe('полка', () => {
+  // Ровный стол, полка 20…50 на высоте 2,5
+  const shelf = { x0: 20, x1: 50, y: 2.5 }
+  const track = trackOf(piece({ shelf }, 80))
+  const H = shelf.y
+  const from = (x: number, unbanked = 0, over: Partial<RollState> = {}): RollState => ({ ...startRun(1, true), x, unbanked, ...over })
+  // Прыжок с полным удержанием (или отпустил через hold шагов) из состояния s — до касания опоры; верх пути
+  const jump = (s: RollState, on: Track = track, hold = ROLL_HOLD_STEPS): { s: RollState; top: number } => {
+    let k = 0
+    let top = 0
+    do {
+      s = step(s, k === 0 ? ['down'] : k === hold ? ['up'] : [], on)
+      top = Math.max(top, s.y)
+      k++
+    } while (s.status === 'play' && !s.onGround)
+    return { s, top }
+  }
+  const onShelf = (x = 25, unbanked = 0, over: Partial<RollState> = {}): RollState => from(x, unbanked, { y: H, floor: 1, ...over })
+
+  it('с ровного стола полным прыжком — «5» и «25», «100» и «500» — нет; «Перо» пускает любую', () => {
+    const enters = (n: Nominal, over: Partial<RollState> = {}) => jump(from(20, UNBANKED[n], over)).s.floor === 1
+    expect(([5, 25, 100, 500] as Nominal[]).map((n) => enters(n))).toEqual([true, true, false, false])
+    expect(([5, 25, 100, 500] as Nominal[]).map((n) => enters(n, { feather: 300 }))).toEqual([true, true, true, true])
+    // Прежний допуск приземления (0,3) к полке не применяется: «100» взлетает до 2,24
+    const heavy = jump(from(20, UNBANKED[100]))
+    expect(heavy.top).toBeGreaterThan(H - 0.3)
+    expect(heavy.s).toMatchObject({ y: 0, floor: 0, onGround: true })
+  })
+
+  it('короткое касание не достаёт никому; «25» — только с полным удержанием', () => {
+    for (const n of [5, 25, 100, 500] as Nominal[]) expect(jump(from(20, UNBANKED[n]), track, 1).s.floor).toBe(0)
+    expect(jump(from(20, UNBANKED[25]), track, ROLL_HOLD_STEPS - 1).s.floor).toBe(0)
+    expect(jump(from(20, UNBANKED[25])).s.floor).toBe(1)
+  })
+
+  it('взлёт сквозь полку: снизу не бьётся, встаёт сверху ровно на её высоту и едет без преград', () => {
+    let s = step(from(30), ['down'], track)
+    let crossed = false
+    while (!s.onGround) {
+      const before = s
+      s = step(s, [], track)
+      if (before.y < H && s.y > H) crossed = before.vy > 0 && s.vy > 0
+    }
+    expect(crossed).toBe(true)
+    expect(s).toMatchObject({ y: H, floor: 1, vy: 0, status: 'play' })
+    const die: Block = { id: 7, kind: 'die', x0: 40, x1: 41, y: 0, h: 1, floors: 0 }
+    const over = run(s, trackOf(piece({ shelf, blocks: [die] }, 80)), (k) => k.x > 45)
+    expect(over).toMatchObject({ y: H, floor: 1, onGround: true, status: 'play' })
+  })
+
+  it('край без нажатий — обрыв: спрыгивает на стол сама, жизнь цела, летит до 4 диаметров', () => {
+    for (const steps of [0, 20_000]) {
+      const off = run(onShelf(45, 0, { steps }), track, (k) => !k.onGround)
+      expect(off).toMatchObject({ floor: 0, dive: false })
+      expect(off.x).toBeGreaterThanOrEqual(shelf.x1)
+      const landed = run(off, track, (k) => k.onGround)
+      expect(landed).toMatchObject({ status: 'play', y: 0, floor: 0, flat: 0 })
+      expect(landed.x - shelf.x1).toBeLessThanOrEqual(4.2)
+    }
+  })
+
+  it('«лечь» клавишей на полке — спрыгивает сразу; на столе — плашмя 0,6 с, прыжок из «плашмя» работает', () => {
+    let s = step(onShelf(), ['lie'], track)
+    expect(s).toMatchObject({ onGround: false, floor: 0, dive: true, flat: 0 })
+    expect(s.y).toBeLessThan(H)
+    s = run(s, track, (k) => k.onGround)
+    expect(s).toMatchObject({ y: 0, floor: 0, dive: false, flat: ROLL_FLAT_STEPS - 1, status: 'play' })
+    expect(jump(s).s).toMatchObject({ y: H, floor: 1, flat: 0 })
+  })
+
+  it('свайп: касание даёт прыжок, потом «лечь» — пока летит вниз, полки нет', () => {
+    for (const wait of [1, 5, 12, 18]) {
+      let s = step(onShelf(), ['down'], track)
+      expect(s).toMatchObject({ onGround: false, floor: 1 })
+      for (let k = 1; k < wait; k++) s = step(s, [], track)
+      expect(s.y).toBeGreaterThan(H)
+      s = run(step(s, ['lie'], track), track, (k) => k.onGround)
+      expect(s).toMatchObject({ y: 0, floor: 0, status: 'play' })
+      expect(s.flat).toBeGreaterThan(0)
+    }
+    // «Лечь» на взлёте со стола — на полку не встаёт
+    let up = step(from(22), ['down'], track)
+    for (let k = 0; k < 14; k++) up = step(up, [], track)
+    expect(up.y).toBeGreaterThan(H)
+    expect(run(step(up, ['lie'], track), track, (k) => k.onGround)).toMatchObject({ y: 0, floor: 0 })
+    // Прыжок без «лечь» — снова на полку
+    expect(jump(onShelf()).s).toMatchObject({ y: H, floor: 1 })
+  })
+
+  it('спрыгнул у самого края и прыгнул за край — на стол, жизнь цела', () => {
+    for (const events of [['lie'], ['down', 'lie'], ['down']] as RollEvent[][]) {
+      const s = run(step(onShelf(shelf.x1 - 0.2), events, track), track, (k) => k.onGround)
+      expect(s).toMatchObject({ y: 0, floor: 0, status: 'play' })
+    }
+  })
+
+  it('начало полки бок не имеет: ниже её высоты фишка проходит под ней', () => {
+    expect(run(from(5), track, (k) => k.x > 60)).toMatchObject({ status: 'play', y: 0, floor: 0 })
+    // Падает перед самым началом — под полку
+    const low = run(from(19.8, 0, { y: 2.4, vy: -1, onGround: false }), track, (k) => k.onGround)
+    expect(low).toMatchObject({ status: 'play', y: 0, floor: 0 })
+  })
+
+  it('туман под полкой: верхом не берёт ничего; спрыгнул посередине — съедено только за оставшийся путь', () => {
+    const foggy = trackOf(piece({ shelf, fog: { x0: 30, x1: 45 } }, 80))
+    const top = run(onShelf(25, 60), foggy, (k) => k.x > 55)
+    expect(top).toMatchObject({ eaten: 0, unbanked: 60, fogLost: 0 })
+    // Прыжок с полки над туманом — тоже
+    const hop = run(onShelf(25, 60), foggy, (k) => k.x > 48, (k) => (k.onGround && k.x < 40 ? ['down'] : []))
+    expect(hop.eaten).toBe(0)
+    expect(run(from(25, 60), foggy, (k) => k.x > 55)).toMatchObject({ eaten: 12, unbanked: 48 })
+    const down = run(onShelf(25, 60), foggy, (k) => k.x > 55, (k) => (k.floor === 1 && k.onGround && k.x >= 37.5 ? ['lie'] : []))
+    expect([down.eaten, down.unbanked]).toEqual([6, 54])
+  })
+
+  it('второй прыжок: «500» с ровного стола — на полку', () => {
+    let s = step(from(22, 150, { double: 1 }), ['down'], track)
+    while (s.vy > 0) s = step(s, [], track)
+    s = jump(s).s
+    expect(s).toMatchObject({ y: H, floor: 1, double: 0 })
+    // И после «лечь» второй прыжок полку возвращает
+    let back = step(onShelf(25, 0, { double: 1 }), ['lie'], track)
+    back = jump(back).s
+    expect(back).toMatchObject({ y: H, floor: 1, dive: false })
+  })
+
+  it('мелочь — своя на каждом этаже, «Магнит» достаёт и соседний; находимый на полке подбирается', () => {
+    const coins = [{ id: 1, x: 30, y: 0.5 }, { id: 2, x: 32, y: 3 }]
+    const rich = trackOf(piece({ shelf, coins, shelfFound: { id: 254, kind: 'double', x: 35, y: 3 } }, 80))
+    const past = (k: RollState) => k.x > 40
+    expect(run(from(25), rich, past)).toMatchObject({ taken: [1], finds: 0 })
+    expect(run(onShelf(), rich, past)).toMatchObject({ taken: [2, 254], finds: 1, double: 1 })
+    expect(run(from(25, 0, { magnet: 300 }), rich, past).coins).toBe(2)
+    expect(run(onShelf(25, 0, { magnet: 300 }), rich, past).coins).toBe(2)
+  })
+
+  it('где полки нет, этаж всегда — стол', () => {
+    const live = runBot(0xabc, makeTrack(0xabc), 12)
+    expect(live.state.x).toBeLessThan(makeTrack(0xabc).start(6) + 10)
+    expect(live.state.floor).toBe(0)
+  })
+
+  it('переигранная запись равна живому состоянию — на полке, в прыжке с неё и после «лечь»', () => {
+    const seed = 0x5e1f
+    const t = makeTrack(seed, true)
+    const bot = makeBot(t, 55, true)
+    let s = startRun(seed, true)
+    const log: RollLog = []
+    const go = (events: RollEvent[]) => {
+      for (const e of events) log.push([s.steps, e])
+      s = step(s, events, t)
+      if (s.steps % 7 === 0) expect(parseRoll(JSON.parse(JSON.stringify(toSaved(s, log))), t)?.state).toEqual(s)
+    }
+    while (s.status === 'play' && s.floor === 0) go(bot(s))
+    expect(s).toMatchObject({ floor: 1, status: 'play' })
+    for (let k = 0; k < 30; k++) go([])
+    go(['down'])
+    for (let k = 0; k < 8; k++) go([])
+    expect(s.floor).toBe(1)
+    go(['lie', 'up'])
+    for (let k = 0; k < 10; k++) go([])
+    expect(s).toMatchObject({ floor: 0, status: 'play' })
+    expect(parseRoll(JSON.parse(JSON.stringify(toSaved(s, log))))?.state).toEqual(s)
+  })
+})
+
 // ─── Уровень дня (Р-11, Р-30) ────────────────────────────────────────────────────────────────────
 
 describe('уровень дня', () => {
   const day = '20261221'
   const seed = dailySeed(day)
   // Куски трассы без находимых бонусов — что видит каждый в этот день
-  const pieces = (track: Track, n = 40) => Array.from({ length: n }, (_, i) => ({ ...track.piece(i), found: null }))
+  const pieces = (track: Track, n = 40) => Array.from({ length: n }, (_, i) => ({ ...track.piece(i), found: null, shelfFound: null }))
 
   it('зерно дня — daySeed(день, «roll»), закреплено в src/random.test.ts', () => {
     expect(seed).toBe(daySeed(day, 'roll'))
@@ -763,14 +932,14 @@ describe('уровень дня', () => {
     const s: RollState = { ...startRun(seed, true), status: 'over', cause: 'crash', bank: 340 }
     expect(rollResult(s, { day, counted: true })).toEqual({
       ...rollResult(s),
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 4' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 5' },
     })
     const plain: RollState = { ...s, bonuses: false }
     expect(rollResult(plain, { day, counted: true })).toEqual({
       walletDelta: 113,
       score: 340,
       variant: 'без бонусов #2',
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 4' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 5' },
     })
     expect(rollShareLine('20270105', 0, true)).toBe(`Потехе час · Катись, фишка · 05.01 · банк 0 · правила ${ROLL_RULES}`)
   })

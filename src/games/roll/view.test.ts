@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { seeded } from '../../random'
-import { ROLL_BLOCKS, ROLL_CANVAS_ASPECT, ROLL_LEVELS, ROLL_REACT_SECONDS, ROLL_SPEED_MAX, ROLL_SPEED_START, ROLL_VIEW_HERO, ROLL_VIEW_MIN } from './config'
+import { ROLL_BLOCKS, ROLL_CANVAS_ASPECT, ROLL_JUMP_HEIGHT, ROLL_LEVELS, ROLL_REACT_SECONDS, ROLL_SHELF, ROLL_SPEED_MAX, ROLL_SPEED_START, ROLL_VIEW_HERO, ROLL_VIEW_MIN } from './config'
 import { startRun } from './rules'
 import { makePiece, makeTrack, trackFrom } from './track'
 import { cameraFor, fogWarning, groundAt, heroPose, LOOP_R, loopPath, screenX, screenY, spanFor, type Camera, type Focus } from './view'
@@ -67,6 +67,26 @@ describe('камера «Катись, фишка»', () => {
     for (let k = 0; k < 120; k++) c = cameraFor(onTable(ROLL_SPEED_START, 42), 320, 192, c, 1 / 60)
     expect(inside(c, 41.5, 42.5, 0, 1)).toBe(true)
     expect(screenY(c, 0)).toBeGreaterThan(192 / 2)
+  })
+
+  it('на полке (Р-33) камера не прыгает: «стол» — стол под ней; прыжок с полки и стол — целиком в кадре', () => {
+    const seed = 7
+    const track = makeTrack(seed)
+    const at = track.start(6) + track.piece(6).shelf!.x0 + 15
+    expect(groundAt(track, at)).toBe(0)
+    for (const speed of [ROLL_SPEED_START, ROLL_SPEED_MAX]) {
+      for (const width of [288, 328, 358, 608]) {
+        const height = width * ROLL_CANVAS_ASPECT
+        const table = cameraFor(onTable(speed, at), width, height, null, 0)
+        const y = ROLL_SHELF.h / 10
+        // Верх полного прыжка с полки: 2,5 + 3,2 + сама фишка = 6,7
+        for (const up of [0, ROLL_JUMP_HEIGHT]) {
+          const c = cameraFor({ x: at, y: y + up, top: y + up + 1, ground: 0, speed }, width, height, table, 1 / 60)
+          expect(c.bottom).toBeCloseTo(table.bottom, 9)
+          expect(inside(c, at - 0.5, at + 0.5, 0, y + up + 1)).toBe(true)
+        }
+      }
+    }
   })
 })
 

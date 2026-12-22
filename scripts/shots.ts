@@ -20,7 +20,7 @@ import { pathToFileURL } from 'node:url'
 import { build, preview } from 'vite'
 import { ANIM_COIN_TOSS, ANIM_ZERO_BURSTS, ANIM_ZERO_SPARKS, FEEDBACK_URL } from '../src/config.ts'
 import { rateWords, ROLL_BANK_RATE, rollReward } from '../src/games/rewards.ts'
-import { ROLL_CANVAS_ASPECT, ROLL_CASH_RATE, ROLL_PRICE, ROLL_RULES, ROLL_STEPS_PER_SECOND } from '../src/games/roll/config.ts'
+import { ROLL_BOT_CASH, ROLL_BOT_CASH_UP, ROLL_CANVAS_ASPECT, ROLL_CASH_RATE, ROLL_PRICE, ROLL_RULES, ROLL_SPEED_MAX, ROLL_STEPS_PER_SECOND } from '../src/games/roll/config.ts'
 import { daySeed } from '../src/random.ts'
 import { hourglassIcon } from './icons.ts'
 
@@ -196,6 +196,21 @@ class Device {
       return true
     })()`)
     if (!done) throw new Error(`нет кнопки «${text}»`)
+  }
+
+  // Свайп вниз от середины видимого элемента selector на dy px — настоящими событиями мыши (на экране она — как палец)
+  async swipeDown(selector: string, dy: number): Promise<void> {
+    const [x, y] = await this.eval<[number, number]>(`(() => {
+      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect()
+      return [r.left + r.width / 2, r.top + r.height / 3]
+    })()`)
+    const send = (type: string, at: number, buttons: number) =>
+      this.cdp.send('Input.dispatchMouseEvent', { type, x, y: at, button: 'left', buttons, clickCount: 1 }, this.session)
+    await send('mousePressed', y, 1)
+    await sleep(50)
+    await send('mouseMoved', y + dy, 1)
+    await sleep(50)
+    await send('mouseReleased', y + dy, 0)
   }
 
   private width = 0 // ширина окна сейчас (0 — своя)
@@ -3243,10 +3258,11 @@ function findRollSave(
   bonuses: boolean,
   what: string,
   pick: (state: RollState, log: RollLog, track: ReturnType<RollGame['makeTrack']>) => RollSave | null,
+  up = false, // линия бота «вверх» (Р-33): запрыгивает на полки, меняет с ROLL_BOT_CASH_UP
 ): RollSave {
   for (let seed = ROLL_SAVE_SEED; seed < ROLL_SAVE_SEED + ROLL_SAVE_SEEDS; seed++) {
     const track = g.makeTrack(seed, bonuses)
-    const run = g.runBot(seed, track, ROLL_SAVE_SECONDS, ROLL_SAVE_SECONDS, bonuses)
+    const run = g.runBot(seed, track, ROLL_SAVE_SECONDS, ROLL_SAVE_SECONDS, bonuses, up ? ROLL_BOT_CASH_UP : ROLL_BOT_CASH, up)
     let s = g.startRun(seed, bonuses)
     let k = 0
     while (s.steps < run.state.steps && s.status === 'play') {
@@ -3276,8 +3292,21 @@ function rollToFog(g: RollGame, s: RollState, track: ReturnType<RollGame['makeTr
 // Записи: paused — без бонусов, есть банк (в кошелёк придёт хоть одна фишка), номинал не «5», без нажатий скоро
 // авария; shield — с бонусами, куплен «Щит», есть заряд двойного прыжка и на «Перо» хватает. Туман (Р-32), номинал
 // «100»: ahead — туман ещё не в кадре, знак «%»; enter — вот-вот въедет, без нажатий жива ещё 2,5 с; inside — в тумане,
-// часть съедена, впереди в тумане стоит преграда
-type RollSaves = { game: RollGame; paused: RollSave; shield: RollSave; ahead: RollSave; enter: RollSave; inside: RollSave }
+// часть съедена, впереди в тумане стоит преграда. Полка (Р-33), всё на пределе скорости и с номиналом «25»: shelf — полка
+// впереди, без горки; over — фишка на полке над туманом; hill — впереди полка с горкой; drop — на полке, спрыгнуть
+// безопасно ещё полсекунды
+type RollSaves = {
+  game: RollGame
+  paused: RollSave
+  shield: RollSave
+  ahead: RollSave
+  enter: RollSave
+  inside: RollSave
+  shelf: RollSave
+  over: RollSave
+  hill: RollSave
+  drop: RollSave
+}
 let rollSavesOnce: Promise<RollSaves> | null = null
 function rollSaves(): Promise<RollSaves> {
   rollSavesOnce ??= loadRollGame().then((game) => {
@@ -3311,10 +3340,62 @@ function rollSaves(): Promise<RollSaves> {
       if (!fog || lx < fog.x0 + 2 || lx > fog.x1 - 4 || state.fogLost < 5 || state.unbanked < 60) return null
       return blocks.some((b) => b.x0 > lx + 2 && b.x1 < fog.x1) ? { saved: game.toSaved(state, log), state } : null
     })
-    for (const [name, { state }] of Object.entries({ paused, shield, ahead, enter, inside })) {
+    // Место у полки: кусок, где фишка, и от его начала — где она
+    const near = (state: RollState, track: ReturnType<RollGame['makeTrack']>) => {
+      const i = track.indexAt(state.x)
+      return { ...track.piece(i), lx: state.x - track.start(i) }
+    }
+    const light = (state: RollState) => game.speedOf(state) > ROLL_SPEED_MAX - 0.2 && state.unbanked >= 20
+    const before = (what: string, withHill: boolean) =>
+      findRollSave(
+        game,
+        true,
+        what,
+        (state, log, track) => {
+          const { shelf, ground, lx } = near(state, track)
+          if (!shelf || !light(state) || lx < shelf.x0 - 7 || lx > shelf.x0 - 5) return null
+          return ground.some((g) => g.y1 > 0) === withHill ? { saved: game.toSaved(state, log), state } : null
+        },
+        true,
+      )
+    const shelf = before('забег перед полкой', false)
+    const hill = before('забег перед полкой с горкой', true)
+    const over = findRollSave(
+      game,
+      true,
+      'забег на полке над туманом',
+      (state, log, track) => {
+        const { fog, lx } = near(state, track)
+        return state.floor === 1 && fog && light(state) && lx > fog.x0 + 2 && lx < fog.x1 - 5 ? { saved: game.toSaved(state, log), state } : null
+      },
+      true,
+    )
+    const drop = findRollSave(
+      game,
+      true,
+      'забег на полке, откуда можно спрыгнуть',
+      (state, log, track) => {
+        const { shelf: at, lx } = near(state, track)
+        if (state.floor !== 1 || !at || lx > at.x1 - 16) return null
+        let s = state
+        for (let k = 0; k < 40; k++) {
+          // Клавишей и свайпом (прыжок, через несколько шагов — «лечь»)
+          const key = game.step(s, ['lie'], track)
+          let swipe = game.step(s, ['down'], track)
+          for (let j = 0; j < 5; j++) swipe = game.step(swipe, [], track)
+          swipe = game.step(swipe, ['lie'], track)
+          for (const next of [key, swipe]) if (rollIdle(game, next, track, 90) < 90) return null
+          s = game.step(s, [], track)
+        }
+        return { saved: game.toSaved(state, log), state }
+      },
+      true,
+    )
+    const saves = { paused, shield, ahead, enter, inside, shelf, over, hill, drop }
+    for (const [name, { state }] of Object.entries(saves)) {
       console.log(`«Катись, фишка», запись ${name}: зерно ${state.seed}, шагов ${state.steps}, банк ${state.bank}, несданное ${state.unbanked}, съедено ${state.eaten}`)
     }
-    return { game, paused, shield, ahead, enter, inside }
+    return { game, ...saves }
   })
   return rollSavesOnce
 }
@@ -3401,6 +3482,13 @@ async function rollFits(d: Device): Promise<void> {
       if (style.userSelect !== 'none' && style.webkitUserSelect !== 'none') out.push('холст выделяется')
       const bar = document.querySelector('.roll-bar').getBoundingClientRect()
       if (bar.bottom > r.top + 0.5) out.push('счётчики налезают на холст')
+      for (const card of document.querySelectorAll('.roll-card')) {
+        const edge = card.getBoundingClientRect()
+        for (const b of card.querySelectorAll('button')) {
+          const at = b.getBoundingClientRect()
+          if (at.left < edge.left - 0.5 || at.right > edge.right + 0.5) out.push('«' + b.innerText.trim() + '» вышла из карточки')
+        }
+      }
       return out
     })()`)
     if (problems.length) throw new Error(`«Катись, фишка» при окне ${width} px:\n  ${problems.join('\n  ')}`)
@@ -3550,6 +3638,63 @@ async function rollFogEnter(d: Device): Promise<void> {
   await rollLeave(d)
 }
 
+// Полка (Р-33) на холсте: её доска нарисована и отличима от фона (кромка к небу — от 3 : 1), как и стол под ней
+async function rollShelfSeen(d: Device): Promise<void> {
+  const r = await d.eval<{ board: number; table: number; contrast: number }>(`(() => {
+    const css = getComputedStyle(document.documentElement)
+    const rgb = (name) => { const hex = css.getPropertyValue(name).trim(); return [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)) }
+    const lum = (c) => c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0)
+    const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05) }
+    const cv = document.querySelector('canvas.roll-canvas')
+    const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data
+    const count = (want) => { let n = 0; for (let i = 0; i < px.length; i += 4) if (want.every((v, k) => px[i + k] === v)) n++; return n / cv.width }
+    const edge = rgb('--roll-shelf-edge')
+    return { board: count(rgb('--roll-shelf')) + count(edge), table: count(rgb('--roll-table')), contrast: Math.min(ratio(edge, rgb('--roll-sky')), ratio(edge, rgb('--roll-sky-low'))) }
+  })()`)
+  // Доска — хотя бы полтора ряда точек на ширину холста, стол — много
+  if (r.board < 1.5 || r.table < 20) throw new Error(`полка или стол не нарисованы: точек на ширину холста — ${r.board.toFixed(1)} и ${r.table.toFixed(1)}`)
+  if (r.contrast < 3) throw new Error(`кромка полки сливается с фоном: контраст ${r.contrast.toFixed(2)}`)
+}
+
+// Полка впереди, фишка на полке над туманом, полка с горкой — на пределе скорости; на телефоне — ещё снимки 320 и 360 px
+async function rollShelf(d: Device, theme: Theme): Promise<void> {
+  const { shelf, over, hill } = await rollSaves()
+  for (const [name, save] of [['14-polka', shelf], ['15-na-polke', over], ['16-polka-gorka', hill]] as const) {
+    await rollOpenSave(d, save)
+    await rollFits(d)
+    for (const width of d.size.width < 600 ? [NARROW, 360] : []) {
+      await d.setWidth(width)
+      await d.shot(`${theme}-roll-${name}-${width}`, false)
+      await rollShelfSeen(d)
+    }
+    await d.setWidth()
+    await d.shot(`${theme}-roll-${name}`)
+    await rollShelfSeen(d)
+    await rollLeave(d)
+  }
+}
+
+// Спрыгнуть с полки вживую: клавиша ↓ и свайп вниз по холсту — в записи забега есть «лечь», фишка — на столе
+async function rollDrop(d: Device): Promise<void> {
+  const { game, drop } = await rollSaves()
+  for (const how of ['клавиша ↓', 'свайп']) {
+    await rollOpenSave(d, drop)
+    await d.click('Продолжить')
+    await waitTrue(d, `[...document.querySelectorAll('button.roll-cash')].some((b) => !b.disabled)`, 'забег идёт')
+    if (how === 'свайп') await d.swipeDown('canvas.roll-canvas', 60)
+    else await d.eval(`window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowDown', cancelable: true }))`)
+    await sleep(500)
+    await d.click('Пауза')
+    await d.waitText('Забег на паузе')
+    const record = await getRecord<{ state: RollSave['saved'] } | null>(d, 'game:roll')
+    const parsed = game.parseRoll(record?.state)
+    const events = parsed?.log.slice(drop.saved.events.length).map(([, e]) => e)
+    if (!parsed || !events?.includes('lie') || events.includes('down') !== (how === 'свайп')) throw new Error(`${how}: нажатия ${JSON.stringify(events)}`)
+    if (parsed.state.floor !== 0 || parsed.state.y > 2) throw new Error(`${how}: фишка не спрыгнула с полки — этаж ${parsed.state.floor}, высота ${parsed.state.y}`)
+    await rollLeave(d)
+  }
+}
+
 // Окна замера «видно без прокрутки» (Р-32): три телефона и ноутбук; у широкого устройства — только своё
 const ROLL_WINDOWS: [number, number][] = [
   [320, 568],
@@ -3617,7 +3762,8 @@ async function rollWindows(d: Device): Promise<void> {
 
 // «Катись, фишка»: главная (плитка есть, «скоро» нет) → экран до забега → запись незаконченного забега — пауза
 // (счётчики, строка паузы) → «Продолжить» — отсчёт → без нажатий до аварии — «Забег окончен», кошелёк вырос на
-// треть банка, рекорд; туман (Р-32) — знак «%», «−N», итог, въезд вживую без прыжка экрана; счётчики, холст и кнопки
+// треть банка, рекорд; туман (Р-32) — знак «%», «−N», итог, въезд вживую без прыжка экрана; «Полка» (Р-33) — впереди, над
+// туманом, с горкой; спрыгнуть вживую; счётчики, холст и кнопки
 // без прокрутки на четырёх окнах; «Уменьшить движение» — отсчёт без анимации; запись прежних правил — сброс; пауза в трёх
 // гаммах; замер на 320, 360 и своей ширине
 async function roll(cdp: Cdp, size: Size): Promise<void> {
@@ -3740,6 +3886,10 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
     await rollLeave(d)
     await d.reducedMotion(false)
   })
+  await screen('Катись, фишка — «Полка»', size, async () => {
+    await rollShelf(d, 'night')
+    await rollDrop(d)
+  })
   await screen('Катись, фишка — видно без прокрутки', size, async () => {
     await rollWindows(d)
   })
@@ -3783,6 +3933,7 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
       await rollShield(d, id)
       await rollFog(d, id)
       await rollLeave(d)
+      await rollShelf(d, id)
     })
   }
 }
@@ -3961,7 +4112,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'roll',
     about:
-      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; туман «Инфляция» — знак «%» до него, фишка в нём с «−N» (и при «Уменьшить движение»), «Съела инфляция: N» в итоге; счётчики, холст и кнопки без прокрутки на 320×568, 360×640, 390×844 и 1366×768; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
+      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; туман «Инфляция» — знак «%» до него, фишка в нём с «−N» (и при «Уменьшить движение»), «Съела инфляция: N» в итоге; «Полка» на пределе скорости — впереди, фишка на ней над туманом, с горкой под началом (и на 320 и 360), спрыгнуть клавишей ↓ и свайпом; счётчики, холст и кнопки без прокрутки на 320×568, 360×640, 390×844 и 1366×768; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
     run: roll,
   },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },

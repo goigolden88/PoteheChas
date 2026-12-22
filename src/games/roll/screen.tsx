@@ -15,6 +15,7 @@
 // Туман «Инфляция» (Р-32): съеденное — числом «−12» у «Несданного» (место под него занято заранее), в итоге — строка
 // «Съела инфляция: N». Холст высокий: в забеге, на отсчёте и паузе экран сам прокручивается к счётчикам, если они,
 // холст и кнопки не видны целиком (showField).
+// «Полка» (Р-33): нажатия те же; камера за «стол» считает стол под полкой (groundAt) — на полке не прыгает.
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { animTiming, FLASH } from '../../anim/fly'
 import { motionEnabled } from '../../anim/motion'
@@ -141,7 +142,7 @@ const CAUSE_TEXT: Record<RollCause, string> = {
   quit: 'Забег закончен с паузы',
 }
 
-// Клавиши компьютера: пробел и ↑ — прыжок (держать — выше), ↓ — лечь, C — разменять
+// Клавиши компьютера: пробел и ↑ — прыжок (держать — выше), ↓ — лечь (на полке — спрыгнуть), C — разменять
 const JUMP_KEYS = ['Space', 'ArrowUp']
 
 // Высота холста (.roll-stage): доля ширины; не влезает со счётчиками и кнопками — уступает, до наименьшей доли
@@ -601,7 +602,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
         <canvas
           ref={canvas}
           className="roll-canvas"
-          aria-label="Трасса: касание — прыжок, держать — выше, свайп вниз — лечь"
+          aria-label="Трасса: касание — прыжок, держать — выше, свайп вниз — лечь, на полке — спрыгнуть"
           role="img"
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -621,7 +622,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
       {phase === 'ready' && (
         <div className="card roll-card">
           {stale && <p className="lead tr-note">Незаконченный забег был по прежним правилам — начните новый</p>}
-          <p className="roll-note">Тап — прыжок (держать — выше), свайп вниз — лечь. Собирайте фишки и вовремя жмите «Разменять»: врезались — несданное сгорит.</p>
+          <p className="roll-note">Тап — прыжок (держать — выше), свайп вниз — лечь, на полке — спрыгнуть. Собирайте фишки и вовремя жмите «Разменять»: врезались — несданное сгорит.</p>
           {bonusesChoice}
           <p className="muted roll-note">
             Уровень дня — одна трасса на всех в этот день, бонусы — по галочке. В зачёт — первый законченный забег, повтор — без
@@ -658,7 +659,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
               Пауза
             </button>
           </div>
-          <p className="muted roll-keys">Компьютер: пробел или ↑ — прыжок (держать — выше), ↓ — лечь, C — разменять.</p>
+          <p className="muted roll-keys">Компьютер: пробел или ↑ — прыжок (держать — выше), ↓ — лечь (на полке — спрыгнуть), C — разменять.</p>
         </>
       )}
 
