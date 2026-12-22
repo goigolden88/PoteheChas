@@ -475,18 +475,20 @@ export function drawFogSign(ctx: Ctx, c: Camera, p: Palette): void {
 
 // ─── «Лопатка крупье» и «Кость-попрыгун» (Р-35) ──────────────────────────────────────────────────
 
-// Очертание лопатки: полотно со скошенной передней кромкой x на высоте y и длинная ручка назад и вверх
-function shovelPath(ctx: Ctx, c: Camera, x: number, y: number): void {
-  const [back, top] = [x - ROLL_SHOVEL_BLADE, y + ROLL_SHOVEL_THICK]
-  path(ctx, c, [
-    [x, y + 0.03],
-    [x - 0.22, top],
-    [back + 0.3, top + 0.06],
-    [back - 2.4, top + 1.75],
-    [back - 2.5, top + 1.6],
-    [back, y + 0.12],
-    [back + 0.12, y + 0.03],
-  ])
+// Очертание лопатки: полотно со скошенной передней кромкой x на высоте y и длинная ручка назад и вверх; k — во сколько раз
+// крупнее настоящей (тень)
+function shovelPath(ctx: Ctx, c: Camera, x: number, y: number, k = 1): void {
+  const [long, top] = [ROLL_SHOVEL_BLADE, ROLL_SHOVEL_THICK]
+  const outline: [number, number][] = [
+    [0, 0.03],
+    [-0.22, top],
+    [0.3 - long, top + 0.06],
+    [-long - 2.4, top + 1.75],
+    [-long - 2.5, top + 1.6],
+    [-long, 0.12],
+    [0.12 - long, 0.03],
+  ]
+  path(ctx, c, outline.map(([dx, dy]): [number, number] => [x + dx * k, y + dy * k]))
   ctx.closePath()
 }
 
@@ -501,7 +503,7 @@ export function drawShovel(ctx: Ctx, c: Camera, p: Palette, x: number, y: number
   ctx.lineJoin = 'miter'
 }
 
-// Тень лопатки у левого края кадра: темнеет край и выдвигается её силуэт; share — доля двух секунд (0…1)
+// Тень лопатки у левого края кадра: темнеет край и выдвигается её силуэт, вдвое крупнее её самой; share — доля двух секунд (0…1)
 export function drawShovelShadow(ctx: Ctx, c: Camera, p: Palette, share: number): void {
   const wide = c.scale * 2.2
   const dark = ctx.createLinearGradient(0, 0, wide, 0)
@@ -511,7 +513,7 @@ export function drawShovelShadow(ctx: Ctx, c: Camera, p: Palette, share: number)
   ctx.globalAlpha = 0.35 + 0.65 * share
   ctx.fillStyle = dark
   ctx.fillRect(0, 0, wide, c.height)
-  shovelPath(ctx, c, c.left + 0.5 + 1.2 * share, 0.05)
+  shovelPath(ctx, c, c.left + 0.6 + 1.2 * share, 0.05, 2)
   ctx.lineJoin = 'round'
   ctx.fillStyle = p.shovelShadow
   ctx.fill()
@@ -586,10 +588,10 @@ export function drawWreck(ctx: Ctx, c: Camera, p: Palette, w: Wreck, motion: boo
   // Куски: сдвиг, высота, длина, толщина (диаметры), наклон
   const parts: [number, number, number, number, number][] = shovel
     ? [
-        [-0.5, 0.18, 0.75, 0.24, 0.35],
-        [0.25, 0.2, 0.65, 0.24, -0.45],
-        [-0.15, 0.5, 0.95, 0.14, -0.9],
-        [0.65, 0.12, 0.45, 0.2, 0.15],
+        [-0.7, 0.3, 1.05, 0.36, 0.35],
+        [0.35, 0.32, 0.95, 0.36, -0.45],
+        [-0.2, 0.75, 1.35, 0.22, -0.9],
+        [0.95, 0.18, 0.65, 0.3, 0.15],
       ]
     : [
         [-0.28, 0.2, 0.42, 0.36, 0.3],

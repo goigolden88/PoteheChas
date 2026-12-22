@@ -390,6 +390,7 @@ describe('монстры в забеге', () => {
 
   it('одновременно — один: в тумане нет ни лопатки, ни кости, лопатка и кость не вместе; разбивается — о преграду', () => {
     let seen = 0
+    const places: number[] = []
     for (const seed of SEEDS.slice(0, 12)) {
       const track = makeTrack(seed, true)
       for (const [line, cash] of LINES) {
@@ -402,6 +403,7 @@ describe('монстры в забеге', () => {
           const lx = s.x - track.start(i)
           const active = [fog !== null && lx >= fog.x0 && lx < fog.x1, s.shovel > 0, s.hopper > 0].filter(Boolean).length
           if (active > 1) expect({ seed, line, x: s.x, active }).toEqual({ seed, line, x: s.x, active: 1 })
+          if (s.wreck?.kind === 'shovel' && s.wreck.left === ROLL_WRECK_STEPS) places.push(s.wreck.x - s.x)
           if (s.shovelHit !== 0) {
             seen++
             expect(s.shovelHit).toBeGreaterThan(0)
@@ -410,6 +412,10 @@ describe('монстры в забеге', () => {
       }
     }
     expect(seen).toBeGreaterThan(0)
+    // Разбивается в кадре: впереди фишки, но не дальше секунды пути
+    expect(places.length).toBeGreaterThan(0)
+    expect(Math.min(...places)).toBeGreaterThan(0)
+    expect(Math.max(...places)).toBeLessThan(ROLL_SPEED_START)
   }, 60_000)
 
   it('уровень дня: одна запись — один итог; переигранная равна живой — с лопаткой и костью посреди пути', () => {
