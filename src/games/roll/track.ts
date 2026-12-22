@@ -35,6 +35,8 @@ import {
   ROLL_HATCH,
   ROLL_HATCH_EVERY,
   ROLL_HILL,
+  ROLL_HOPPER,
+  ROLL_HOPPER_WHERE,
   ROLL_LEVELS,
   ROLL_LOOP,
   ROLL_PIT,
@@ -87,6 +89,10 @@ export type Shelf = { x0: number; x1: number; y: number }
 export type Entry = { id: number; x0: number; x1: number; hatch: boolean }
 export type Cellar = { x0: number; x1: number; y: number; ramp: number; entry: Entry; blocks: Block[] }
 
+// «Кость-попрыгун» (Р-35): стоит в точке x на высоте y (стол или пол подвала), пока до неё далеко; phase — с какой
+// десятой дуги начинает скакать. Вокруг — участок от x0 до x1 без преград этого этажа
+export type Hopper = { id: number; x: number; y: number; phase: number; x0: number; x1: number }
+
 // Кусок трассы; координаты — от начала куска, в диаметрах
 export type Piece = {
   index: number
@@ -105,13 +111,15 @@ export type Piece = {
   cellar: Cellar | null
   // Туман куска (у стола или под полкой) или null; с бонусами и без — тот же
   fog: Fog | null
+  // «Кость-попрыгун» куска (стол или подвал) или null; с бонусами и без — та же
+  hopper: Hopper | null
   // Находимый бонус куска и находимый на полке; бонусы выключены — всегда null (остальное — то же)
   found: Found | null
   shelfFound: Found | null
 }
 
 // Номера предметов куска: index × ROLL_ID_SPAN + порядковый — собранная фишка и снесённая преграда узнаются по номеру;
-// у находимого бонуса — последний номер куска, у находимого на полке — предпоследний
+// у находимого бонуса — последний номер куска, у находимого на полке — предпоследний, у кости (Р-35) — третий с конца
 export const ROLL_ID_SPAN = 256
 
 // Зерно куска i — от зерна трассы и номера, без предыдущих кусков
@@ -266,6 +274,7 @@ class Builder {
         blocks: cellar.blocks.map(block),
       },
       fog: null,
+      hopper: null,
       found: null,
       shelfFound: null,
     }
@@ -532,12 +541,39 @@ function basePiece(seed: number, index: number): Piece {
   const fork = forkOf(seed, index) // развилки — по номеру куска, жребий вида им не нужен
   if (!fork) {
     const piece = makePiece(index, rng, level, drawn, hard)
-    return { ...piece, fog: fogOf(piece, rng, false) }
+    return withHopper({ ...piece, fog: fogOf(piece, rng, false) }, rng)
   }
   const { kind, nth } = fork
   const second = kind === 'shelf' ? nth % ROLL_SHELF_HILL_EVERY === ROLL_SHELF_HILL_EVERY - 1 : nth % ROLL_HATCH_EVERY === ROLL_HATCH
   const piece = makePiece(index, rng, level, kind, false, second)
-  return { ...piece, fog: fogOf(piece, rng, nth % ROLL_SHELF_FOG_EVERY === ROLL_SHELF_FOG_EVERY - 1) }
+  return withHopper({ ...piece, fog: fogOf(piece, rng, nth % ROLL_SHELF_FOG_EVERY === ROLL_SHELF_FOG_EVERY - 1) }, rng)
+}
+
+// Кость-попрыгун куска p или null (Р-35) — из того же потока зерна куска, после тумана. Столы — с нечётным номером и без
+// тумана, подвалы — на их полу; половина тех и других. Решения — целыми, в десятых долях диаметра
+export function hopperOf(p: Piece, rng: RandomBytes): Hopper | null {
+  const { clear, start, under } = ROLL_HOPPER
+  const { tables, cellars, share } = ROLL_HOPPER_WHERE
+  let from = 0
+  let to = Math.round(p.len * 10) - clear
+  if (p.cellar) {
+    if (p.index < cellars) return null
+    from = Math.round(p.cellar.entry.x1 * 10) - under
+    to = Math.round(p.cellar.ramp * 10) - clear
+  } else if (p.kind !== 'table' || p.fog || p.index < tables || p.index % 2 === 0) return null
+  if (to < from || randomBelow(4, rng) >= share) return null
+  const x0 = from + randomBelow(to - from + 1, rng)
+  const phase = randomBelow(10, rng)
+  return { id: p.index * ROLL_ID_SPAN + ROLL_ID_SPAN - 3, x: (x0 + start) / 10, y: p.cellar ? p.cellar.y : 0, phase, x0: x0 / 10, x1: (x0 + clear) / 10 }
+}
+
+// Кусок с костью: преграды её этажа, задевшие пустой участок, убраны; остальное (длина, мелочь, другие преграды) — то же
+function withHopper(p: Piece, rng: RandomBytes): Piece {
+  const hopper = hopperOf(p, rng)
+  if (!hopper) return p
+  const outside = (b: { x0: number; x1: number }) => b.x1 <= hopper.x0 || b.x0 >= hopper.x1
+  if (p.cellar) return { ...p, hopper, cellar: { ...p.cellar, blocks: p.cellar.blocks.filter(outside) } }
+  return { ...p, hopper, blocks: p.blocks.filter(outside), arches: p.arches.filter(outside), hazards: p.hazards.filter(outside) }
 }
 
 // Туман куска p или null — из того же потока зерна куска, после всего остального (преграды и мелкие фишки от него
