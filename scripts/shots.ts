@@ -20,7 +20,7 @@ import { pathToFileURL } from 'node:url'
 import { build, preview } from 'vite'
 import { ANIM_COIN_TOSS, ANIM_ZERO_BURSTS, ANIM_ZERO_SPARKS, FEEDBACK_URL } from '../src/config.ts'
 import { rateWords, ROLL_BANK_RATE, rollReward } from '../src/games/rewards.ts'
-import { ROLL_CASH_RATE, ROLL_PRICE, ROLL_RULES, ROLL_STEPS_PER_SECOND } from '../src/games/roll/config.ts'
+import { ROLL_CANVAS_ASPECT, ROLL_CASH_RATE, ROLL_PRICE, ROLL_RULES, ROLL_STEPS_PER_SECOND } from '../src/games/roll/config.ts'
 import { daySeed } from '../src/random.ts'
 import { hourglassIcon } from './icons.ts'
 
@@ -208,6 +208,13 @@ class Device {
   async setWidth(width = this.size.width): Promise<void> {
     this.width = width
     await this.metrics(this.size.height, width)
+    await sleep(300)
+  }
+
+  // Окно другого размера целиком — для замера «видно без прокрутки»; снова своё — setWidth()
+  async setWindow(width: number, height: number): Promise<void> {
+    this.width = width
+    await this.metrics(height, width)
     await sleep(300)
   }
 
@@ -3175,7 +3182,8 @@ async function trBonusesOk(d: Device): Promise<void> {
 type RollGame = typeof import('../src/games/roll/bot.ts') &
   typeof import('../src/games/roll/records.ts') &
   typeof import('../src/games/roll/rules.ts') &
-  typeof import('../src/games/roll/track.ts')
+  typeof import('../src/games/roll/track.ts') &
+  typeof import('../src/games/roll/view.ts')
 type RollState = import('../src/games/roll/rules.ts').RollState
 type RollLog = import('../src/games/roll/rules.ts').RollLog
 type RollSave = { saved: import('../src/games/roll/rules.ts').SavedRoll; state: RollState }
@@ -3194,7 +3202,7 @@ const ROLL_SHIELD_ALIVE = 6 * ROLL_STEPS_PER_SECOND
 // временную папку
 async function loadRollGame(): Promise<RollGame> {
   const dir = await mkdtemp(join(tmpdir(), 'potehe-roll-'))
-  const names = ['bot', 'records', 'rules', 'track']
+  const names = ['bot', 'records', 'rules', 'track', 'view']
   try {
     await build({
       configFile: false,
@@ -3255,9 +3263,21 @@ function findRollSave(
   throw new Error(`${what}: у бота нет такого мига на ${ROLL_SAVE_SEEDS} зёрнах — поправьте условия поиска в scripts/shots.ts`)
 }
 
-// Обе записи: paused — без бонусов, есть банк (в кошелёк придёт хоть одна фишка), номинал не «5», без нажатий скоро
-// авария; shield — с бонусами, куплен «Щит», есть заряд двойного прыжка и на «Перо» хватает
-type RollSaves = { game: RollGame; paused: RollSave; shield: RollSave }
+// Сколько секунд пути до ближайшего тумана впереди в этом куске и следующем (нет — null)
+function rollToFog(g: RollGame, s: RollState, track: ReturnType<RollGame['makeTrack']>): number | null {
+  const i = track.indexAt(s.x)
+  for (const k of [i, i + 1]) {
+    const fog = track.piece(k).fog
+    if (fog && track.start(k) + fog.x0 > s.x) return (track.start(k) + fog.x0 - s.x) / g.speedOf(s)
+  }
+  return null
+}
+
+// Записи: paused — без бонусов, есть банк (в кошелёк придёт хоть одна фишка), номинал не «5», без нажатий скоро
+// авария; shield — с бонусами, куплен «Щит», есть заряд двойного прыжка и на «Перо» хватает. Туман (Р-32), номинал
+// «100»: ahead — туман ещё не в кадре, знак «%»; enter — вот-вот въедет, без нажатий жива ещё 2,5 с; inside — в тумане,
+// часть съедена, впереди в тумане стоит преграда
+type RollSaves = { game: RollGame; paused: RollSave; shield: RollSave; ahead: RollSave; enter: RollSave; inside: RollSave }
 let rollSavesOnce: Promise<RollSaves> | null = null
 function rollSaves(): Promise<RollSaves> {
   rollSavesOnce ??= loadRollGame().then((game) => {
@@ -3274,10 +3294,27 @@ function rollSaves(): Promise<RollSaves> {
       if (!game.canBuy(state, 'feather') || rollIdle(game, state, track, ROLL_SHIELD_ALIVE) < ROLL_SHIELD_ALIVE) return null
       return { saved: game.toSaved(state, [...log, [before.steps, 'shield']]), state }
     })
-    for (const [name, { state }] of Object.entries({ paused, shield })) {
-      console.log(`«Катись, фишка», запись ${name}: зерно ${state.seed}, шагов ${state.steps}, банк ${state.bank}, несданное ${state.unbanked}`)
+    const ahead = findRollSave(game, true, 'забег перед туманом', (state, log, track) => {
+      const to = rollToFog(game, state, track)
+      return state.unbanked >= 60 && to !== null && to > 1.3 && to < 1.9 ? { saved: game.toSaved(state, log), state } : null
+    })
+    const enter = findRollSave(game, true, 'забег у самого тумана', (state, log, track) => {
+      const to = rollToFog(game, state, track)
+      if (state.unbanked < 60 || to === null || to > 0.5) return null
+      const alive = 2.5 * ROLL_STEPS_PER_SECOND
+      return rollIdle(game, state, track, alive) >= alive ? { saved: game.toSaved(state, log), state } : null
+    })
+    const inside = findRollSave(game, true, 'забег в тумане', (state, log, track) => {
+      const i = track.indexAt(state.x)
+      const { fog, blocks } = track.piece(i)
+      const lx = state.x - track.start(i)
+      if (!fog || lx < fog.x0 + 2 || lx > fog.x1 - 4 || state.fogLost < 5 || state.unbanked < 60) return null
+      return blocks.some((b) => b.x0 > lx + 2 && b.x1 < fog.x1) ? { saved: game.toSaved(state, log), state } : null
+    })
+    for (const [name, { state }] of Object.entries({ paused, shield, ahead, enter, inside })) {
+      console.log(`«Катись, фишка», запись ${name}: зерно ${state.seed}, шагов ${state.steps}, банк ${state.bank}, несданное ${state.unbanked}, съедено ${state.eaten}`)
     }
-    return { game, paused, shield }
+    return { game, paused, shield, ahead, enter, inside }
   })
   return rollSavesOnce
 }
@@ -3286,7 +3323,8 @@ function rollSaves(): Promise<RollSaves> {
 const rollPauseText = (s: RollState) => `Забег на паузе · банк ${chips(s.bank)} · несданное ${chips(s.unbanked)}`
 const rollCounters = (g: RollGame, s: RollState) => {
   const [num, den] = ROLL_CASH_RATE[g.nominalOf(s.unbanked)]
-  return `Несданное: ${s.unbanked} · номинал ${g.nominalOf(s.unbanked)} · ×${String(num / den).replace('.', ',')}`
+  const lost = s.fogLost > 0 ? ` −${s.fogLost}` : ''
+  return `Несданное: ${s.unbanked}${lost} номинал ${g.nominalOf(s.unbanked)} · ×${String(num / den).replace('.', ',')}`
 }
 
 // Кнопки покупки на экране: надпись и нажимается ли
@@ -3355,6 +3393,7 @@ async function rollFits(d: Device): Promise<void> {
       if (Math.abs(r.width - column.width) > 1) out.push('холст не во всю ширину колонки: ' + Math.round(r.width) + ' из ' + Math.round(column.width))
       if (r.height < 100) out.push('холст ниже 100 px: ' + Math.round(r.height))
       if (r.height > innerHeight) out.push('холст выше окна: ' + Math.round(r.height))
+      if (Math.abs(r.height - r.width * ${ROLL_CANVAS_ASPECT}) > 1) out.push('высота холста ' + Math.round(r.height) + ', а не ' + ${ROLL_CANVAS_ASPECT} + ' ширины ' + Math.round(r.width))
       const dpr = devicePixelRatio || 1
       if (Math.abs(cv.width - Math.round(r.width * dpr)) > 1) out.push('холст нечёткий: ' + cv.width + ' точек на ' + Math.round(r.width) + ' px')
       const style = getComputedStyle(cv)
@@ -3438,9 +3477,148 @@ async function rollResume(d: Device, motion: boolean, before: number, old?: numb
   if (stats?.best?.[game.rollVariant(false)] !== bank || stats.best['без бонусов'] !== old) throw new Error(`рекорд в stats:roll: ${JSON.stringify(stats)}`)
 }
 
+// Открыть игру с записью забега save: пауза, счётчики — как в состоянии правил
+async function rollOpenSave(d: Device, save: RollSave): Promise<void> {
+  const { game } = await rollSaves()
+  await putRecord(d, 'game:roll', { stake: 0, state: save.saved })
+  await d.reload()
+  await d.waitText('Катись, фишка')
+  await openTile(d, 'Катись, фишка')
+  await d.waitText(rollPauseText(save.state))
+  const bar = await rollBar(d)
+  if (!bar.includes(rollCounters(game, save.state))) throw new Error(`счётчики: «${bar}», а должно «${rollCounters(game, save.state)}»`)
+  await rollPainted(d)
+}
+
+// Пауза → «Закончить забег» → главная
+async function rollLeave(d: Device): Promise<void> {
+  await d.click('Закончить забег')
+  await d.waitText('Забег окончен')
+  await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Ещё забег' && !b.disabled)`, '«Ещё забег»')
+  await d.click('← Игры')
+  await d.waitText('Кладоискатель')
+}
+
+// Есть ли на холсте у правого края знак «%» — по цвету его заливки (--roll-fog-sign)
+const rollSign = (d: Device) =>
+  d.eval<boolean>(`(() => {
+    const hex = getComputedStyle(document.documentElement).getPropertyValue('--roll-fog-sign').trim()
+    const want = [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16))
+    const cv = document.querySelector('canvas.roll-canvas')
+    const w = Math.round(cv.width * 0.15)
+    const px = cv.getContext('2d').getImageData(cv.width - w, 0, w, cv.height).data
+    let n = 0
+    for (let i = 0; i < px.length; i += 4) if (want.every((v, k) => px[i + k] === v)) n++
+    return n > 100
+  })()`)
+
+// Знак «%» до тумана и фишка в тумане с «−N» — снимки в гамме theme; suffix — для «Уменьшить движение»
+async function rollFog(d: Device, theme: Theme, motion = true): Promise<void> {
+  const { ahead, inside } = await rollSaves()
+  const suffix = motion ? '' : '-bez-dvizheniya'
+  await rollOpenSave(d, ahead)
+  if (!(await rollSign(d))) throw new Error('перед туманом нет знака «%» у правого края холста')
+  if (await d.eval<boolean>(`!!document.querySelector('.roll-loss b')`)) throw new Error('до тумана видно число потери')
+  await d.shot(`${theme}-roll-09-znak${suffix}`)
+  await rollLeave(d)
+  await rollOpenSave(d, inside)
+  if (await rollSign(d)) throw new Error('в тумане остался знак «%»')
+  const animated = await d.eval<boolean>(`document.querySelector('.roll-loss b').classList.contains('anim-flash')`)
+  if (animated !== motion) throw new Error(motion ? 'число потери без вспышки' : 'число потери со вспышкой при «Уменьшить движение»')
+  await sleep(800) // вспышка числа
+  await rollFits(d)
+  await d.shot(`${theme}-roll-10-tuman${suffix}`)
+}
+
+// Въезд в туман вживую: число потери появилось — счётчики и холст на месте и той же высоты
+async function rollFogEnter(d: Device): Promise<void> {
+  const { enter } = await rollSaves()
+  await rollOpenSave(d, enter)
+  await d.click('Продолжить')
+  const place = () =>
+    d.eval<number[]>(`['.roll-bar', '.roll-badges', 'canvas.roll-canvas', '.roll-cash'].flatMap((s) => {
+      const r = document.querySelector(s).getBoundingClientRect()
+      return [Math.round(r.top), Math.round(r.height)]
+    })`)
+  await waitTrue(d, `[...document.querySelectorAll('button.roll-cash')].some((b) => !b.disabled)`, 'забег идёт')
+  const before = await place()
+  await waitTrue(d, `/^−\\d+$/.test(document.querySelector('.roll-loss b')?.innerText ?? '')`, 'число потери в тумане')
+  const after = await place()
+  if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error(`с числом потери экран прыгнул: ${before} → ${after}`)
+  await d.click('Пауза')
+  await d.waitText('Забег на паузе')
+  await rollLeave(d)
+}
+
+// Окна замера «видно без прокрутки» (Р-32): три телефона и ноутбук; у широкого устройства — только своё
+const ROLL_WINDOWS: [number, number][] = [
+  [320, 568],
+  [360, 640],
+  [390, 844],
+  [1366, 768],
+]
+
+// Счётчики, значки, холст и все кнопки игры — в окне целиком, как экран встал сам
+async function rollFieldShown(d: Device, what: string): Promise<void> {
+  const r = await d.eval<{ problems: string[]; canvas: string }>(`(() => {
+    const out = []
+    const check = (el, name) => {
+      const r = el.getBoundingClientRect()
+      if (r.top < -0.5 || r.bottom > innerHeight + 0.5) out.push(name + ': ' + Math.round(r.top) + '…' + Math.round(r.bottom) + ' при высоте окна ' + innerHeight)
+    }
+    const cv = document.querySelector('canvas.roll-canvas')
+    check(document.querySelector('.roll-bar'), 'счётчики')
+    const badges = document.querySelector('.roll-badges')
+    if (badges) check(badges, 'значки')
+    check(cv, 'холст')
+    const buttons = [...document.querySelectorAll('.roll-game button')].filter((b) => b.offsetParent !== null)
+    if (buttons.length < 2) out.push('кнопок ' + buttons.length)
+    for (const b of buttons) check(b, '«' + b.innerText.trim() + '»')
+    const c = cv.getBoundingClientRect()
+    if (c.height < c.width * 0.6 - 1) out.push('холст ниже 0,6 ширины')
+    return { problems: out, canvas: Math.round(c.width) + ' × ' + Math.round(c.height) }
+  })()`)
+  const at = await d.eval<string>(`innerWidth + ' × ' + innerHeight`)
+  if (r.problems.length) throw new Error(`не видно без прокрутки, окно ${at}, ${what}:\n  ${r.problems.join('\n  ')}`)
+  console.log(`  окно ${at}, ${what}: видно без прокрутки, холст ${r.canvas}`)
+}
+
+// Замер на окнах: пауза из записи, отсчёт, забег, пауза кнопкой; потом новый забег — «Начать» сам прокручивает экран
+async function rollWindows(d: Device): Promise<void> {
+  const { shield } = await rollSaves()
+  for (const [width, height] of d.size.width < 600 ? ROLL_WINDOWS : ROLL_WINDOWS.filter(([w]) => w === d.size.width)) {
+    await d.setWindow(width, height)
+    await rollOpenSave(d, shield)
+    await rollFieldShown(d, 'пауза из записи')
+    await d.click('Продолжить')
+    await d.waitFor('.roll-veil .roll-countdown')
+    await rollFieldShown(d, 'отсчёт')
+    await waitTrue(d, `[...document.querySelectorAll('button.roll-cash')].some((b) => !b.disabled)`, 'забег идёт')
+    await rollFieldShown(d, 'забег')
+    await d.layoutOk()
+    await d.click('Пауза')
+    await d.waitText('Забег на паузе')
+    await rollFieldShown(d, 'пауза')
+    await d.fitsWidth()
+    await d.layoutOk()
+    await rollLeave(d)
+    await openTile(d, 'Катись, фишка')
+    await d.waitText('Начать')
+    await d.click('Начать')
+    await waitTrue(d, `!!document.querySelector('button.roll-cash')`, 'новый забег идёт')
+    await rollFieldShown(d, '«Начать»')
+    await d.shot(`night-roll-13-okno-${width}x${height}`, false)
+    await d.click('Пауза')
+    await d.waitText('Забег на паузе')
+    await rollLeave(d)
+  }
+  await d.setWidth()
+}
+
 // «Катись, фишка»: главная (плитка есть, «скоро» нет) → экран до забега → запись незаконченного забега — пауза
 // (счётчики, строка паузы) → «Продолжить» — отсчёт → без нажатий до аварии — «Забег окончен», кошелёк вырос на
-// треть банка, рекорд; «Уменьшить движение» — отсчёт без анимации; запись прежних правил — сброс; пауза в трёх
+// треть банка, рекорд; туман (Р-32) — знак «%», «−N», итог, въезд вживую без прыжка экрана; счётчики, холст и кнопки
+// без прокрутки на четырёх окнах; «Уменьшить движение» — отсчёт без анимации; запись прежних правил — сброс; пауза в трёх
 // гаммах; замер на 320, 360 и своей ширине
 async function roll(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
@@ -3458,7 +3636,8 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
   await screen('Катись, фишка — до забега', size, async () => {
     await openTile(d, 'Катись, фишка')
     await d.waitText('Начать')
-    await d.waitText('Несданное: 0 · номинал 5 · ×1')
+    const bar = await rollBar(d)
+    if (bar !== 'Несданное: 0 номинал 5 · ×1 Банк: 0') throw new Error(`счётчики до забега: «${bar}»`)
     await rollPainted(d)
     await rollFits(d)
     await d.shot('night-roll-01-start')
@@ -3501,6 +3680,7 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
     await d.click('Закончить забег')
     await d.waitText('Забег окончен')
     await d.waitText('Забег закончен с паузы')
+    if (await d.eval<boolean>(`document.querySelector('.roll-card').innerText.includes('Съела инфляция')`)) throw new Error('в итоге «Съела инфляция», а тумана не было')
     await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Ещё забег' && !b.disabled)`, '«Ещё забег»')
     if (await getRecord<unknown>(d, 'game:roll')) throw new Error('после «Закончить забег» запись забега осталась')
     await d.click('← Игры')
@@ -3542,6 +3722,27 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
   await screen('Катись, фишка — бонусы: щит из записи', size, async () => {
     await rollShield(d, 'night')
   })
+  await screen('Катись, фишка — туман «Инфляция»', size, async () => {
+    await rollFog(d, 'night')
+    // Итог — строкой, только если туман съел
+    const { state } = (await rollSaves()).inside
+    await d.click('Закончить забег')
+    await d.waitText('Забег окончен')
+    await d.waitText(`Съела инфляция: ${state.eaten}`)
+    await d.waitText(`Сгорело несданного: ${state.unbanked}`)
+    await d.measure()
+    await d.shot('night-roll-11-itog-tuman')
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+    await rollFogEnter(d)
+    await d.reducedMotion(true)
+    await rollFog(d, 'night', false)
+    await rollLeave(d)
+    await d.reducedMotion(false)
+  })
+  await screen('Катись, фишка — видно без прокрутки', size, async () => {
+    await rollWindows(d)
+  })
   await screen('Катись, фишка — «Уменьшить движение»', size, async () => {
     await d.reducedMotion(true)
     const { balance } = await getRecord<{ balance: number }>(d, 'wallet')
@@ -3580,6 +3781,8 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
       await d.click('← Игры')
       await d.waitText('Кладоискатель')
       await rollShield(d, id)
+      await rollFog(d, id)
+      await rollLeave(d)
     })
   }
 }
@@ -3758,7 +3961,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'roll',
     about:
-      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
+      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; туман «Инфляция» — знак «%» до него, фишка в нём с «−N» (и при «Уменьшить движение»), «Съела инфляция: N» в итоге; счётчики, холст и кнопки без прокрутки на 320×568, 360×640, 390×844 и 1366×768; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
     run: roll,
   },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },

@@ -2,7 +2,8 @@
 // трамплины, провалы, ступени и стопки карт, кубик, стакан, арка, петля, мелкие фишки, фишка-герой. Рисуется
 // только видимое (куски трассы в кадре). Цвета — переменные гаммы (--roll-…, src/styles.css): читаются при
 // открытии экрана (readPalette), цвета номиналов — одинаковые во всех гаммах. Бонусы (Р-29): сияние «Щита» вокруг
-// фишки, мостик над провалом, значки находимых — «Магнит» подковой, «Двойной прыжок» двумя стрелками вверх.
+// фишки, мостик над провалом, значки находимых — «Магнит» подковой, «Двойной прыжок» двумя стрелками вверх. Туман
+// «Инфляция» (Р-32): лиловая полоса с «%» и знак «%» у правого края перед ним.
 import {
   ROLL_ARCH,
   ROLL_BLOCKS,
@@ -10,6 +11,9 @@ import {
   ROLL_DT,
   ROLL_FIND_SIZE,
   ROLL_FLAT_HEIGHT,
+  ROLL_FOG_HEIGHT,
+  ROLL_FOG_SIGN,
+  ROLL_FOG_SIGN_PX,
   ROLL_HERO_SIZE,
   ROLL_SHIELD_GLOW,
   ROLL_STEPS_PER_SECOND,
@@ -19,7 +23,7 @@ import {
 } from './config'
 import { nominalOf, speedOf, type RollState } from './rules'
 import type { Block, Piece, Track } from './track'
-import { heroPose, loopPath, LOOP_R, screenX, screenY, type Camera } from './view'
+import { fogWarning, heroPose, loopPath, LOOP_R, screenX, screenY, type Camera } from './view'
 
 export type Palette = {
   sky: string
@@ -49,6 +53,11 @@ export type Palette = {
   findEdge: string
   magnet: string
   double: string
+  fog: string
+  fogTop: string
+  fogEdge: string
+  fogSign: string
+  onFogSign: string
 }
 
 // Переменные гаммы → палитра; нет переменной — запасной цвет (холст не остаётся пустым)
@@ -88,6 +97,11 @@ export function readPalette(el: Element = document.documentElement): Palette {
     findEdge: v('--roll-find-edge', '#8a6a00'),
     magnet: v('--roll-magnet', '#d32f2f'),
     double: v('--roll-double', '#1565c0'),
+    fog: v('--roll-fog', 'rgba(160, 105, 255, 0.6)'),
+    fogTop: v('--roll-fog-top', 'rgba(160, 105, 255, 0)'),
+    fogEdge: v('--roll-fog-edge', '#b48bff'),
+    fogSign: v('--roll-fog-sign', '#6f35d6'),
+    onFogSign: v('--on-roll-fog-sign', '#ffffff'),
   }
 }
 
@@ -365,6 +379,68 @@ function drawBridge(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: number): vo
   ctx.stroke()
 }
 
+// ─── Туман «Инфляция» (Р-32) ─────────────────────────────────────────────────────────────────────
+
+// Туман над столом x0…x1 высотой tall: столб, гаснущий кверху (выше прыжка — прыжок не спасает), клубы, блёклые «%»
+// и лиловая кромка стола — по ней видно, где он начинается и кончается. drift — секунд для движения клубов
+// (0 — неподвижен)
+export function drawFog(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: number, tall: number, drift: number): void {
+  const [fx, fy, fw, fh] = box(c, x0, x1, 0, tall)
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(fx, fy, fw, fh)
+  ctx.clip()
+  const haze = ctx.createLinearGradient(0, fy, 0, fy + fh)
+  haze.addColorStop(0, p.fogTop)
+  haze.addColorStop(1, p.fog)
+  ctx.fillStyle = haze
+  ctx.fillRect(fx, fy, fw, fh)
+  // Клубы — через полтора диаметра, вразнобой по высоте; медленно ходят вбок
+  ctx.fillStyle = p.fog
+  ctx.globalAlpha = 0.4
+  const n = Math.max(2, Math.round((x1 - x0) / 1.5))
+  for (let k = 0; k <= n; k++) {
+    const x = x0 + ((x1 - x0) * k) / n + 0.5 * Math.sin(drift * 0.6 + k * 1.7)
+    const y = tall * (0.12 + 0.13 * (k % 3))
+    ctx.beginPath()
+    ctx.ellipse(screenX(c, x), screenY(c, y), c.scale * (1 + 0.2 * (k % 2)), c.scale * 0.5, 0, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.fillStyle = p.fogEdge
+  ctx.globalAlpha = 0.7
+  ctx.font = `700 ${Math.round(c.scale * 0.8)}px system-ui, -apple-system, sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const signs = Math.max(1, Math.round((x1 - x0) / 4))
+  for (let k = 0; k < signs; k++) {
+    const x = x0 + ((x1 - x0) * (k + 0.5)) / signs + 0.3 * Math.sin(drift * 0.6 + k * 2.3)
+    ctx.fillText('%', screenX(c, x), screenY(c, tall * (k % 2 ? 0.4 : 0.54)))
+  }
+  ctx.restore()
+  ctx.fillStyle = p.fogEdge
+  ctx.fillRect(fx, fy + fh, fw, Math.max(3, c.scale * 0.14))
+}
+
+// Предупреждение «впереди туман»: знак «%» у правого края холста на уровне стола — на сукне под самой кромкой, чтобы
+// не закрывать преграду, которая входит в кадр
+export function drawFogSign(ctx: Ctx, c: Camera, p: Palette): void {
+  const r = Math.max(ROLL_FOG_SIGN_PX, ROLL_FOG_SIGN * c.scale)
+  const cx = c.width - r - 4
+  const cy = Math.min(c.height - r - 4, screenY(c, 0) + r + Math.max(5, c.scale * 0.25))
+  ctx.fillStyle = p.fogSign
+  ctx.strokeStyle = p.onFogSign
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.arc(cx, cy, r, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.stroke()
+  ctx.fillStyle = p.onFogSign
+  ctx.font = `800 ${Math.round(r * 1.2)}px system-ui, -apple-system, sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('%', cx, cy + r * 0.06)
+}
+
 // ─── Трасса ──────────────────────────────────────────────────────────────────────────────────────
 
 // Кусок земли выше стола: горка и трамплин — дерево, ступени — стопки карт
@@ -397,9 +473,9 @@ function bridgeReach(s: RollState): number | null {
   return s.bridge ? s.x : null
 }
 
-// Кусок трассы со сдвигом start: стол, рельеф, провалы (под щитом — с мостиком), петля, преграды, мелкие фишки,
-// находимый бонус
-function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number, s: RollState): void {
+// Кусок трассы со сдвигом start: стол, рельеф, провалы (под щитом — с мостиком), туман (за преградами — их видно),
+// петля, преграды, мелкие фишки, находимый бонус
+function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number, s: RollState, drift: number): void {
   const floor = c.bottom - 1
   const reach = bridgeReach(s)
   for (const g of piece.ground) {
@@ -422,6 +498,7 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
       ctx.fillRect(tx - 0.5, ty, tw + 1, Math.max(2, c.scale * 0.07))
     }
   }
+  if (piece.fog) drawFog(ctx, c, p, start + piece.fog.x0, start + piece.fog.x1, ROLL_FOG_HEIGHT, drift)
   if (piece.loop) {
     const cx = start + (piece.loop.x0 + piece.loop.x1) / 2
     ctx.strokeStyle = p.loop
@@ -453,8 +530,9 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
   }
 }
 
-// Кадр: фон, видимые куски трассы, фишка-герой
-export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: RollState): void {
+// Кадр: фон, видимые куски трассы, фишка-герой, предупреждение о тумане; motion — туман плывёт (по времени забега: на
+// паузе стоит)
+export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: RollState, motion: boolean): void {
   const sky = ctx.createLinearGradient(0, 0, 0, c.height)
   sky.addColorStop(0, p.sky)
   sky.addColorStop(1, p.skyLow)
@@ -472,7 +550,9 @@ export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: Roll
   }
   const first = track.indexAt(Math.max(0, c.left - 1))
   const last = track.indexAt(right + 1)
-  for (let i = first; i <= last; i++) drawPiece(ctx, c, p, track.piece(i), track.start(i), s)
+  const drift = motion ? s.steps * ROLL_DT : 0
+  for (let i = first; i <= last; i++) drawPiece(ctx, c, p, track.piece(i), track.start(i), s, drift)
+  if (fogWarning(track, s, right)) drawFogSign(ctx, c, p)
 
   const n = nominalOf(s.unbanked)
   const size = ROLL_HERO_SIZE[n] * c.scale
@@ -496,6 +576,7 @@ export type Sample =
   | { kind: 'shield' }
   | { kind: 'bridge' }
   | { kind: 'find'; find: FindKind }
+  | { kind: 'fog' }
 
 // Образец на маленьком холсте w × h px: кусок стола и предмет посередине, тем же видом, что в игре
 export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: Sample): void {
@@ -529,6 +610,8 @@ export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: S
     const cy = screenY(c, 0) - r
     drawShieldGlow(ctx, w / 2, cy, r * 1.9, p, ROLL_STEPS_PER_SECOND)
     drawChip(ctx, w / 2, cy, r, p.chip[5], p, 0, '5')
+  } else if (sample.kind === 'fog') {
+    drawFog(ctx, c, p, -1.2, 1.2, 1.9, 0)
   } else if (sample.kind === 'find') {
     drawFind(ctx, w / 2, screenY(c, 0.5), ROLL_FIND_SIZE * h * 0.32, sample.find, p)
   } else if (sample.kind === 'chip') {

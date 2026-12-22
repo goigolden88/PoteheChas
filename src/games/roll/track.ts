@@ -20,6 +20,10 @@ import {
   ROLL_FIND_FROM,
   ROLL_FIND_KINDS,
   ROLL_FIND_SHARE,
+  ROLL_FOG,
+  ROLL_FOG_EVERY,
+  ROLL_FOG_FIRST,
+  ROLL_FOG_TABLES,
   ROLL_HARD_OF,
   ROLL_HILL,
   ROLL_LEVELS,
@@ -52,6 +56,9 @@ export type Hazard = { x0: number; x1: number; limit: Nominal }
 // Находимый бонус (Р-29): «Магнит» или «Двойной прыжок», середина значка в точке (x, y)
 export type Found = { id: number; kind: FindKind; x: number; y: number }
 
+// Туман «Инфляция» (Р-32): полоса стола от x0 до x1 — съедает долю несданного, пока фишка над ней (rules.ts)
+export type Fog = { x0: number; x1: number }
+
 // Кусок трассы; координаты — от начала куска, в диаметрах
 export type Piece = {
   index: number
@@ -64,6 +71,8 @@ export type Piece = {
   coins: Coin[]
   hazards: Hazard[]
   loop: { x0: number; x1: number } | null
+  // Туман куска (только у стола) или null; с бонусами и без — тот же
+  fog: Fog | null
   // Находимый бонус куска; бонусы выключены — всегда null (остальное — то же)
   found: Found | null
 }
@@ -183,6 +192,7 @@ class Builder {
       coins: this.coins.map((c) => ({ id: c.id, x: d(c.x), y: d(c.y) })),
       hazards: this.hazards.map((h) => ({ x0: d(h.x0), x1: d(h.x1), limit: h.limit })),
       loop: this.loop && { x0: d(this.loop.x0), x1: d(this.loop.x1) },
+      fog: null,
       found: null,
     }
   }
@@ -344,9 +354,23 @@ function basePiece(seed: number, index: number): Piece {
   if (index < ROLL_WARMUP_PIECES) return warmupPiece(index)
   const rng = seeded(pieceSeed(seed, index))
   const level = levelOf(index)
-  const kind = pickWeighted(level.kinds, rng)
+  const drawn = pickWeighted(level.kinds, rng)
+  const kind = index === ROLL_FOG_FIRST ? 'table' : drawn // первый туман — всегда на столе
   const hard = randomBelow(ROLL_HARD_OF, rng) < level.hard
-  return makePiece(index, rng, level, kind, hard)
+  const piece = makePiece(index, rng, level, kind, hard)
+  return { ...piece, fog: fogOf(piece, rng) }
+}
+
+// Туман куска p или null — из того же потока зерна куска, после всего остального (преграды и мелкие фишки от него
+// не зависят). Решения — целыми, в десятых долях диаметра; стол короче — туман короче
+export function fogOf(p: Piece, rng: RandomBytes): Fog | null {
+  if (p.kind !== 'table' || p.index < ROLL_FOG_FIRST || (p.index - ROLL_FOG_FIRST) % ROLL_FOG_EVERY !== 0) return null
+  if (p.index !== ROLL_FOG_FIRST && randomBelow(4, rng) >= ROLL_FOG_TABLES) return null
+  const room = Math.round(p.len * 10) - 2 * ROLL_FOG.edge
+  if (room <= 0) return null
+  const len = Math.min(room, ROLL_FOG.lenMin + randomBelow(ROLL_FOG.lenMax - ROLL_FOG.lenMin + 1, rng))
+  const x0 = ROLL_FOG.edge + randomBelow(room - len + 1, rng)
+  return { x0: x0 / 10, x1: (x0 + len) / 10 }
 }
 
 // Трасса: куски по номеру (каждый строится один раз), начало куска — сумма длин предыдущих

@@ -4,6 +4,7 @@ import {
   PIECE_KINDS,
   ROLL_FIND_EVERY,
   ROLL_FIND_FROM,
+  ROLL_FOG_FIRST,
   ROLL_LEVELS,
   ROLL_REACT,
   ROLL_SPEED_GROWTH,
@@ -14,7 +15,8 @@ import {
 } from './config'
 import { makeBot } from './bot'
 import { baseSpeed, nominalOf, startRun, step, type RollState } from './rules'
-import { buildPiece, findSpots, levelOf, makePiece, makeTrack, trackFrom, warmupPiece, type Piece } from './track'
+import { buildPiece, findSpots, fogOf, levelOf, makePiece, makeTrack, trackFrom, warmupPiece, type Piece } from './track'
+import { spanFor } from './view'
 
 const SEEDS = Array.from({ length: 50 }, (_, k) => (Math.imul(k + 7, 0x51ed27) ^ 0xa5a5) >>> 0)
 const PIECES = 80
@@ -31,6 +33,7 @@ const flat = (index: number, len = 40): Piece => ({
   coins: [],
   hazards: [],
   loop: null,
+  fog: null,
   found: null,
 })
 
@@ -113,6 +116,70 @@ describe('трасса «Катись, фишка» по зерну', () => {
       }
     }
     expect(hard).toBeGreaterThan(0)
+  })
+
+  describe('туман «Инфляция» (Р-32)', () => {
+    // Туманы трассы: номер куска и место от начала трассы
+    const fogs = (seed: number, bonuses = false) => {
+      const t = makeTrack(seed, bonuses)
+      return Array.from({ length: PIECES }, (_, i) => t.piece(i)).flatMap((p) => (p.fog ? [{ p, x0: t.start(p.index) + p.fog.x0, x1: t.start(p.index) + p.fog.x1 }] : []))
+    }
+
+    it('кусок 9 — всегда стол с туманом, раньше тумана нет; дальше — только столы с нечётным номером, около 3 из 4', () => {
+      let odd = 0
+      let withFog = 0
+      for (const seed of SEEDS) {
+        const t = makeTrack(seed)
+        expect(t.piece(ROLL_FOG_FIRST)).toMatchObject({ kind: 'table', fog: { x0: expect.any(Number), x1: expect.any(Number) } })
+        for (let i = 0; i < PIECES; i++) {
+          const p = t.piece(i)
+          if (p.fog) {
+            expect(i).toBeGreaterThanOrEqual(9)
+            expect(i % 2).toBe(1)
+            expect(p.kind).toBe('table')
+          }
+          if (i > ROLL_FOG_FIRST && i % 2 === 1 && p.kind === 'table') {
+            odd++
+            if (p.fog) withFog++
+          }
+        }
+      }
+      expect(withFog / odd).toBeGreaterThan(0.68)
+      expect(withFog / odd).toBeLessThan(0.82)
+    })
+
+    it('внутри куска, не ближе диаметра к краям, длиной 12–20 диаметров, в десятых долях — целыми', () => {
+      for (const seed of SEEDS) {
+        for (const { p } of fogs(seed)) {
+          const { x0, x1 } = p.fog!
+          expect(x0).toBeGreaterThanOrEqual(1)
+          expect(x1).toBeLessThanOrEqual(p.len - 1 + 1e-9)
+          expect(x1 - x0).toBeGreaterThanOrEqual(12 - 1e-9)
+          expect(x1 - x0).toBeLessThanOrEqual(20 + 1e-9)
+          for (const x of [x0, x1]) expect(x * 10).toBeCloseTo(Math.round(x * 10), 9)
+        }
+      }
+    })
+
+    it('стол короче — туман короче; совсем короткий — без тумана', () => {
+      const short = fogOf({ ...flat(ROLL_FOG_FIRST, 10), kind: 'table' }, seeded(3))
+      expect(short).toEqual({ x0: 1.5, x1: 8.5 })
+      expect(fogOf({ ...flat(ROLL_FOG_FIRST, 3), kind: 'table' }, seeded(3))).toBeNull()
+      expect(fogOf(flat(ROLL_FOG_FIRST), seeded(3))).toBeNull() // не стол
+    })
+
+    it('между туманами не меньше ширины кадра на пределе скорости (17,5 диаметра)', () => {
+      const span = spanFor(ROLL_SPEED_MAX, 390)
+      expect(span).toBeCloseTo(17.5, 9)
+      for (const seed of SEEDS) {
+        const all = fogs(seed)
+        for (let k = 1; k < all.length; k++) expect(all[k].x0 - all[k - 1].x1).toBeGreaterThanOrEqual(span - 1e-6)
+      }
+    })
+
+    it('с бонусами и без — те же туманы', () => {
+      for (const seed of SEEDS.slice(0, 10)) expect(fogs(seed, true).map(({ p, x0 }) => [p.fog, x0])).toEqual(fogs(seed).map(({ p, x0 }) => [p.fog, x0]))
+    })
   })
 
   describe('находимые бонусы (Р-29)', () => {

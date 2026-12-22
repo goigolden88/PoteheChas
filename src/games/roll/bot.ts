@@ -36,7 +36,8 @@ function quality(s0: RollState, track: Track, plan: Plan, dangerX: number): numb
 
 export type Bot = (s: RollState) => RollEvent[]
 
-export function makeBot(track: Track): Bot {
+// cashFrom — со скольких несданных меняет
+export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH): Bot {
   let safeUntil = -1
   let releaseAt = -1
   let danger: { step: number; x: number } | null = null
@@ -48,7 +49,7 @@ export function makeBot(track: Track): Bot {
       releaseAt = -1
     }
     if (s.status !== 'play') return out
-    if (s.unbanked >= ROLL_BOT_CASH && s.onGround && simulate(s, track, { now: ['cash'], delay: 0 }, ROLL_BOT_CASH_STEPS).status === 'play') {
+    if (s.unbanked >= cashFrom && s.onGround && simulate(s, track, { now: ['cash'], delay: 0 }, ROLL_BOT_CASH_STEPS).status === 'play') {
       safeUntil = -1
       danger = null
       return [...out, 'cash']
@@ -83,25 +84,35 @@ export function makeBot(track: Track): Bot {
 }
 
 // Итог бота на зерне: прожито, собрано, разменов, банк, скорость в конце, журнал нажатий; coinSteps — на каком шаге
-// собрана каждая мелкая фишка по порядку (coinSteps[19] — двадцатая)
-export type BotRun = { state: RollState; log: RollLog; seconds: number; coinsAt: number; coinSteps: number[] }
+// собрана каждая мелкая фишка по порядку (coinSteps[19] — двадцатая); fogSteps — на каком шаге фишка въехала в каждый
+// туман (Р-32)
+export type BotRun = { state: RollState; log: RollLog; seconds: number; coinsAt: number; coinSteps: number[]; fogSteps: number[] }
 
 // Бот играет seconds игрового времени (или до аварии); coinsAt — собрано за первые atSeconds; bonuses — забег с
-// бонусами (трасса — с находимыми; бот их подбирает, если по пути, но ничего не покупает)
-export function runBot(seed: number, track: Track, seconds: number, atSeconds = seconds, bonuses = false): BotRun {
-  const bot = makeBot(track)
+// бонусами (трасса — с находимыми; бот их подбирает, если по пути, но ничего не покупает); cashFrom — со скольких
+// несданных меняет
+export function runBot(seed: number, track: Track, seconds: number, atSeconds = seconds, bonuses = false, cashFrom = ROLL_BOT_CASH): BotRun {
+  const bot = makeBot(track, cashFrom)
   let s = startRun(seed, bonuses)
   const log: RollLog = []
   const total = Math.round(seconds / ROLL_DT)
   const at = Math.round(atSeconds / ROLL_DT)
   let coinsAt = 0
   const coinSteps: number[] = []
+  const fogSteps: number[] = []
+  let fogPiece = -1 // кусок последнего тумана, в который въехали
   for (let i = 0; i < total && s.status === 'play'; i++) {
     const events = bot(s)
     for (const e of events) log.push([s.steps, e])
     s = step(s, events, track)
     if (s.steps <= at) coinsAt = s.coins
     while (coinSteps.length < s.coins) coinSteps.push(s.steps)
+    const p = track.indexAt(s.x)
+    const fog = track.piece(p).fog
+    if (fog && p !== fogPiece && s.x - track.start(p) >= fog.x0) {
+      fogPiece = p
+      fogSteps.push(s.steps)
+    }
   }
-  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps }
+  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps, fogSteps }
 }
