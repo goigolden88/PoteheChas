@@ -21,13 +21,23 @@ export function treasureWin(cols: number, rows: number): number {
   return Math.max(TREASURE_WIN_STEP, Math.round(byArea / TREASURE_WIN_STEP) * TREASURE_WIN_STEP)
 }
 
-// «Катись, фишка» (Р-28): банк забега — в кошелёк один к одному
-export const ROLL_BANK_RATE = 1
+// «Катись, фишка» (Р-28, Р-31): банк забега — в кошелёк один к трём, дробью «числитель / знаменатель»
+export const ROLL_BANK_RATE: readonly [number, number] = [1, 3]
 
-// Фишки за забег «Катись, фишка»: банк забега × ROLL_BANK_RATE, целое ≥ 0 (испорченный банк — 0)
+// Фишки за забег «Катись, фишка»: банк забега × ROLL_BANK_RATE вниз до целого, ≥ 0 (испорченный банк — 0)
 export function rollReward(bank: number): number {
   if (!Number.isFinite(bank) || bank <= 0) return 0
-  return Math.floor(bank * ROLL_BANK_RATE)
+  const [num, den] = ROLL_BANK_RATE
+  return Math.floor((bank * num) / den)
+}
+
+// Доля словами для экрана и правил: [1, 3] — «один к трём»; чисел словами нет — «2 к 15»
+const RATE_WORDS = ['один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять', 'десять']
+const RATE_WORDS_TO = ['одному', 'двум', 'трём', 'четырём', 'пяти', 'шести', 'семи', 'восьми', 'девяти', 'десяти']
+export function rateWords([num, den]: readonly [number, number]): string {
+  const from = RATE_WORDS[num - 1]
+  const to = RATE_WORDS_TO[den - 1]
+  return from && to ? `${from} к ${to}` : `${num} к ${den}`
 }
 
 // Фишки за партию «Кладоискателя»: won — все клады найдены; win — награда карты (treasureWin);

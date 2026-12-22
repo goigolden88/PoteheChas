@@ -70,8 +70,8 @@ describe('трасса «Катись, фишка» по зерну', () => {
       expect(p.hazards).toEqual([])
       expect(p.ground.every((g) => !g.pit && g.y0 === 0 && g.y1 === 0)).toBe(true)
     }
-    // ≈ 6 с на скорости старта
-    expect(makeTrack(5).start(ROLL_WARMUP_PIECES) / ROLL_SPEED_START).toBeGreaterThanOrEqual(5)
+    // 24 диаметра — 3 с на скорости старта (Р-31)
+    expect(makeTrack(5).start(ROLL_WARMUP_PIECES) / ROLL_SPEED_START).toBeCloseTo(3, 9)
   })
 
   it('сложность растёт с номером куска: ступени, петля, арка и «трудные» — не с первых кусков', () => {

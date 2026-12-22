@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { withDay, type Days } from '../days'
+import { rollVariant } from '../games/roll/records'
 import { localDay, PLAIN_VARIANT } from '../games/stats'
 import { variant } from '../games/treasure/rules'
 import { average, dayLabel, gameStatsLines, lineText, NOT_PLAYED, percent, walletChart, walletLines } from './statsLines'
@@ -73,6 +74,18 @@ describe('строки статистики: приносящая игра', () 
     ])
     // Другой игре метки не касаются
     expect(texts(earn, { played: 1, best: { [old]: 11 } })).toEqual(['Партий: 1', `${old} — 11`])
+  })
+
+  it('«Катись, фишка» (Р-31): прежний и новый рекорд — рядом, прежний с пометкой; метки «#2» на экране нет', () => {
+    const roll = { kind: 'earn' as const, id: 'roll' }
+    const best = { 'с бонусами': 340, 'без бонусов': 229, [rollVariant(true)]: 640, [rollVariant(false)]: 720 }
+    expect(gameStatsLines(roll, { played: 9, best }).map(lineText)).toEqual([
+      'Партий: 9',
+      'без бонусов (прежние правила) — 229',
+      'без бонусов — 720',
+      'с бонусами (прежние правила) — 340',
+      'с бонусами — 640',
+    ])
   })
 
   it('вариант без названия — «рекорд»; рекордов нет — только партии', () => {

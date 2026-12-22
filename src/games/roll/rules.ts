@@ -33,7 +33,6 @@ import {
   ROLL_NOMINAL_FROM,
   ROLL_PRICE,
   ROLL_RULES,
-  ROLL_RULES_MIN,
   ROLL_SHIELD_SECONDS,
   ROLL_SMASH_FLOORS,
   ROLL_SPEED_GROWTH,
@@ -42,20 +41,16 @@ import {
   ROLL_STEPS_PER_SECOND,
   ROLL_TAP_SHARE,
   ROLL_UPHILL,
-  ROLL_VARIANT_BONUSES,
-  ROLL_VARIANT_PLAIN,
   type BuyKind,
   type Nominal,
 } from './config'
+import { rollVariant } from './records'
 import { ROLL_ID_SPAN, makeTrack, type Block, type Piece, type Track } from './track'
 
 // События шага — нажатия: «прижал» и «отпустил» (прыжок, держать — выше), «лечь» (свайп вниз), «разменять»;
 // с бонусами (Р-29) — «купить щит», «купить перо»
 export type RollEvent = 'down' | 'up' | 'lie' | 'cash' | BuyKind
 export const ROLL_EVENTS: readonly RollEvent[] = ['down', 'up', 'lie', 'cash', 'shield', 'feather']
-// События записи версии 1 (до бонусов)
-const ROLL_EVENTS_V1: readonly RollEvent[] = ['down', 'up', 'lie', 'cash']
-
 // Отчего кончился забег: врезался, упал в провал, «Закончить забег»
 export type RollCause = 'crash' | 'fall' | 'quit'
 
@@ -156,9 +151,6 @@ export const jumpSpeed = (n: Nominal): number => Math.sqrt(2 * ROLL_GRAVITY * ju
 // Номинал прыжка: «Перо» — как у самой лёгкой, иначе — настоящий
 export const jumpNominal = (s: Pick<RollState, 'unbanked' | 'feather'>): Nominal => (s.feather > 0 ? ROLL_NOMINALS[0] : nominalOf(s.unbanked))
 
-// Вариант рекорда по настройке забега
-export const rollVariant = (bonuses: boolean): string => (bonuses ? ROLL_VARIANT_BONUSES : ROLL_VARIANT_PLAIN)
-
 // Можно ли купить бонус: бонусы включены, несданного хватает, такой же сейчас не действует
 export function canBuy(s: RollState, kind: BuyKind): boolean {
   return s.status === 'play' && s.bonuses && s.unbanked >= ROLL_PRICE[kind] && s[kind] === 0
@@ -210,12 +202,13 @@ export const dailySeed = (day: string): number => daySeed(day, 'roll')
 // или повтор
 export type DailyPlay = { day: string; counted: boolean }
 
-// Строка «Поделиться»: «Потехе час · Катись, фишка · 21.12 · банк 340»; без бонусов — с пометкой « · без бонусов»
+// Строка «Поделиться»: «Потехе час · Катись, фишка · 23.12 · банк 340 · правила 3»; без бонусов — ещё пометка
+// « · без бонусов» перед правилами. Номер правил — ROLL_RULES: разные у друзей — трассы разные (Р-31)
 export function rollShareLine(day: string, bank: number, bonuses: boolean): string {
-  return shareLine(ROLL_TITLE, day, `банк ${bank}`) + (bonuses ? '' : ' · без бонусов')
+  return shareLine(ROLL_TITLE, day, `банк ${bank}`) + (bonuses ? '' : ' · без бонусов') + ` · правила ${ROLL_RULES}`
 }
 
-// Итог для finish: банк забега — в кошелёк и в рекорд (вариант — «с бонусами» или «без бонусов»). Забег дня в зачёт —
+// Итог для finish: банк забега — в кошелёк один к трём (rollReward) и целиком в рекорд (rollVariant). Забег дня в зачёт —
 // так же, без надбавки, плюс день и строка «Поделиться» (главная пишет 'daily:roll:<день>'); повтор — без фишек,
 // рекорда и зачёта
 export function rollResult(s: RollState, daily?: DailyPlay): GameResult {
@@ -469,8 +462,8 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
 export type RollLog = [number, RollEvent][]
 
 // Запись 'game:roll' (state договора): версия правил, зерно трассы, шагов прошло, журнал нажатий, включены ли
-// бонусы (Р-29; в записи версии 1 поля нет — забег без бонусов); daily — забег «Уровня дня»: день начала и в зачёт
-// ли (Р-30; поле необязательное, нет — обычный забег, версия правил прежняя). Положение и скорость в запись не идут —
+// бонусы (Р-29); daily — забег «Уровня дня»: день начала и в зачёт ли (Р-30; поле необязательное, нет — обычный
+// забег). Положение и скорость в запись не идут —
 // восстанавливаются переигрыванием step с того же зерна
 export type SavedRoll = { rules: number; seed: number; steps: number; events: RollLog; bonuses: boolean; daily?: DailyPlay }
 
@@ -502,27 +495,24 @@ export function replay(seed: number, steps: number, log: RollLog, bonuses = fals
 
 const isInt = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x)
 
-// Запись забега прежних правил: объект без версии или с версией меньше ROLL_RULES_MIN — не доигрывается, экран
-// пишет, что забег сброшен. Версия 1 (до бонусов) доигрывается как забег без бонусов. Версия больше нынешней или
-// испорчена — просто забега нет
+// Запись забега прежних правил: объект без версии или с версией меньше ROLL_RULES — не доигрывается (по новой трассе
+// те же нажатия — другой забег, Р-31), экран пишет, что забег сброшен. Версия больше нынешней или испорчена — просто
+// забега нет
 export function staleRoll(value: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const { rules } = value as { rules?: unknown }
-  return rules === undefined || (isInt(rules) && rules < ROLL_RULES_MIN)
+  return rules === undefined || (isInt(rules) && rules < ROLL_RULES)
 }
 
-// Разбор записи: версия — от ROLL_RULES_MIN до нынешней, зерно — 32 бита, шагов — не больше ROLL_MAX_STEPS, журнал —
-// по порядку шагов (каждый меньше steps), события знакомые (у версии 1 — без покупок), bonuses — да / нет (у
-// версии 1 — «нет», поле не читается), забег по переигрыванию не окончен. Иное — забега нет (null). daily — забег
-// дня (parseDailyPlay); испорчено — забег обычный
+// Разбор записи: версия — нынешняя, зерно — 32 бита, шагов — не больше ROLL_MAX_STEPS, журнал — по порядку шагов
+// (каждый меньше steps), события знакомые, bonuses — да / нет, забег по переигрыванию не окончен. Иное — забега нет
+// (null). daily — забег дня (parseDailyPlay); испорчено — забег обычный
 export function parseRoll(value: unknown, track?: Track): { state: RollState; log: RollLog; daily?: DailyPlay } | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   const v = value as Partial<Record<keyof SavedRoll, unknown>>
-  if (!isInt(v.rules) || v.rules < ROLL_RULES_MIN || v.rules > ROLL_RULES) return null
-  const bonuses = v.rules === 1 ? false : v.bonuses
+  if (v.rules !== ROLL_RULES) return null
+  const { seed, steps, events, bonuses } = v
   if (typeof bonuses !== 'boolean') return null
-  const known = v.rules === 1 ? ROLL_EVENTS_V1 : ROLL_EVENTS
-  const { seed, steps, events } = v
   if (!isInt(seed) || seed < 0 || seed > 0xffff_ffff) return null
   if (!isInt(steps) || steps < 0 || steps > ROLL_MAX_STEPS) return null
   if (!Array.isArray(events)) return null
@@ -531,7 +521,7 @@ export function parseRoll(value: unknown, track?: Track): { state: RollState; lo
   for (const entry of events) {
     if (!Array.isArray(entry) || entry.length !== 2) return null
     const [k, e] = entry as unknown[]
-    if (!isInt(k) || k < last || k >= steps || !known.includes(e as RollEvent)) return null
+    if (!isInt(k) || k < last || k >= steps || !ROLL_EVENTS.includes(e as RollEvent)) return null
     log.push([k, e as RollEvent])
     last = k
   }

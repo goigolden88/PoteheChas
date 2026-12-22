@@ -1,17 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { ROLL_BANK_RATE, TREASURE_LOSS, TREASURE_WIN, TREASURE_WIN_LARGE, TREASURE_WIN_SMALL, rollReward, treasureReward, treasureWin } from './rewards'
+import { ROLL_BANK_RATE, TREASURE_LOSS, TREASURE_WIN, TREASURE_WIN_LARGE, TREASURE_WIN_SMALL, rateWords, rollReward, treasureReward, treasureWin } from './rewards'
 
-describe('награда «Катись, фишка» (Р-28)', () => {
-  it('банк забега — в кошелёк 1:1', () => {
-    expect(ROLL_BANK_RATE).toBe(1)
-    expect(rollReward(0)).toBe(0)
-    expect(rollReward(55)).toBe(55)
-    expect(rollReward(453)).toBe(453)
+describe('награда «Катись, фишка» (Р-28, Р-31)', () => {
+  it('банк забега — в кошелёк один к трём, вниз до целого', () => {
+    expect(ROLL_BANK_RATE).toEqual([1, 3])
+    expect([0, 1, 2, 3, 55, 453, 600].map(rollReward)).toEqual([0, 0, 0, 1, 18, 151, 200])
+    for (let k = 0; k <= 3000; k++) expect(rollReward(k * 3)).toBe(k)
+  })
+
+  it('доля словами — из настройки; без готовых слов — числами', () => {
+    expect(rateWords(ROLL_BANK_RATE)).toBe('один к трём')
+    expect(rateWords([1, 1])).toBe('один к одному')
+    expect(rateWords([2, 5])).toBe('два к пяти')
+    expect(rateWords([2, 15])).toBe('2 к 15')
   })
 
   it('целое ≥ 0: минус, дробь и не число — без ошибок', () => {
     expect(rollReward(-10)).toBe(0)
-    expect(rollReward(12.7)).toBe(12)
+    expect(rollReward(12.7)).toBe(4)
     expect(rollReward(Number.NaN)).toBe(0)
     expect(rollReward(Infinity)).toBe(0)
     for (const bank of [0, 1, 37, 150, 9999]) expect(Number.isInteger(rollReward(bank))).toBe(true)

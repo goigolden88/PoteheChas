@@ -4,7 +4,7 @@
 // долгого кадра без «телепорта». Нажатия (касание, клавиши, «Разменять») — в следующий шаг и в журнал забега.
 // Забег пишется (save — toSaved) на старте, после каждого «Разменять» и на паузе: свернули приложение, «Пауза»,
 // «← Игры»; вернулись — «Продолжить» и отсчёт. Незаконченный забег открывается сразу на паузе. Авария или
-// «Закончить забег» — finish (rollResult): банк в кошелёк, несданное сгорело; не сохранилось — забег на месте,
+// «Закончить забег» — finish (rollResult): банк в кошелёк один к трём (Р-31), несданное сгорело; не сохранилось — забег на месте,
 // кнопка повтора итога. Рисование — draw.ts, камера — view.ts.
 // Бонусы (Р-29): до забега — галочка «Бонусы» (часть 'roll' записи 'settings', пишется по «Начать»); в забеге с
 // бонусами — «Щит · 20» и «Перо · 10» рядом с «Разменять» и строка значков над холстом (действующий бонус с
@@ -22,6 +22,7 @@ import { dayLabel } from '../../screens/statsLines'
 import { store } from '../../store/db'
 import { formatChips } from '../../wallet'
 import { loadDaily, type Daily } from '../daily'
+import { rateWords, ROLL_BANK_RATE, rollReward } from '../rewards'
 import { localDay, parseStats, statsKey } from '../stats'
 import type { GameScreenProps } from '../types'
 import {
@@ -39,6 +40,7 @@ import {
   type Nominal,
 } from './config'
 import { drawScene, readPalette, type Palette } from './draw'
+import { rollVariant } from './records'
 import {
   abandon,
   canBuy,
@@ -47,7 +49,6 @@ import {
   nominalOf,
   parseRoll,
   rollResult,
-  rollVariant,
   speedOf,
   staleRoll,
   startRun,
@@ -158,7 +159,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   phaseRef.current = phase
   const props = useRef({ save, finish })
   props.current = { save, finish }
-  const best = useRef<Record<string, number>>({}) // лучший банк по варианту из 'stats:roll'
+  const best = useRef<Record<string, number>>({}) // лучший банк по варианту из 'stats:roll' (нынешние правила — rollVariant)
   const pending = useRef<RollEvent[]>([]) // нажатия до следующего шага
   const held = useRef(false) // прыжок прижат (палец, мышь, клавиша) — «отпустил» только после «прижал»
   const press = useRef<{ id: number; y: number; t: number; lied: boolean } | null>(null)
@@ -631,7 +632,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
             </button>
           </div>
           <p className="muted roll-note">
-            {daily && !daily.counted ? '«Закончить забег» — повтор без фишек, несданное сгорит.' : '«Закончить забег» — банк в кошелёк, несданное сгорит.'}
+            {daily && !daily.counted ? '«Закончить забег» — повтор без фишек, несданное сгорит.' : `«Закончить забег»: банк в кошелёк — ${rateWords(ROLL_BANK_RATE)}, несданное сгорит.`}
           </p>
         </div>
       )}
@@ -642,7 +643,12 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           {over.cause && <p className="muted roll-note">{CAUSE_TEXT[over.cause]}</p>}
           <p className="roll-note">
             Банк: <b>{formatChips(over.bank)}</b>
-            {over.replay ? '' : ' → в кошелёк'}
+            {!over.replay && (
+              <>
+                {' '}
+                → в кошелёк <b>{formatChips(rollReward(over.bank))}</b>
+              </>
+            )}
           </p>
           {over.replay && replayNote}
           <p className="roll-note">Сгорело несданного: {formatChips(over.burned)}</p>
