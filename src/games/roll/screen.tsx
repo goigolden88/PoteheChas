@@ -12,7 +12,10 @@
 // «Уровень дня» (Р-30): до забега кнопка над «Начать» — трасса дня (зерно дня, бонусы — по галочке), над холстом
 // «Уровень дня · ДД.ММ»; первый законченный забег дня — в зачёт (итог с daily, после него «Поделиться» рядом с «Ещё
 // забег»), повтор — без фишек и рекорда. Сегодня сыгран — «Уровень дня ✓» и «Поделиться» строкой зачёта.
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+// Туман «Инфляция» (Р-32): съеденное — числом «−12» у «Несданного» (место под него занято заранее), в итоге — строка
+// «Съела инфляция: N». Холст высокий: в забеге, на отсчёте и паузе экран сам прокручивается к счётчикам, если они,
+// холст и кнопки не видны целиком (showField).
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import { animTiming, FLASH } from '../../anim/fly'
 import { motionEnabled } from '../../anim/motion'
 import { ANIM_WIN_FLASH } from '../../config'
@@ -27,6 +30,7 @@ import { localDay, parseStats, statsKey } from '../stats'
 import type { GameScreenProps } from '../types'
 import {
   ROLL_CANVAS_ASPECT,
+  ROLL_CANVAS_ASPECT_MIN,
   ROLL_CASH_RATE,
   ROLL_COUNTDOWN,
   ROLL_DPR_MAX,
@@ -75,6 +79,7 @@ type Phase = 'ready' | 'run' | 'count' | 'pause' | 'over'
 type Over = {
   bank: number
   burned: number
+  eaten: number
   cause: RollCause | null
   record: boolean
   saved: boolean | null
@@ -86,8 +91,9 @@ type Over = {
 // Сегодня (местная дата) и его зачёт; null — ещё читается
 type Today = { day: string; done: Daily | null }
 
-// Счётчики и значки на экране: бонусы — секунд осталось (вверх до целого), заряд двойного прыжка
-type Hud = { unbanked: number; bank: number; bonuses: boolean; shield: number; feather: number; magnet: number; double: number }
+// Счётчики и значки на экране: lost — съедено нынешним туманом (0 — числа нет); бонусы — секунд осталось (вверх до
+// целого), заряд двойного прыжка
+type Hud = { unbanked: number; lost: number; bank: number; bonuses: boolean; shield: number; feather: number; magnet: number; double: number }
 
 const freshRun = (seed: number, bonuses: boolean, daily?: DailyPlay): Run => ({
   track: makeTrack(seed, bonuses),
@@ -107,6 +113,7 @@ const seconds = (steps: number) => Math.ceil(steps / ROLL_STEPS_PER_SECOND)
 function hudOf(s: RollState): Hud {
   return {
     unbanked: s.unbanked,
+    lost: s.fogLost,
     bank: s.bank,
     bonuses: s.bonuses,
     shield: seconds(s.shield),
@@ -136,6 +143,10 @@ const CAUSE_TEXT: Record<RollCause, string> = {
 
 // Клавиши компьютера: пробел и ↑ — прыжок (держать — выше), ↓ — лечь, C — разменять
 const JUMP_KEYS = ['Space', 'ArrowUp']
+
+// Высота холста (.roll-stage): доля ширины; не влезает со счётчиками и кнопками — уступает, до наименьшей доли
+const CANVAS_SIZE = { '--roll-aspect': 1 / ROLL_CANVAS_ASPECT, '--roll-height-min': `${ROLL_CANVAS_ASPECT_MIN * 100}cqw` } as CSSProperties
+
 const LIE_KEY = 'ArrowDown'
 const CASH_KEY = 'KeyC'
 
@@ -164,6 +175,12 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const held = useRef(false) // прыжок прижат (палец, мышь, клавиша) — «отпустил» только после «прижал»
   const press = useRef<{ id: number; y: number; t: number; lied: boolean } | null>(null)
   const finishing = useRef(false)
+
+  const field = useRef<HTMLElement>(null)
+  const bar = useRef<HTMLDivElement>(null)
+  const motion = motionEnabled()
+  const motionRef = useRef(motion) // для кадров холста: спрашивать систему каждый кадр — дорого
+  motionRef.current = motion
 
   const canvas = useRef<HTMLCanvasElement>(null)
   const size = useRef({ w: 0, h: 0, dpr: 1 })
@@ -233,7 +250,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     const focus = { x: pose.x, y: pose.y, top: pose.y + heightOf(s), ground: groundAt(r.track, s.x) ?? 0, speed: speedOf(s) }
     camera.current = cameraFor(focus, w, h, dt > 0 ? camera.current : null, dt)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    drawScene(ctx, camera.current, palette.current, r.track, s)
+    drawScene(ctx, camera.current, palette.current, r.track, s, motionRef.current)
   }
 
   // Счётчики и значки над холстом — только когда изменились (бонусы — по целым секундам); смена номинала — вспышка
@@ -255,7 +272,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     if (finishing.current || s.status !== 'over') return
     finishing.current = true
     const replay = !!d && !d.counted
-    const base = { bank: s.bank, burned: s.burned, cause: s.cause, bonuses: s.bonuses, replay }
+    const base = { bank: s.bank, burned: s.burned, eaten: s.eaten, cause: s.cause, bonuses: s.bonuses, replay }
     setOver((o) => ({ ...base, record: o?.record ?? false, saved: null, line: null }))
     const result = rollResult(s, d)
     const ok = await props.current.finish(result)
@@ -279,6 +296,25 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     setPhase('pause')
     void saveRun()
   }
+
+  // Счётчики, холст и кнопки — в окне без прокрутки: не видны целиком — экран встаёт счётчиками к верху (шапка игры
+  // уходит за край, Р-32). Видны — не двигаемся
+  function showField() {
+    const top = bar.current
+    const buttons = field.current?.querySelectorAll('button')
+    if (!top || !buttons?.length) return
+    const bottom = Math.max(...[...buttons].map((b) => b.getBoundingClientRect().bottom))
+    if (top.getBoundingClientRect().top < 0 || bottom > window.innerHeight) top.scrollIntoView({ block: 'start', behavior: 'instant' })
+  }
+
+  // На старте, отсчёте и паузе; повернули телефон или сменилось окно — пока забег идёт (на паузе экран листает человек)
+  useLayoutEffect(() => {
+    if (phase !== 'run' && phase !== 'count' && phase !== 'pause') return
+    showField()
+    if (phase === 'pause') return
+    window.addEventListener('resize', showField)
+    return () => window.removeEventListener('resize', showField)
+  }, [phase])
 
   // ─── Цикл шагов ───────────────────────────────────────────────────────────────────────────────
 
@@ -489,7 +525,6 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
 
   const nominal = nominalOf(hud.unbanked)
   const rate = rateText(nominal)
-  const motion = motionEnabled()
   const going = phase === 'run' || phase === 'count' || phase === 'pause'
 
   // Галочка «Бонусы» до забега (и перед «Ещё забег»): посреди забега не меняется
@@ -523,16 +558,26 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   if (hud.double > 0) badges.push('Двойной прыжок')
 
   return (
-    <section className="roll-game">
+    <section className="roll-game" ref={field}>
       {daily && phase !== 'ready' && (
         <>
           <p className="lead roll-note">Уровень дня · {dayLabel(daily.day)}</p>
           {!daily.counted && replayNote}
         </>
       )}
-      <div className="roll-bar">
-        <span className="roll-count-line">
-          Несданное: <b>{formatChips(hud.unbanked)}</b> · номинал{' '}
+      <div className="roll-bar" ref={bar}>
+        <span className="roll-unbanked-line">
+          Несданное: <b>{formatChips(hud.unbanked)}</b>{' '}
+          <span className="roll-loss">
+            {hud.lost > 0 && (
+              <b className={motion ? FLASH : undefined} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined} title="Съела инфляция">
+                −{formatChips(hud.lost)}
+              </b>
+            )}
+          </span>
+        </span>
+        <span className="roll-nominal-line">
+          номинал{' '}
           <b key={flash} className={flash > 0 && motion ? `roll-nominal ${FLASH}` : 'roll-nominal'} style={flash > 0 && motion ? animTiming(0, ANIM_WIN_FLASH) : undefined}>
             {nominal}
           </b>{' '}
@@ -552,11 +597,10 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
         </div>
       )}
 
-      <div className="roll-stage">
+      <div className="roll-stage" style={CANVAS_SIZE}>
         <canvas
           ref={canvas}
           className="roll-canvas"
-          style={{ aspectRatio: String(1 / ROLL_CANVAS_ASPECT) }}
           aria-label="Трасса: касание — прыжок, держать — выше, свайп вниз — лечь"
           role="img"
           onPointerDown={onPointerDown}
@@ -623,7 +667,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           <p className="lead roll-note">
             Забег на паузе · банк {formatChips(hud.bank)} · несданное {formatChips(hud.unbanked)}
           </p>
-          <div className="choices">
+          <div className="choices roll-pause-choices">
             <button type="button" className="big primary" onClick={resume}>
               Продолжить
             </button>
@@ -652,6 +696,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           </p>
           {over.replay && replayNote}
           <p className="roll-note">Сгорело несданного: {formatChips(over.burned)}</p>
+          {over.eaten > 0 && <p className="roll-note">Съела инфляция: {formatChips(over.eaten)}</p>}
           {over.record && (
             <p className={motion ? `lead win roll-note ${FLASH}` : 'lead win roll-note'} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined}>
               Рекорд {over.bonuses ? 'с бонусами' : 'без бонусов'}!

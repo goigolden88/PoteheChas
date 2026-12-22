@@ -121,6 +121,13 @@
   --roll-find-edge: #8a6a00;
   --roll-magnet: #d32f2f;
   --roll-double: #1565c0;
+  /* Туман «Инфляция» (Р-32): у стола и кверху (тот же цвет, прозрачный), кромка, знак «%», число потери */
+  --roll-fog: rgba(160, 105, 255, 0.6);
+  --roll-fog-top: rgba(160, 105, 255, 0);
+  --roll-fog-edge: #b48bff;
+  --roll-fog-sign: #6f35d6;
+  --on-roll-fog-sign: #ffffff;
+  --roll-loss: #c3a2ff;
   --roll-badge: #233045;
   --on-roll-badge: #eceef3;
   color-scheme: dark;
@@ -233,6 +240,12 @@
   --roll-find-edge: #7a5a00;
   --roll-magnet: #c62828;
   --roll-double: #0d47a1;
+  --roll-fog: rgba(170, 110, 255, 0.6);
+  --roll-fog-top: rgba(170, 110, 255, 0);
+  --roll-fog-edge: #be98ff;
+  --roll-fog-sign: #6f35d6;
+  --on-roll-fog-sign: #ffffff;
+  --roll-loss: #cbb0ff;
   --roll-badge: #1f3a2b;
   --on-roll-badge: #f1f5f2;
   color-scheme: dark;
@@ -339,6 +352,12 @@
   --roll-find-edge: #7a5a00;
   --roll-magnet: #c62828;
   --roll-double: #0d47a1;
+  --roll-fog: rgba(130, 70, 220, 0.55);
+  --roll-fog-top: rgba(130, 70, 220, 0);
+  --roll-fog-edge: #8b52e0;
+  --roll-fog-sign: #5e27c2;
+  --on-roll-fog-sign: #ffffff;
+  --roll-loss: #5e27c2;
   --roll-badge: #dfe9f2;
   --on-roll-badge: #17212b;
   color-scheme: light;
@@ -2386,19 +2405,38 @@ button.chip.picked {
 
 /* ─── «Катись, фишка» (Р-09, src/games/roll/) ──────────────────────────────── */
 
-/* Счётчики над холстом текстом: несданное, номинал, множитель и банк — переносятся на узком */
+/* Счётчики над холстом текстом. На телефоне — всегда два ряда: «Несданное» с потерей в тумане, под ними номинал с
+   множителем и банк; шире — одним рядом. Рядов столько же при любых числах — холст не прыгает (Р-32).
+   scroll-margin — когда экран сам встаёт счётчиками к верху окна (screen.tsx, showField) */
 .roll-bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, auto);
   align-items: baseline;
   justify-content: space-between;
   gap: 4px 12px;
   margin: 8px 0;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  scroll-margin-top: calc(env(safe-area-inset-top) + 8px);
 }
 
 .roll-bar > span {
   min-width: 0;
+}
+
+.roll-unbanked-line {
+  grid-column: 1 / -1;
+}
+
+/* Место под «−12» занято и без потери: строки не сдвигаются, когда число появляется и уходит */
+.roll-loss {
+  display: inline-block;
+  min-width: 2.6rem;
+  color: var(--roll-loss);
+}
+
+.roll-loss > b {
+  display: inline-block;
 }
 
 /* Значки бонусов над холстом (Р-29): строка держит высоту и пустой — холст не прыгает, когда бонус кончается */
@@ -2458,16 +2496,27 @@ button.chip.picked {
   display: inline-block;
 }
 
-/* Холст во всю ширину колонки игры, высота — в пропорции (style), не выше окна без шапки. Касание — игре:
-   страница не листается и не обновляется, без выделения и меню долгого касания */
+/* Кнопки паузы — одним рядом и на 320 px: длинная надпись переносится по слову — карточка ниже, влезает под холст */
+.roll-pause-choices {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(min-content, 1fr);
+}
+
+/* Холст во всю ширину колонки игры, высота — доля ширины (--roll-aspect, screen.tsx). Счётчики, значки и кнопки
+   (--roll-around — сколько они занимают вместе) в окно не влезают — уступает высота холста, до --roll-height-min
+   (cqw — от ширины колонки); и никогда не выше окна без шапки. Касание — игре: страница не листается и не
+   обновляется, без выделения и меню долгого касания */
 .roll-stage {
+  --roll-around: 17rem;
   position: relative;
+  container-type: inline-size;
 }
 
 .roll-canvas {
   display: block;
   width: 100%;
-  max-height: calc(100dvh - 4.5rem);
+  aspect-ratio: var(--roll-aspect);
+  max-height: min(100dvh - 4.5rem, max(100dvh - var(--roll-around), var(--roll-height-min)));
   border-radius: 12px;
   background: var(--roll-sky);
   touch-action: none;
@@ -2582,6 +2631,18 @@ button.chip.picked {
 @media (min-width: 600px) {
   .roll-keys {
     display: block;
+  }
+
+  .roll-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .roll-unbanked-line {
+    grid-column: auto;
+  }
+
+  .roll-stage {
+    --roll-around: 12.2rem;
   }
 
   .roll-actions-bonus {

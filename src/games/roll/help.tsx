@@ -1,6 +1,6 @@
 // Правила «Катись, фишка» словами — карточка «Правила» на экране игры (Р-27). Образцы фишек и преград — тем же
 // рисунком, что на холсте (draw.ts, drawSample); числа — из настроек игры (config.ts, rewards.ts): текст не врёт
-// после подбора чисел. Правила — Р-09, Р-28, Р-31, бонусы — Р-29, уровень дня — Р-30
+// после подбора чисел. Правила — Р-09, Р-28, Р-31, бонусы — Р-29, уровень дня — Р-30, туман — Р-32
 import { useEffect, useRef, type ReactNode } from 'react'
 import { rateWords, ROLL_BANK_RATE } from '../rewards'
 import {
@@ -10,6 +10,8 @@ import {
   ROLL_DPR_MAX,
   ROLL_FEATHER_SECONDS,
   ROLL_FLAT_SECONDS,
+  ROLL_FOG_SHARE,
+  ROLL_FOG_WARN_SECONDS,
   ROLL_HOLD_MS,
   ROLL_JUMP_SHARE,
   ROLL_MAGNET_HEIGHT,
@@ -165,8 +167,18 @@ export function RollRules() {
           <Row sample={<SampleCanvas sample={{ kind: 'pit' }} label="провал" />}>
             <b>Провал</b> — перепрыгнуть; широкий не по силам тяжёлым {quoted(ROLL_NOMINALS.slice(2))}.
           </Row>
+          <Row sample={<SampleCanvas sample={{ kind: 'fog' }} label="туман «Инфляция»" />}>
+            <b>Туман «Инфляция»</b> — жизнь цела, но пока фишка над ним, он по одной съедает несданное: за весь путь —{' '}
+            {percent(ROLL_FOG_SHARE[0] / ROLL_FOG_SHARE[1])} того, что было на входе.
+          </Row>
         </tbody>
       </table>
+      <p>
+        <b>Как уйти от тумана.</b> За {seconds(ROLL_FOG_WARN_SECONDS)} до него у правого края холста — знак «%»: разменяйте
+        заранее или несите дальше и потеряйте часть. «Щит» закрывает от тумана, даже купленный посреди него. Прыжок и «лечь»
+        не спасают. Фишку «{ROLL_NOMINALS[0]}» туман не трогает: несданного стало меньше {ROLL_NOMINAL_FROM[ROLL_NOMINALS[1]]} —
+        потеря прекращается. Съеденное видно у «Несданного» и строкой в итоге забега.
+      </p>
       <ul>
         <li>Горки: под горку тяжёлая разгоняется сильнее, в горку теряет больше. Трамплин подбрасывает сам.</li>
         <li>Ступени из стопок карт — запрыгивать; высокая ступень «{heaviest}» не по силам.</li>
@@ -183,7 +195,7 @@ export function RollRules() {
         <tbody>
           <Row sample={<SampleCanvas sample={{ kind: 'shield' }} label="щит" />}>
             <b>Щит · {ROLL_PRICE.shield}</b> — {seconds(ROLL_SHIELD_SECONDS)} неуязвимости: любая преграда разбивается, на ступень
-            вскакивает, провал перелетает мостиком (кончился посреди провала — мостик дотянется до края).
+            вскакивает, провал перелетает мостиком (кончился посреди провала — мостик дотянется до края), туман ничего не съедает.
           </Row>
           <Row sample={<SampleCanvas sample={{ kind: 'chip', nominal: ROLL_NOMINALS[0] }} label={`фишка ${ROLL_NOMINALS[0]}`} />}>
             <b>Перо · {ROLL_PRICE.feather}</b> — {seconds(ROLL_FEATHER_SECONDS)} прыгает как «{ROLL_NOMINALS[0]}». Сносит и меняется
