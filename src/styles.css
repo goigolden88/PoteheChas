@@ -128,6 +128,9 @@
   --roll-fog-sign: #6f35d6;
   --on-roll-fog-sign: #ffffff;
   --roll-loss: #c3a2ff;
+  /* «Полка» (Р-33): доска с кронштейнами и её верхняя кромка */
+  --roll-shelf: #b9773f;
+  --roll-shelf-edge: #f0d0a4;
   --roll-badge: #233045;
   --on-roll-badge: #eceef3;
   color-scheme: dark;
@@ -243,6 +246,8 @@
   --roll-fog: rgba(170, 110, 255, 0.6);
   --roll-fog-top: rgba(170, 110, 255, 0);
   --roll-fog-edge: #be98ff;
+  --roll-shelf: #b5602c;
+  --roll-shelf-edge: #f6cfa8;
   --roll-fog-sign: #6f35d6;
   --on-roll-fog-sign: #ffffff;
   --roll-loss: #cbb0ff;
@@ -355,6 +360,8 @@
   --roll-fog: rgba(130, 70, 220, 0.55);
   --roll-fog-top: rgba(130, 70, 220, 0);
   --roll-fog-edge: #8b52e0;
+  --roll-shelf: #a4551f;
+  --roll-shelf-edge: #4a230d;
   --roll-fog-sign: #5e27c2;
   --on-roll-fog-sign: #ffffff;
   --roll-loss: #5e27c2;
@@ -2500,6 +2507,11 @@ button.chip.picked {
 .roll-pause-choices {
   display: grid;
   grid-template-columns: minmax(max-content, 1fr) minmax(min-content, 1fr);
+}
+
+/* На 320 px обе надписи внутри карточки — поля кнопок уже обычных */
+.roll-pause-choices > button.big {
+  padding-inline: 0.35rem;
 }
 
 /* Холст во всю ширину колонки игры, высота — доля ширины (--roll-aspect, screen.tsx). Счётчики, значки и кнопки

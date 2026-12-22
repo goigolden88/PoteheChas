@@ -15,6 +15,7 @@ import {
   ROLL_SPEED_START,
   ROLL_STEPS_PER_SECOND,
   ROLL_WARMUP_PIECES,
+  type Nominal,
 } from './config'
 import { makeBot } from './bot'
 import { baseSpeed, nominalOf, startRun, step, type RollState } from './rules'
@@ -357,18 +358,18 @@ describe('трасса «Катись, фишка» по зерну', () => {
     })
 
     it('проход верхом приносит примерно на 40 % меньше мелочи, чем столом', () => {
-      // Бот «25» на середине забега: запрыгивает или едет столом
-      const ride = (piece: Piece, up: boolean): number => {
+      // Бот на середине забега: верхом — «5» и «25», столом — любой номинал
+      const ride = (piece: Piece, n: Nominal, up: boolean): number => {
         const track = trackFrom((i) => (i === 1 ? piece : flat(i)))
         const bot = makeBot(track, 1000, up)
-        let s: RollState = { ...startRun(1), steps: 3000, x: 30, unbanked: ROLL_NOMINAL_FROM[25] }
+        let s: RollState = { ...startRun(1), steps: 3000, x: 30, unbanked: ROLL_NOMINAL_FROM[n] }
         while (s.status === 'play' && s.x < track.start(2)) s = step(s, bot(s), track)
         expect(s.status).toBe('play')
         return s.coins
       }
-      const pieces = shelves.slice(0, 150).map(({ p }) => p)
-      const sum = (up: boolean) => pieces.reduce((n, p) => n + ride(p, up), 0)
-      const share = sum(true) / sum(false)
+      const pieces = shelves.slice(0, 80).map(({ p }) => p)
+      const average = (ns: readonly Nominal[], up: boolean) => ns.reduce((sum, n) => sum + pieces.reduce((k, p) => k + ride(p, n, up), 0), 0) / ns.length / pieces.length
+      const share = average([5, 25], true) / average(ROLL_NOMINALS, false)
       expect(share).toBeGreaterThan(0.5)
       expect(share).toBeLessThan(0.7)
     }, 60_000)

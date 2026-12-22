@@ -44,6 +44,7 @@ import {
   ROLL_SHELF_OFTEN,
   ROLL_SHELF_OFTEN_EVERY,
   ROLL_SHELF_TRAIL,
+  ROLL_SHELF_UNDER,
   ROLL_STAIRS,
   ROLL_TAIL,
   ROLL_WARMUP_LEN,
@@ -341,6 +342,7 @@ function shelf(b: Builder, level: RollLevel, withHill: boolean): void {
     obstacle(b, kind)
   }
   b.flat(x1 - b.x)
+  b.coinLine(x1 - clear, x1 - ROLL_COIN_STEP, ROLL_SHELF_UNDER)
 }
 
 // Кусок вида kind ступени level; rng — от зерна куска; withHill — у полки горка под началом. Для тестов — любой вид на

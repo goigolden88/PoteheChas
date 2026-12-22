@@ -3,7 +3,8 @@
 // только видимое (куски трассы в кадре). Цвета — переменные гаммы (--roll-…, src/styles.css): читаются при
 // открытии экрана (readPalette), цвета номиналов — одинаковые во всех гаммах. Бонусы (Р-29): сияние «Щита» вокруг
 // фишки, мостик над провалом, значки находимых — «Магнит» подковой, «Двойной прыжок» двумя стрелками вверх. Туман
-// «Инфляция» (Р-32): лиловая полоса с «%» и знак «%» у правого края перед ним.
+// «Инфляция» (Р-32): лиловая полоса с «%» и знак «%» у правого края перед ним. «Полка» (Р-33) — тонкая доска на
+// кронштейнах над столом.
 import {
   ROLL_ARCH,
   ROLL_BLOCKS,
@@ -15,6 +16,9 @@ import {
   ROLL_FOG_SIGN,
   ROLL_FOG_SIGN_PX,
   ROLL_HERO_SIZE,
+  ROLL_SHELF,
+  ROLL_SHELF_BOARD,
+  ROLL_SHELF_BRACKET,
   ROLL_SHIELD_GLOW,
   ROLL_STEPS_PER_SECOND,
   type BlockKind,
@@ -58,6 +62,8 @@ export type Palette = {
   fogEdge: string
   fogSign: string
   onFogSign: string
+  shelf: string
+  shelfEdge: string
 }
 
 // Переменные гаммы → палитра; нет переменной — запасной цвет (холст не остаётся пустым)
@@ -102,6 +108,8 @@ export function readPalette(el: Element = document.documentElement): Palette {
     fogEdge: v('--roll-fog-edge', '#b48bff'),
     fogSign: v('--roll-fog-sign', '#6f35d6'),
     onFogSign: v('--on-roll-fog-sign', '#ffffff'),
+    shelf: v('--roll-shelf', '#b9773f'),
+    shelfEdge: v('--roll-shelf-edge', '#f0d0a4'),
   }
 }
 
@@ -441,6 +449,34 @@ export function drawFogSign(ctx: Ctx, c: Camera, p: Palette): void {
   ctx.fillText('%', cx, cy + r * 0.06)
 }
 
+// ─── «Полка» (Р-33) ──────────────────────────────────────────────────────────────────────────────
+
+// Полка x0…x1, верх — на высоте y: тонкая доска со светлой (в «Дне» — тёмной) верхней кромкой, под ней — кронштейны:
+// стойка и подкос через каждые ROLL_SHELF_BRACKET диаметров; между ними виден стол
+export function drawShelf(ctx: Ctx, c: Camera, p: Palette, x0: number, x1: number, y: number): void {
+  const under = y - ROLL_SHELF_BOARD
+  const n = Math.max(1, Math.round((x1 - x0) / ROLL_SHELF_BRACKET))
+  ctx.strokeStyle = p.shelf
+  ctx.lineWidth = Math.max(2, c.scale * 0.1)
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  for (let k = 0; k < n; k++) {
+    const x = x0 + ((x1 - x0) * (k + 0.5)) / n
+    ctx.moveTo(screenX(c, x), screenY(c, under))
+    ctx.lineTo(screenX(c, x), screenY(c, under - 0.6))
+    ctx.lineTo(screenX(c, x + 0.55), screenY(c, under))
+  }
+  ctx.stroke()
+  ctx.lineCap = 'butt'
+  const [sx, sy, w, h] = box(c, x0, x1, under, y)
+  const top = Math.round(sy) // по целым точкам — тонкая доска не размывается
+  ctx.fillStyle = p.shelf
+  rrect(ctx, sx, top, w, Math.round(h), c.scale * 0.06)
+  ctx.fill()
+  ctx.fillStyle = p.shelfEdge
+  ctx.fillRect(sx, top, w, Math.max(2, Math.round(c.scale * 0.08)))
+}
+
 // ─── Трасса ──────────────────────────────────────────────────────────────────────────────────────
 
 // Кусок земли выше стола: горка и трамплин — дерево, ступени — стопки карт
@@ -474,7 +510,7 @@ function bridgeReach(s: RollState): number | null {
 }
 
 // Кусок трассы со сдвигом start: стол, рельеф, провалы (под щитом — с мостиком), туман (за преградами — их видно),
-// петля, преграды, мелкие фишки, находимый бонус
+// полка, петля, преграды, мелкие фишки, находимые бонусы
 function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number, s: RollState, drift: number): void {
   const floor = c.bottom - 1
   const reach = bridgeReach(s)
@@ -498,7 +534,10 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
       ctx.fillRect(tx - 0.5, ty, tw + 1, Math.max(2, c.scale * 0.07))
     }
   }
-  if (piece.fog) drawFog(ctx, c, p, start + piece.fog.x0, start + piece.fog.x1, ROLL_FOG_HEIGHT, drift)
+  // Под полкой туман ей по кромку: видно, что наверху его нет
+  const { shelf } = piece
+  if (piece.fog) drawFog(ctx, c, p, start + piece.fog.x0, start + piece.fog.x1, shelf ? shelf.y - ROLL_SHELF_BOARD : ROLL_FOG_HEIGHT, drift)
+  if (shelf) drawShelf(ctx, c, p, start + shelf.x0, start + shelf.x1, shelf.y)
   if (piece.loop) {
     const cx = start + (piece.loop.x0 + piece.loop.x1) / 2
     ctx.strokeStyle = p.loop
@@ -512,8 +551,9 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
     drawBlock(ctx, c, p, { ...b, x0: start + b.x0, x1: start + b.x1 })
   }
   for (const a of piece.arches) if (!s.smashed.includes(a.id)) drawArch(ctx, c, p, start + a.x0, start + a.x1, a.y)
-  const f = piece.found
-  if (f && !s.taken.includes(f.id)) drawFind(ctx, screenX(c, start + f.x), screenY(c, f.y), (ROLL_FIND_SIZE / 2) * c.scale, f.kind, p)
+  for (const f of [piece.found, piece.shelfFound]) {
+    if (f && !s.taken.includes(f.id)) drawFind(ctx, screenX(c, start + f.x), screenY(c, f.y), (ROLL_FIND_SIZE / 2) * c.scale, f.kind, p)
+  }
   const r = (ROLL_COIN_SIZE / 2) * c.scale
   for (const coin of piece.coins) {
     if (s.taken.includes(coin.id)) continue
@@ -577,6 +617,7 @@ export type Sample =
   | { kind: 'bridge' }
   | { kind: 'find'; find: FindKind }
   | { kind: 'fog' }
+  | { kind: 'shelf' }
 
 // Образец на маленьком холсте w × h px: кусок стола и предмет посередине, тем же видом, что в игре
 export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: Sample): void {
@@ -629,6 +670,17 @@ export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: S
     ctx.fillStyle = p.table
     ctx.fillRect(tx, ty, tw, th)
     drawArch(ctx, fit, p, -0.9, 0.9, 0)
+  } else if (sample.kind === 'shelf') {
+    // Полка и на ней фишка «5»: размеры — как на трассе
+    const y = ROLL_SHELF.h / 10
+    const zoom = h / (y + 1.6)
+    const fit: Camera = { ...c, scale: zoom, bottom: -0.4, left: -w / zoom / 2, span: w / zoom }
+    const [tx, ty, tw, th] = box(fit, fit.left, fit.left + fit.span, -1, 0)
+    ctx.fillStyle = p.table
+    ctx.fillRect(tx, ty, tw, th)
+    drawShelf(ctx, fit, p, fit.left + 0.5, -fit.left + 1, y)
+    const r = (ROLL_HERO_SIZE[5] * zoom) / 2
+    drawChip(ctx, w / 2, screenY(fit, y) - r, r, p.chip[5], p, 0, '5')
   } else {
     // Размеры — как на трассе (в десятых — в диаметры)
     const b = ROLL_BLOCKS[sample.kind]

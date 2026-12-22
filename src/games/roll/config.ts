@@ -179,6 +179,8 @@ export const ROLL_SHELF_TRAIL: readonly (readonly [number, number])[] = [
   [42, 25],
 ]
 export const ROLL_SHELF_COINS = 3
+// …и на столе под самым краем полки, где преград уже нет, — тому, кто ехал низом: верх беднее примерно на 40 %
+export const ROLL_SHELF_UNDER = 2
 export const ROLL_SHELF_FIND = 2
 export const ROLL_SHELF_FIND_EDGE = 80
 
@@ -296,7 +298,7 @@ export const ROLL_FOG_HEIGHT = 5
 export const ROLL_FOG_SIGN = 0.6
 export const ROLL_FOG_SIGN_PX = 12
 // Полка на холсте: доска толщиной ROLL_SHELF_BOARD, кронштейны под ней — через ROLL_SHELF_BRACKET (диаметров)
-export const ROLL_SHELF_BOARD = 0.2
+export const ROLL_SHELF_BOARD = 0.28
 export const ROLL_SHELF_BRACKET = 5
 // Сияние «Щита» вокруг фишки: радиус в диаметрах фишки-героя
 export const ROLL_SHIELD_GLOW = 0.85
