@@ -60,7 +60,7 @@ for (const bonuses of [false, true]) {
       expect(avg((r) => rollReward(r.state.bank))).toBeLessThanOrEqual(280)
     })
 
-    it.runIf(bonuses)('«Сейф» хоть раз закрыл не меньше половины тех, под которыми несданное было от «25» (Р-36)', () => {
+    if (bonuses) it('«Сейф» хоть раз закрыл не меньше половины тех, под которыми несданное было от «25» (Р-36)', () => {
       expect(avg((r) => r.safesUsed) / avg((r) => r.safesHeld)).toBeGreaterThanOrEqual(0.5)
     })
 

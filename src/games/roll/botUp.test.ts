@@ -47,7 +47,7 @@ for (const bonuses of [false, true]) {
     })
 
     // Верхом — над половиной туманов, лопатка к лёгкой не приходит: монстров на этой линии вдвое меньше, чем столом
-    it.runIf(bonuses)('«Сейфы» и «Фальшивки» подбираются; «Сейф» закрывает хотя бы треть раз (Р-36)', () => {
+    if (bonuses) it('«Сейфы» и «Фальшивки» подбираются; «Сейф» закрывает хотя бы треть раз (Р-36)', () => {
       expect(avg((r) => r.safes)).toBeGreaterThan(1)
       expect(avg((r) => r.safesUsed) / avg((r) => r.safesHeld)).toBeGreaterThanOrEqual(1 / 3)
       expect(avg((r) => r.decoys)).toBeGreaterThan(1)
