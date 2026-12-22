@@ -4,9 +4,10 @@
 // Размеры трассы — в десятых долях диаметра целыми (генератор решает только целыми числами): 15 — полтора диаметра
 
 // Версия правил в записи забега и в строке «Поделиться»: 1 — до бонусов, 2 — бонусы (Р-29), 3 — вторая редакция,
-// новый темп (Р-31), 4 — туман «Инфляция» (Р-32). Меняется трасса или шаг — +1. Доигрывается только запись нынешней
-// версии: запись — нажатия, по другой трассе они дали бы другой забег; меньше или без версии — забег сбрасывается
-export const ROLL_RULES = 4
+// новый темп (Р-31), 4 — туман «Инфляция» (Р-32), 5 — «Полка» (Р-33). Меняется трасса или шаг — +1. Доигрывается
+// только запись нынешней версии: запись — нажатия, по другой трассе они дали бы другой забег; меньше или без версии —
+// забег сбрасывается
+export const ROLL_RULES = 5
 // Вариант рекорда — по настройке забега «Бонусы: вкл / выкл» (Р-29): рекорды раздельно
 export const ROLL_VARIANT_BONUSES = 'с бонусами'
 export const ROLL_VARIANT_PLAIN = 'без бонусов'
@@ -101,13 +102,14 @@ export const ROLL_FIND_FROM = 2
 
 // Доля несданного на входе, которую съедает полный проход, — дробью, вниз до целого: ⌊20 %⌋. Фишку «5» не трогает
 export const ROLL_FOG_SHARE: readonly [number, number] = [1, 5]
-// Где: первый — всегда в куске ROLL_FOG_FIRST (он — всегда стол), дальше — столы через ROLL_FOG_EVERY кусков от него
-// (с нечётным номером: двух туманов подряд не бывает), с долей ROLL_FOG_TABLES из 4
+// Где: первый — всегда в куске ROLL_FOG_FIRST (он — полка, туман под ней; ROLL_SHELF_FOG), дальше на столах — через
+// ROLL_FOG_EVERY кусков от него (с нечётным номером: двух столов с туманом подряд не бывает), с долей ROLL_FOG_TABLES из 4
 export const ROLL_FOG_FIRST = 9
 export const ROLL_FOG_EVERY = 2
-export const ROLL_FOG_TABLES = 3
-// Длина от и до и пусто до краёв куска — в десятых долях диаметра. Полтора диаметра до края: самый короткий кусок
-// между туманами — 14,5 диаметра, вместе с краями — 17,5, ширина кадра на пределе скорости (два тумана в кадр не войдут)
+export const ROLL_FOG_TABLES = 2
+// Длина от и до и пусто до краёв куска (под полкой — до её конца) — в десятых долях диаметра. Полтора диаметра до края:
+// самый короткий кусок между туманами — 14,5 диаметра, вместе с краями — 17,5, ширина кадра на пределе скорости (два
+// тумана в кадр не войдут)
 export const ROLL_FOG = { lenMin: 120, lenMax: 200, edge: 15 } as const
 // Предупреждение — знак «%» у правого края холста: до тумана осталось столько секунд пути на нынешней скорости
 export const ROLL_FOG_WARN_SECONDS = 2
@@ -152,6 +154,34 @@ export const ROLL_STAIRS = { nMin: 2, nMax: 3, hMin: 6, hMax: 12, wMin: 115, wMa
 // Петля: длина по трассе (рисуется кругом), мелких фишек на ней
 export const ROLL_LOOP = { len: 120, coins: 3 } as const
 
+// «Полка» (Р-33) — верхний этаж над столом: опора только сверху. Высота h; длина от и до; перед ней — пустой стол lead,
+// после края — пустой стол tail; под ней преград нет ближе clear до края. Прыжок с ровного стола: «5» — 3,2 и «25» —
+// 2,72 достают, «100» — 2,24 и «500» — 1,76 — нет. Горка-подставка под началом (вход для всех): высота hill, склоны
+// длиной hill × (от и до), ровная вершина top — от самого начала полки
+export const ROLL_SHELF = { h: 25, lenMin: 300, lenMax: 420, lead: 100, tail: 180, clear: 40, hill: 10, slopeMin: 2, slopeMax: 3, top: 50 } as const
+// Где: первая — кусок ROLL_SHELF_FIRST, до куска ROLL_SHELF_OFTEN — каждый третий (6, 9, 12, 15), с него — каждый второй
+export const ROLL_SHELF_FIRST = 6
+export const ROLL_SHELF_EVERY = 3
+export const ROLL_SHELF_OFTEN = 18
+export const ROLL_SHELF_OFTEN_EVERY = 2
+// Полки по порядку — тройками: в тройке у одной под началом горка (третья: 12, 20, 26…), у одной под ней туман (вторая:
+// 9, 18, 24…). Туман начинается не раньше ROLL_SHELF_FOG_FROM от начала полки — успеть запрыгнуть
+export const ROLL_SHELF_CYCLE = 3
+export const ROLL_SHELF_HILL = 2
+export const ROLL_SHELF_FOG = 1
+export const ROLL_SHELF_FOG_FROM = 100
+// Мелкие фишки у полки: дорожка вверх перед ней — от начала полки (десятые, назад) и высоты; на самой полке — столько
+// в начале. Находимый на полке — с долей ROLL_SHELF_FIND из 4, не ближе ROLL_SHELF_FIND_EDGE к её краям
+export const ROLL_SHELF_TRAIL: readonly (readonly [number, number])[] = [
+  [80, 5],
+  [67, 8],
+  [54, 16],
+  [42, 25],
+]
+export const ROLL_SHELF_COINS = 3
+export const ROLL_SHELF_FIND = 2
+export const ROLL_SHELF_FIND_EDGE = 80
+
 // Мелкие фишки (плотность): дорожка перед преградой — с долей ROLL_COIN_LINE из 4, фишек в ней от и до, шаг между
 // ними; дуга над преградой и провалом — с долей ROLL_COIN_ARC_SHARE из 4 (над трамплином — всегда), по высотам
 // ROLL_COIN_ARC над столом (в десятых), шаг между ними; под аркой — до ROLL_COIN_ARCH; по спуску горки — через
@@ -168,8 +198,10 @@ export const ROLL_COIN_HILL = 40
 // Высота мелкой фишки на столе — у середины катящейся фишки-героя
 export const ROLL_COIN_LIFT = 5
 
-export type PieceKind = 'table' | 'hill' | 'ramp' | 'pit' | 'stairs' | 'loop'
-export const PIECE_KINDS: readonly PieceKind[] = ['table', 'hill', 'ramp', 'pit', 'stairs', 'loop']
+export type PieceKind = 'table' | 'hill' | 'ramp' | 'pit' | 'stairs' | 'loop' | 'shelf'
+export const PIECE_KINDS: readonly PieceKind[] = ['table', 'hill', 'ramp', 'pit', 'stairs', 'loop', 'shelf']
+// Полка ставится по номеру куска (ROLL_SHELF_FIRST…), остальные виды — жребием по весам ступени
+export type DrawnKind = Exclude<PieceKind, 'shelf'>
 export type BlockKind = keyof typeof ROLL_BLOCKS
 // Преграды стола по весам ступени; большой кубик — только «трудным» вариантом стола
 export type ItemKind = Exclude<BlockKind, 'bigDie'> | 'arch'
@@ -179,7 +211,7 @@ export type ItemKind = Exclude<BlockKind, 'bigDie'> | 'arch'
 // ROLL_REACT от предыдущей преграды), пусто перед обычной преградой
 export type RollLevel = {
   from: number
-  kinds: Record<PieceKind, number>
+  kinds: Record<DrawnKind, number>
   items: Record<ItemKind, number>
   perTable: number
   hard: number
@@ -263,6 +295,9 @@ export const ROLL_FIND_SIZE = 0.7
 export const ROLL_FOG_HEIGHT = 5
 export const ROLL_FOG_SIGN = 0.6
 export const ROLL_FOG_SIGN_PX = 12
+// Полка на холсте: доска толщиной ROLL_SHELF_BOARD, кронштейны под ней — через ROLL_SHELF_BRACKET (диаметров)
+export const ROLL_SHELF_BOARD = 0.2
+export const ROLL_SHELF_BRACKET = 5
 // Сияние «Щита» вокруг фишки: радиус в диаметрах фишки-героя
 export const ROLL_SHIELD_GLOW = 0.85
 
@@ -276,6 +311,8 @@ export const ROLL_BOT_CASH = 150
 // Осторожный бот — для строки в таблице: меняет со стольких («100»)
 export const ROLL_BOT_CASH_EARLY = 60
 export const ROLL_BOT_CASH_STEPS = 45
+// Линия «вверх» (Р-33): бот запрыгивает на каждую полку, куда может, и меняет со стольких — всегда лёгкий
+export const ROLL_BOT_CASH_UP = 55
 // Насколько шагов бот смотрит вперёд; сколько шагов разбега после приземления он ищет (больше — лучше, до этого):
 // из годных мигов прыжка бот берёт тот, после которого до следующей преграды катиться дольше
 export const ROLL_BOT_LOOK = 90

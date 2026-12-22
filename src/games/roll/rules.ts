@@ -65,7 +65,8 @@ export type RollCause = 'crash' | 'fall' | 'quit'
 // bridge — фишка над провалом, который накрыл щит (мостик дотягивается до края и после щита); finds — находимых
 // подобрано. Туман «Инфляция» (Р-32): fogTake — сколько съест полный проход нынешнего тумана (0 — ничего: «5», размен,
 // несданного меньше 20); fogLost — съедено в этом тумане (число у «Несданного»), fogNote — шагов ещё показывать его;
-// eaten — съедено за забег
+// eaten — съедено за забег. Этаж (Р-33): floor — 1, пока фишка едет по полке или прыгает с неё (не ниже полки), 0 — стол
+// и всё остальное; dive и на полку действует: пока летит вниз по «лечь», полки для фишки нет
 export type RollState = {
   seed: number
   bonuses: boolean
@@ -76,6 +77,7 @@ export type RollState = {
   y: number
   vy: number
   onGround: boolean
+  floor: 0 | 1
   slope: number
   boost: number
   holding: boolean
@@ -124,6 +126,7 @@ export function startRun(seed: number, bonuses = false): RollState {
     y: 0,
     vy: 0,
     onGround: true,
+    floor: 0,
     slope: 0,
     boost: 0,
     holding: false,
@@ -216,7 +219,7 @@ export const dailySeed = (day: string): number => daySeed(day, 'roll')
 // или повтор
 export type DailyPlay = { day: string; counted: boolean }
 
-// Строка «Поделиться»: «Потехе час · Катись, фишка · 23.12 · банк 340 · правила 4»; без бонусов — ещё пометка
+// Строка «Поделиться»: «Потехе час · Катись, фишка · 23.12 · банк 340 · правила 5»; без бонусов — ещё пометка
 // « · без бонусов» перед правилами. Номер правил — ROLL_RULES: разные у друзей — трассы разные (Р-31)
 export function rollShareLine(day: string, bank: number, bonuses: boolean): string {
   return shareLine(ROLL_TITLE, day, `банк ${bank}`) + (bonuses ? '' : ' · без бонусов') + ` · правила ${ROLL_RULES}`
@@ -264,10 +267,11 @@ function surfaceAt(spot: Spot, smashed: readonly number[], bridged = false): { y
   return { y, block }
 }
 
-export const inLoop = (track: Track, x: number): boolean => {
-  const { piece, lx } = spotAt(track, x)
-  return piece.loop !== null && lx >= piece.loop.x0 && lx < piece.loop.x1
-}
+// Полка (Р-33) под серединой фишки — вторая опора; в surfaceAt её нет: она держит только сверху (step). Нет — null
+const shelfAt = ({ piece, lx }: Spot): number | null => (piece.shelf && lx >= piece.shelf.x0 && lx < piece.shelf.x1 ? piece.shelf.y : null)
+
+const loopAt = ({ piece, lx }: Spot): boolean => piece.loop !== null && lx >= piece.loop.x0 && lx < piece.loop.x1
+export const inLoop = (track: Track, x: number): boolean => loopAt(spotAt(track, x))
 
 // Сносит ли фишка номинала n преграду: только стопку карт не выше своих этажей
 export const canSmash = (b: Block, n: Nominal): boolean => b.floors > 0 && b.floors <= ROLL_SMASH_FLOORS[n]
@@ -291,9 +295,10 @@ const fogDue = (fog: Fog, lx: number, take: number): number =>
   lx >= fog.x1 ? take : Math.max(0, Math.floor((take * (lx - fog.x0)) / (fog.x1 - fog.x0)))
 
 // Шаг в тумане: фишка прошла от s.x до spot.lx (высота, «плашмя» и прыжок не важны — важно место стола); unbanked —
-// несданное с мелочью этого шага. Съедает по одной, пока несданного не меньше 20; под щитом путь идёт, а фишки целы.
-// Несданного стало меньше 20 (съедено, разменяно, потрачено) — до конца этого тумана больше не берёт
-function fogStep(s: RollState, spot: Spot, unbanked: number): Pick<RollState, 'unbanked' | 'fogTake' | 'fogLost' | 'fogNote' | 'eaten'> {
+// несданное с мелочью этого шага. Съедает по одной, пока несданного не меньше 20; под щитом и на полке над туманом
+// (floor — этаж после движения) путь идёт, а фишки целы. Несданного стало меньше 20 (съедено, разменяно, потрачено) —
+// до конца этого тумана больше не берёт
+function fogStep(s: RollState, spot: Spot, unbanked: number, floor: RollState['floor']):Pick<RollState, 'unbanked' | 'fogTake' | 'fogLost' | 'fogNote' | 'eaten'> {
   const fog = spot.piece.fog
   const from = s.x - spot.start
   if (!fog || spot.lx < fog.x0 || from >= fog.x1) {
@@ -305,7 +310,7 @@ function fogStep(s: RollState, spot: Spot, unbanked: number): Pick<RollState, 'u
   let fogLost = entering ? 0 : s.fogLost
   let eaten = s.eaten
   if (!foggy(s.unbanked)) fogTake = 0
-  if (s.shield <= 0) {
+  if (s.shield <= 0 && floor === 0) {
     for (let due = fogDue(fog, spot.lx, fogTake) - fogDue(fog, from, fogTake); due > 0 && foggy(unbanked); due--) {
       unbanked -= 1
       fogLost += 1
@@ -333,9 +338,9 @@ function press(s: RollState, e: RollEvent, looping: boolean): RollState {
     if (s.double <= 0) return s
     return { ...s, vy: jumpSpeed(jumpNominal(s)), holding: true, held: 0, cut: false, dive: false, double: s.double - 1 }
   }
-  // 'lie': на столе — плашмя; в воздухе — быстрее вниз и плашмя при касании
-  if (s.onGround) return { ...s, flat: ROLL_FLAT_STEPS }
-  return { ...s, vy: Math.min(s.vy, -ROLL_DIVE_SPEED), dive: true, cut: false }
+  // 'lie': на столе — плашмя; на полке — спрыгнуть; в воздухе — быстрее вниз и плашмя при касании стола (сквозь полку)
+  if (s.onGround && s.floor === 0) return { ...s, flat: ROLL_FLAT_STEPS }
+  return { ...s, onGround: false, floor: 0, vy: Math.min(s.vy, -ROLL_DIVE_SPEED), dive: true, cut: false }
 }
 
 // ─── Шаг ─────────────────────────────────────────────────────────────────────────────────────────
@@ -344,15 +349,18 @@ function press(s: RollState, e: RollEvent, looping: boolean): RollState {
 export function step(state: RollState, events: readonly RollEvent[], track: Track): RollState {
   if (state.status !== 'play') return state
   let s = state
-  const looping = inLoop(track, s.x)
-  for (const e of events) s = press(s, e, looping)
+  if (events.length) {
+    const looping = inLoop(track, s.x)
+    for (const e of events) s = press(s, e, looping)
+  }
 
   const n = nominalOf(s.unbanked)
   const v = speedOf(s)
   const dx = v * ROLL_DT
   const x = s.x + dx
   const spot = spotAt(track, x)
-  let { y, vy, onGround, slope, smashed, flat, dive, cut, held } = s
+  let { y, vy, onGround, floor, slope, smashed, flat, dive, cut, held } = s
+  const shelf = shelfAt(spot)
   let cause: RollCause | null = null
   // «Щит»: преграды и арки разбиваются, стена ступени не останавливает (фишка вскакивает на неё), провал —
   // мостиком; мостик под фишкой — до края провала и после щита
@@ -360,7 +368,7 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
   const bridged = shielded || s.bridge
   const smashes = (b: Block) => shielded || canSmash(b, n)
 
-  if (inLoop(track, x)) {
+  if (loopAt(spot)) {
     // Петля: фишка идёт по ней сама, ввод не действует
     y = surfaceAt(spot, smashed).y ?? 0
     vy = 0
@@ -370,7 +378,15 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     dive = false
     cut = false
   } else {
-    if (onGround) {
+    if (onGround && floor === 1) {
+      // На полке — ровно, пока она не кончилась; край — обрыв: дальше по воздуху
+      slope = 0
+      if (shelf === null) {
+        onGround = false
+        floor = 0
+        vy = 0
+      }
+    } else if (onGround) {
       let surf = surfaceAt(spot, smashed, bridged)
       let lift = false
       while (surf.y !== null && surf.y > y + dx * ROLL_FOLLOW + ROLL_CLIMB) {
@@ -400,7 +416,17 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
       const ny = y + vy * ROLL_DT - (g * ROLL_DT * ROLL_DT) / 2
       vy -= g * ROLL_DT
       let surf = surfaceAt(spot, smashed, bridged)
-      for (;;) {
+      // Полка держит только сверху и ровно на своей высоте: был не ниже неё — стал ниже. Летит вниз по «лечь» — её нет
+      const lands = shelf !== null && !dive && y >= shelf && ny <= shelf
+      if (lands) {
+        y = shelf
+        vy = 0
+        onGround = true
+        floor = 1
+        slope = 0
+        cut = false
+      }
+      while (!lands) {
         if (surf.y === null || ny > surf.y) {
           y = ny
           break
@@ -426,6 +452,7 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
         cause = 'crash' // врезался в бок
         break
       }
+      if (shelf === null) floor = 0 // прыжок с полки перелетел её край
       if (!cause && y < -ROLL_FALL) cause = 'fall'
     }
   }
@@ -448,8 +475,9 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
   const reach2 = ROLL_COIN_REACH * ROLL_COIN_REACH
   for (const c of spot.piece.coins) {
     const ddx = c.x - spot.lx
+    if (Math.abs(ddx) > ROLL_COIN_REACH) continue
     const ddy = c.y - cy
-    const near = ddx * ddx + ddy * ddy <= reach2 || (s.magnet > 0 && Math.abs(ddx) <= ROLL_COIN_REACH && Math.abs(ddy) <= ROLL_MAGNET_HEIGHT)
+    const near = ddx * ddx + ddy * ddy <= reach2 || (s.magnet > 0 && Math.abs(ddy) <= ROLL_MAGNET_HEIGHT)
     if (near && !taken.includes(c.id)) {
       taken = withId(taken, c.id, spot.piece.index)
       unbanked += 1
@@ -457,8 +485,8 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     }
   }
   // Находимый бонус: коснулся — действует («Магнит» — заново на всё время, «Двойной прыжок» — заряд, не копится)
-  const found = spot.piece.found
-  if (found && !taken.includes(found.id)) {
+  for (const found of [spot.piece.found, spot.piece.shelfFound]) {
+    if (!found || taken.includes(found.id)) continue
     const ddx = found.x - spot.lx
     const ddy = found.y - cy
     if (ddx * ddx + ddy * ddy <= reach2) {
@@ -469,8 +497,8 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     }
   }
 
-  // Туман: съедает долю несданного по пути; номинал полегчает со следующего шага
-  const fog = fogStep(s, spot, unbanked)
+  // Туман: съедает долю несданного по пути, на полке — нет; номинал полегчает со следующего шага
+  const fog = fogStep(s, spot, unbanked, floor)
 
   // Горки: под горку разгон, в горку потеря (тяжёлая — сильнее); добавка гаснет
   let boost = s.boost
@@ -485,21 +513,30 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
   // Мостик держится, пока фишка над провалом, который накрыл щит
   const bridge = bridged && terrainAt(spot.piece, spot.lx) === null
 
+  // Поля — поимённо, без «...s»: шаг зовут и бот-тесты, десятки миллионов раз, а так он заметно быстрее
   const next: RollState = {
-    ...s,
+    seed: s.seed,
+    bonuses: s.bonuses,
     steps: s.steps + 1,
+    status: s.status,
+    cause: s.cause,
     x,
     y,
     vy,
     onGround,
+    floor,
     slope,
     boost,
+    holding: s.holding,
     held,
     cut,
     flat,
     dive,
-    ...fog,
+    unbanked: fog.unbanked,
+    bank: s.bank,
+    burned: s.burned,
     coins,
+    cashOuts: s.cashOuts,
     taken,
     smashed,
     shield,
@@ -508,6 +545,10 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     double,
     bridge,
     finds,
+    fogTake: fog.fogTake,
+    fogLost: fog.fogLost,
+    fogNote: fog.fogNote,
+    eaten: fog.eaten,
   }
   return cause ? ended(next, cause) : next
 }

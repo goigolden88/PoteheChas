@@ -36,11 +36,26 @@ function quality(s0: RollState, track: Track, plan: Plan, dangerX: number): numb
 
 export type Bot = (s: RollState) => RollEvent[]
 
-// cashFrom — со скольких несданных меняет
-export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH): Bot {
+// Прыжок с полным удержанием отсюда ложится на полку (Р-33): она уже началась или начнётся за время полёта
+function reachesShelf(s: RollState, track: Track): boolean {
+  if (!s.onGround || s.floor === 1) return false
+  const far = s.x + speedOf(s)
+  let ahead = false
+  for (let i = track.indexAt(s.x); track.start(i) <= far; i++) {
+    const { shelf } = track.piece(i)
+    if (shelf && track.start(i) + shelf.x0 <= far && track.start(i) + shelf.x1 > s.x) ahead = true
+  }
+  if (!ahead) return false
+  const end = simulate(s, track, { now: ['down'], delay: 0 }, ROLL_BOT_LOOK, (k) => k.onGround)
+  return end.status === 'play' && end.floor === 1
+}
+
+// cashFrom — со скольких несданных меняет; up — линия «вверх»: запрыгивает на каждую полку, куда достаёт
+export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH, up = false): Bot {
   let safeUntil = -1
   let releaseAt = -1
   let danger: { step: number; x: number } | null = null
+  let later: { step: number; plan: string; q: number } | null = null
 
   return (s) => {
     const out: RollEvent[] = []
@@ -54,6 +69,12 @@ export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH): Bot {
       danger = null
       return [...out, 'cash']
     }
+    if (up && reachesShelf(s, track)) {
+      releaseAt = s.steps + ROLL_HOLD_STEPS
+      safeUntil = -1
+      danger = null
+      return [...out, 'down']
+    }
     if (s.steps <= safeUntil) return out
     if (!danger || danger.step <= s.steps) {
       const end = simulate(s, track, null, ROLL_BOT_LOOK)
@@ -64,16 +85,24 @@ export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH): Bot {
       }
       danger = { step: end.steps, x: end.x }
     }
-    // Впереди авария. Прыжок с места дальше полёта — рано. План — сейчас, если шагом позже он хуже
+    // Впереди авария. С места дальше полёта прыжка — рано. План — сейчас, если шагом позже он хуже
     const v = speedOf(s)
     const reach = v * ((2 * jumpSpeed(nominalOf(s.unbanked))) / ROLL_GRAVITY) + 2
-    const plans: RollEvent[][] = [['down'], ['lie']]
-    if (s.unbanked > 0) plans.push(['cash', 'down'], ['cash', 'lie'], ['cash'])
+    if (danger.x - s.x > reach) return out
+    // «Лечь» на столе помогает только под аркой
+    const lie = !s.onGround || track.piece(track.indexAt(danger.x)).arches.length > 0
+    const plans: RollEvent[][] = lie ? [['down'], ['lie']] : [['down']]
+    if (s.unbanked > 0) plans.push(['cash', 'down'], ...(lie ? [['cash', 'lie'] satisfies RollEvent[]] : []), ['cash'])
     for (const now of plans) {
-      if (now.includes('down') && danger.x - s.x > reach) continue
-      const q = quality(s, track, { now, delay: 0 }, danger.x)
+      // «Шагом позже» прошлого шага — это «сейчас» нынешнего
+      const q = later?.step === s.steps && later.plan === String(now) ? later.q : quality(s, track, { now, delay: 0 }, danger.x)
       if (q < 0) continue
-      if (quality(s, track, { now, delay: 1 }, danger.x) >= q) return out // шагом позже не хуже — ждём
+      const next = quality(s, track, { now, delay: 1 }, danger.x)
+      if (next >= q) {
+        // Шагом позже не хуже — ждём
+        later = out.length ? null : { step: s.steps + 1, plan: String(now), q: next }
+        return out
+      }
       if (now.includes('down')) releaseAt = s.steps + ROLL_HOLD_STEPS
       safeUntil = -1
       danger = null
@@ -85,14 +114,23 @@ export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH): Bot {
 
 // Итог бота на зерне: прожито, собрано, разменов, банк, скорость в конце, журнал нажатий; coinSteps — на каком шаге
 // собрана каждая мелкая фишка по порядку (coinSteps[19] — двадцатая); fogSteps — на каком шаге фишка въехала в каждый
-// туман (Р-32)
-export type BotRun = { state: RollState; log: RollLog; seconds: number; coinsAt: number; coinSteps: number[]; fogSteps: number[] }
+// туман (Р-32), shelfSteps — на каком шаге доехала до начала каждой полки (Р-33); shelvesUp — на скольких полках побывала
+export type BotRun = {
+  state: RollState
+  log: RollLog
+  seconds: number
+  coinsAt: number
+  coinSteps: number[]
+  fogSteps: number[]
+  shelfSteps: number[]
+  shelvesUp: number
+}
 
 // Бот играет seconds игрового времени (или до аварии); coinsAt — собрано за первые atSeconds; bonuses — забег с
 // бонусами (трасса — с находимыми; бот их подбирает, если по пути, но ничего не покупает); cashFrom — со скольких
-// несданных меняет
-export function runBot(seed: number, track: Track, seconds: number, atSeconds = seconds, bonuses = false, cashFrom = ROLL_BOT_CASH): BotRun {
-  const bot = makeBot(track, cashFrom)
+// несданных меняет; up — линия «вверх»
+export function runBot(seed: number, track: Track, seconds: number, atSeconds = seconds, bonuses = false, cashFrom = ROLL_BOT_CASH, up = false): BotRun {
+  const bot = makeBot(track, cashFrom, up)
   let s = startRun(seed, bonuses)
   const log: RollLog = []
   const total = Math.round(seconds / ROLL_DT)
@@ -100,6 +138,10 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
   let coinsAt = 0
   const coinSteps: number[] = []
   const fogSteps: number[] = []
+  const shelfSteps: number[] = []
+  let shelvesUp = 0
+  let shelfPiece = -1 // кусок последней полки, до которой доехали
+  let upPiece = -1 // и последней, на которой побывали
   let fogPiece = -1 // кусок последнего тумана, в который въехали
   for (let i = 0; i < total && s.status === 'play'; i++) {
     const events = bot(s)
@@ -108,11 +150,19 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
     if (s.steps <= at) coinsAt = s.coins
     while (coinSteps.length < s.coins) coinSteps.push(s.steps)
     const p = track.indexAt(s.x)
-    const fog = track.piece(p).fog
+    const { fog, shelf } = track.piece(p)
     if (fog && p !== fogPiece && s.x - track.start(p) >= fog.x0) {
       fogPiece = p
       fogSteps.push(s.steps)
     }
+    if (shelf && p !== shelfPiece && s.x - track.start(p) >= shelf.x0) {
+      shelfPiece = p
+      shelfSteps.push(s.steps)
+    }
+    if (s.floor === 1 && p !== upPiece) {
+      upPiece = p
+      shelvesUp++
+    }
   }
-  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps, fogSteps }
+  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps, fogSteps, shelfSteps, shelvesUp }
 }
