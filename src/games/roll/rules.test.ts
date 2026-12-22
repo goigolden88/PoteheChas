@@ -299,8 +299,8 @@ describe('запись забега', () => {
     }
   })
 
-  it('версии 1–6, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
-    expect(ROLL_RULES).toBe(7)
+  it('версии 1–7, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
+    expect(ROLL_RULES).toBe(8)
     const good = toSaved(live.state, live.log)
     // Запись версии 1 — без bonuses (до Р-29), версии 2 — с ним; журнал и по новой трассе годный — всё равно сброс
     const { bonuses: _, ...v1 } = { ...good, rules: 1 }
@@ -313,6 +313,7 @@ describe('запись забега', () => {
       { ...good, rules: 4 }, // до полки (Р-33)
       { ...good, rules: 5 }, // до подвала (Р-34)
       { ...good, rules: 6 }, // до лопатки и кости (Р-35)
+      { ...good, rules: 7 }, // до «Сейфа» и «Фальшивки» (Р-36)
       { rules: 2, seed: dailySeed(day), steps: 0, events: [], bonuses: true, daily: { day, counted: true } },
       { ...good, rules: 0 },
       { seed: 1, steps: 1, events: [] },
@@ -685,11 +686,11 @@ describe('туман «Инфляция»', () => {
 
   it('переигранная запись с туманом равна живому состоянию — посреди тумана и после него', () => {
     const seed = 0xf09
-    const track = makeTrack(seed, true)
+    const track = makeTrack(seed) // без бонусов: «Фальшивка» с полки забрала бы туман на себя (Р-36, guards.test.ts)
     const first = track.piece(9).fog!
     for (const x of [(first.x0 + first.x1) / 2, first.x1 + 1]) {
       const bot = makeBot(track)
-      let s = startRun(seed, true)
+      let s = startRun(seed)
       const log: RollLog = []
       while (s.status === 'play' && s.x < track.start(9) + x) {
         const events = bot(s)
@@ -1131,14 +1132,14 @@ describe('уровень дня', () => {
     const s: RollState = { ...startRun(seed, true), status: 'over', cause: 'crash', bank: 340 }
     expect(rollResult(s, { day, counted: true })).toEqual({
       ...rollResult(s),
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 7' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 8' },
     })
     const plain: RollState = { ...s, bonuses: false }
     expect(rollResult(plain, { day, counted: true })).toEqual({
       walletDelta: 113,
       score: 340,
       variant: 'без бонусов #2',
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 7' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 8' },
     })
     expect(rollShareLine('20270105', 0, true)).toBe(`Потехе час · Катись, фишка · 05.01 · банк 0 · правила ${ROLL_RULES}`)
   })

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { rollReward } from '../rewards'
 import type { BotRun } from './bot'
 import { average, botTable, COINS_AT, runsOf } from './botTable'
 import { ROLL_BOT_CASH, ROLL_BOT_SECONDS, ROLL_DT, ROLL_SPEED_MAX } from './config'
@@ -50,7 +51,17 @@ for (const bonuses of [false, true]) {
       expect(avg((r) => r.crashed)).toBeGreaterThanOrEqual(2)
       expect(avg((r) => r.hoppersBroken)).toBeGreaterThan(0)
       expect(avg((r) => r.hopperHits)).toBeGreaterThan(0)
-      expect(avg((r) => r.state.bank)).toBeGreaterThan(500)
+    })
+
+    it('банк — в среднем 550–850, в кошелёк — 110–280 (Р-36)', () => {
+      expect(avg((r) => r.state.bank)).toBeGreaterThanOrEqual(550)
+      expect(avg((r) => r.state.bank)).toBeLessThanOrEqual(850)
+      expect(avg((r) => rollReward(r.state.bank))).toBeGreaterThanOrEqual(110)
+      expect(avg((r) => rollReward(r.state.bank))).toBeLessThanOrEqual(280)
+    })
+
+    if (bonuses) it('«Сейф» хоть раз закрыл не меньше половины тех, под которыми несданное было от «25» (Р-36)', () => {
+      expect(avg((r) => r.safesUsed) / avg((r) => r.safesHeld)).toBeGreaterThanOrEqual(0.5)
     })
 
     it('переигранная запись = живое состояние', () => {

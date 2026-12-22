@@ -121,6 +121,10 @@
   --roll-find-edge: #8a6a00;
   --roll-magnet: #d32f2f;
   --roll-double: #1565c0;
+  /* Против монстров (Р-36): рамка «Сейфа» вокруг несданного и его дверца на значке, полосы и «?» «Фальшивки» */
+  --roll-safe: #ffd54a;
+  --roll-safe-door: #2f3b4a;
+  --roll-decoy: #4a148c;
   /* Туман «Инфляция» (Р-32): у стола и кверху (тот же цвет, прозрачный), кромка, знак «%», число потери */
   --roll-fog: rgba(160, 105, 255, 0.6);
   --roll-fog-top: rgba(160, 105, 255, 0);
@@ -253,6 +257,9 @@
   --roll-find-edge: #7a5a00;
   --roll-magnet: #c62828;
   --roll-double: #0d47a1;
+  --roll-safe: #ffd54a;
+  --roll-safe-door: #24382e;
+  --roll-decoy: #4a148c;
   --roll-fog: rgba(170, 110, 255, 0.6);
   --roll-fog-top: rgba(170, 110, 255, 0);
   --roll-fog-edge: #be98ff;
@@ -375,6 +382,9 @@
   --roll-find-edge: #7a5a00;
   --roll-magnet: #c62828;
   --roll-double: #0d47a1;
+  --roll-safe: #8a5a00;
+  --roll-safe-door: #2f3b4a;
+  --roll-decoy: #4a148c;
   --roll-fog: rgba(130, 70, 220, 0.55);
   --roll-fog-top: rgba(130, 70, 220, 0);
   --roll-fog-edge: #8b52e0;
@@ -2461,6 +2471,18 @@ button.chip.picked {
   grid-column: 1 / -1;
 }
 
+/* Действует «Сейф» (Р-36) — рамка вокруг числа; она рисуется поверх отступа, строка не сдвигается */
+.roll-unbanked {
+  display: inline-block;
+  margin-inline: 0.15rem;
+  padding-inline: 0.3rem;
+}
+
+.roll-unbanked-safe {
+  outline: 2px solid var(--roll-safe);
+  border-radius: 6px;
+}
+
 /* Место под «−12» занято и без потери: строки не сдвигаются, когда число появляется и уходит */
 .roll-loss {
   display: inline-block;
@@ -2472,11 +2494,12 @@ button.chip.picked {
   display: inline-block;
 }
 
-/* Значки бонусов над холстом (Р-29): строка держит высоту и пустой — холст не прыгает, когда бонус кончается */
+/* Значки бонусов над холстом (Р-29): строка держит высоту и пустой — холст не прыгает, когда бонус кончается. На телефоне
+   поля значков узкие: любые три — одной строкой и на 360 px (Р-36), больше — вторая строка */
 .roll-badges {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   min-height: 1.9rem;
   margin: 0 0 8px;
 }
@@ -2485,8 +2508,8 @@ button.chip.picked {
   display: inline-flex;
   align-items: center;
   min-height: 1.9rem;
-  padding: 0 0.7rem;
-  border-radius: 999px;
+  padding: 0 0.35rem;
+  border-radius: 8px;
   background: var(--roll-badge);
   color: var(--on-roll-badge);
   font-weight: 600;
@@ -2548,6 +2571,12 @@ button.chip.picked {
   --roll-around: 17rem;
   position: relative;
   container-type: inline-size;
+}
+
+/* Значков больше трёх — на телефоне их две строки (на 320 px бывает три): в низком окне уступает холст, кнопки остаются
+   видны */
+.roll-stage-more {
+  --roll-around: 21.4rem;
 }
 
 .roll-canvas {
@@ -2677,6 +2706,15 @@ button.chip.picked {
 
   .roll-unbanked-line {
     grid-column: auto;
+  }
+
+  .roll-badges {
+    gap: 6px;
+  }
+
+  .roll-badge {
+    padding: 0 0.7rem;
+    border-radius: 999px;
   }
 
   .roll-stage {
