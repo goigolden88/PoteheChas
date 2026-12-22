@@ -569,7 +569,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
         <span className="roll-unbanked-line">
           Несданное: <b>{formatChips(hud.unbanked)}</b>{' '}
           <span className="roll-loss">
-            {hud.lost > 0 && (
+            {hud.lost > 0 && phase !== 'over' && (
               <b className={motion ? FLASH : undefined} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined} title="Съела инфляция">
                 −{formatChips(hud.lost)}
               </b>
