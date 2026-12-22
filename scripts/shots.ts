@@ -3295,7 +3295,9 @@ function rollToFog(g: RollGame, s: RollState, track: ReturnType<RollGame['makeTr
 // часть съедена, впереди в тумане стоит преграда. Полка (Р-33), всё на пределе скорости и с номиналом «25»: shelf — полка
 // впереди, без горки; over — фишка на полке над туманом; hill — впереди полка с горкой; drop — на полке, спрыгнуть
 // безопасно ещё полсекунды. Подвал (Р-34), фишка тяжёлая: crack и hatch — трещина и люк впереди, cellar — внизу, впереди
-// преграды обоих этажей, exit — на пандусе (всё на пределе скорости); strike — у самой трещины, проломить можно ещё полсекунды
+// преграды обоих этажей, exit — на пандусе (всё на пределе скорости); strike — у самой трещины, проломить можно ещё полсекунды.
+// Монстры (Р-35): shadow — тень лопатки, chase — лопатка рядом, caught — только что догнала («−N»), crashed — разбилась
+// наверху, фишка внизу; sign — кость скачет, ещё не в кадре, hopper — в кадре, bitten — только что задела («−10»)
 type RollSaves = {
   game: RollGame
   paused: RollSave
@@ -3312,6 +3314,13 @@ type RollSaves = {
   cellar: RollSave
   exit: RollSave
   strike: RollSave
+  shadow: RollSave
+  chase: RollSave
+  caught: RollSave
+  crashed: RollSave
+  sign: RollSave
+  hopper: RollSave
+  bitten: RollSave
 }
 let rollSavesOnce: Promise<RollSaves> | null = null
 function rollSaves(): Promise<RollSaves> {
@@ -3343,7 +3352,7 @@ function rollSaves(): Promise<RollSaves> {
       const i = track.indexAt(state.x)
       const { fog, blocks } = track.piece(i)
       const lx = state.x - track.start(i)
-      if (!fog || lx < fog.x0 + 2 || lx > fog.x1 - 4 || state.fogLost < 5 || state.unbanked < 60) return null
+      if (!fog || lx < fog.x0 + 2 || lx > fog.x1 - 4 || state.lost < 5 || state.unbanked < 60) return null
       return blocks.some((b) => b.x0 > lx + 2 && b.x1 < fog.x1) ? { saved: game.toSaved(state, log), state } : null
     })
     // Место у полки: кусок, где фишка, и от его начала — где она
@@ -3458,7 +3467,30 @@ function rollSaves(): Promise<RollSaves> {
       },
       'down',
     )
-    const saves = { paused, shield, ahead, enter, inside, shelf, over, hill, drop, crack, hatch, cellar, exit, strike }
+    // Монстры (Р-35)
+    const monster = (what: string, seen: (state: RollState, track: ReturnType<RollGame['makeTrack']>) => boolean, line: 'table' | 'down' = 'table') =>
+      findRollSave(game, true, what, (state, log, track) => (seen(state, track) ? { saved: game.toSaved(state, log), state } : null), line)
+    const shadow = monster('забег с тенью лопатки', (state) => (game.shovelShadow(state) ?? 0) > 0.8)
+    // Без нажатий доживёт до касания лопатки и ещё секунду — для забега вживую
+    const chase = monster('забег с лопаткой рядом', (state, track) => {
+      if (state.shovel === 0 || game.shovelShadow(state) !== null || state.x - state.shovelX > 1.8) return false
+      let s = state
+      while (s.status === 'play' && s.shovel > 0) s = game.step(s, [], track)
+      return s.eaten > state.eaten && rollIdle(game, s, track, ROLL_STEPS_PER_SECOND) >= ROLL_STEPS_PER_SECOND
+    })
+    const caught = monster('забег, где лопатка догнала', (state) => state.lost >= 30 && state.lostNote > 40 && state.fogTake === 0 && state.heavy < 20)
+    const crashed = monster('забег, где лопатка разбилась', (state) => state.floor === -1 && state.wreck?.kind === 'shovel' && state.wreck.left > 50 && Math.abs(state.wreck.x - state.x) < 8, 'down')
+    const hopping = (state: RollState, track: ReturnType<RollGame['makeTrack']>) => {
+      const at = game.hopperAt(track, state)
+      return at && state.floor === 0 && at.y >= 0 && state.unbanked >= 20 && state.unbanked < 60 ? at.x - state.x : null
+    }
+    const sign = monster('забег перед костью', (state, track) => (hopping(state, track) ?? 0) > 15)
+    const hopper = monster('забег с костью в кадре', (state, track) => {
+      const away = hopping(state, track)
+      return away !== null && away > 3 && away < 6
+    })
+    const bitten = monster('забег, где кость задела', (state) => state.hopper > 0 && state.lost === 10 && state.lostNote > 40)
+    const saves = { paused, shield, ahead, enter, inside, shelf, over, hill, drop, crack, hatch, cellar, exit, strike, shadow, chase, caught, crashed, sign, hopper, bitten }
     for (const [name, { state }] of Object.entries(saves)) {
       console.log(`«Катись, фишка», запись ${name}: зерно ${state.seed}, шагов ${state.steps}, банк ${state.bank}, несданное ${state.unbanked}, съедено ${state.eaten}`)
     }
@@ -3471,7 +3503,7 @@ function rollSaves(): Promise<RollSaves> {
 const rollPauseText = (s: RollState) => `Забег на паузе · банк ${chips(s.bank)} · несданное ${chips(s.unbanked)}`
 const rollCounters = (g: RollGame, s: RollState) => {
   const [num, den] = ROLL_CASH_RATE[g.nominalOf(s.unbanked)]
-  const lost = s.fogLost > 0 ? ` −${s.fogLost}` : ''
+  const lost = s.lost > 0 ? ` −${s.lost}` : ''
   return `Несданное: ${s.unbanked}${lost} номинал ${g.nominalOf(s.unbanked)} · ×${String(num / den).replace('.', ',')}`
 }
 
@@ -3832,6 +3864,70 @@ async function rollStrike(d: Device): Promise<void> {
   }
 }
 
+// Цвет переменной name на холсте: точек на ширину холста — в долях ширины from…to
+const rollInk = (d: Device, name: string, from = 0, to = 1) =>
+  d.eval<number>(`(() => {
+    const hex = getComputedStyle(document.documentElement).getPropertyValue('${name}').trim()
+    const want = [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16))
+    const cv = document.querySelector('canvas.roll-canvas')
+    const x0 = Math.round(cv.width * ${from})
+    const w = Math.round(cv.width * ${to}) - x0
+    const px = cv.getContext('2d').getImageData(x0, 0, w, cv.height).data
+    let n = 0
+    for (let i = 0; i < px.length; i += 4) if (want.every((v, k) => px[i + k] === v)) n++
+    return n / cv.width
+  })()`)
+
+// Монстры (Р-35): тень лопатки, лопатка рядом, догнала («−N»), разбилась над подвалом, знак кости, кость в кадре, задела —
+// на 320, 360 и своей ширине; без motion — то же при «Уменьшить движение», только своя ширина
+async function rollMonsters(d: Device, theme: Theme, motion = true): Promise<void> {
+  const { shadow, chase, caught, crashed, sign, hopper, bitten } = await rollSaves()
+  // Запись, какой цвет обязан быть на холсте и где, какого быть не должно
+  const steps: [string, RollSave, [string, number, number] | null, string | null][] = [
+    ['22-ten', shadow, null, '--roll-hopper'],
+    ['23-lopatka', chase, ['--roll-shovel', 0, 0.25], '--roll-hopper'],
+    ['24-dognala', caught, null, '--roll-shovel'],
+    ['25-razbilas', crashed, ['--roll-shovel', 0, 1], null],
+    ['26-znak-kosti', sign, ['--roll-hopper', 0.75, 1], '--roll-shovel'],
+    ['27-kost', hopper, ['--roll-hopper', 0.3, 0.8], '--roll-shovel'],
+    ['28-zadela', bitten, ['--roll-hopper', 0, 0.5], null],
+  ]
+  for (const [name, save, ink, none] of steps) {
+    await rollOpenSave(d, save)
+    const lost = await d.eval<string>(`document.querySelector('.roll-loss').innerText.trim()`)
+    if (lost !== (save.state.lost > 0 ? `−${save.state.lost}` : '')) throw new Error(`${name}: число потери «${lost}», а забрано ${save.state.lost}`)
+    if (motion) await sleep(save.state.lost > 0 ? 800 : 0) // вспышка числа
+    await rollFits(d)
+    for (const width of motion && d.size.width < 600 ? [NARROW, 360, null] : [null]) {
+      await d.setWidth(width ?? undefined)
+      if (width !== 360) await d.shot(`${theme}-roll-${name}${width ? `-${width}` : ''}${motion ? '' : '-bez-dvizheniya'}`, width === null)
+      if (ink && (await rollInk(d, ...ink)) < 0.1) throw new Error(`${name}, ${width ?? 'своя ширина'}: на холсте нет цвета ${ink[0]}`)
+      if (none && (await rollInk(d, none)) > 0) throw new Error(`${name}: два монстра сразу — на холсте ${none}`)
+    }
+    await rollLeave(d)
+  }
+}
+
+// Лопатка вживую: «Продолжить» с лопаткой рядом, без нажатий — догнала: число потери появилось, экран не прыгнул
+async function rollCaughtLive(d: Device): Promise<void> {
+  const { chase } = await rollSaves()
+  await rollOpenSave(d, chase)
+  const place = () => d.eval<number>(`Math.round(document.querySelector('canvas.roll-canvas').getBoundingClientRect().height)`)
+  const before = await place()
+  await d.click('Продолжить')
+  await waitTrue(d, `/^−\\d+$/.test(document.querySelector('.roll-loss b')?.innerText ?? '')`, 'лопатка догнала — число потери')
+  if ((await place()) !== before) throw new Error('с числом потери холст сменил высоту')
+  await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => ['Пауза', 'Ещё забег'].includes(b.innerText.trim()))`, 'забег идёт дальше')
+  if (await d.eval<boolean>(`[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`)) {
+    await d.click('Пауза')
+    await d.waitText('Забег на паузе')
+    await rollLeave(d)
+  } else {
+    await d.click('← Игры')
+    await d.waitText('Кладоискатель')
+  }
+}
+
 // Окна замера «видно без прокрутки» (Р-32): три телефона и ноутбук; у широкого устройства — только своё
 const ROLL_WINDOWS: [number, number][] = [
   [320, 568],
@@ -3900,7 +3996,8 @@ async function rollWindows(d: Device): Promise<void> {
 // «Катись, фишка»: главная (плитка есть, «скоро» нет) → экран до забега → запись незаконченного забега — пауза
 // (счётчики, строка паузы) → «Продолжить» — отсчёт → без нажатий до аварии — «Забег окончен», кошелёк вырос на
 // треть банка, рекорд; туман (Р-32) — знак «%», «−N», итог, въезд вживую без прыжка экрана; «Полка» (Р-33) — впереди, над
-// туманом, с горкой; спрыгнуть вживую; «Подвал» (Р-34) — трещина, люк, внизу; проломить вживую; счётчики, холст и кнопки
+// туманом, с горкой; спрыгнуть вживую; «Подвал» (Р-34) — трещина, люк, внизу; проломить вживую; монстры (Р-35) —
+// тень, лопатка, «−N», обломки, знак и кость, догнала вживую; счётчики, холст и кнопки
 // без прокрутки на четырёх окнах; «Уменьшить движение» — отсчёт без анимации; запись прежних правил — сброс; пауза в трёх
 // гаммах; замер на 320, 360 и своей ширине
 async function roll(cdp: Cdp, size: Size): Promise<void> {
@@ -3963,7 +4060,7 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
     await d.click('Закончить забег')
     await d.waitText('Забег окончен')
     await d.waitText('Забег закончен с паузы')
-    if (await d.eval<boolean>(`document.querySelector('.roll-card').innerText.includes('Съела инфляция')`)) throw new Error('в итоге «Съела инфляция», а тумана не было')
+    if (await d.eval<boolean>(`document.querySelector('.roll-card').innerText.includes('Забрали монстры')`)) throw new Error('в итоге «Забрали монстры», а их не было')
     await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Ещё забег' && !b.disabled)`, '«Ещё забег»')
     if (await getRecord<unknown>(d, 'game:roll')) throw new Error('после «Закончить забег» запись забега осталась')
     await d.click('← Игры')
@@ -4007,11 +4104,11 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
   })
   await screen('Катись, фишка — туман «Инфляция»', size, async () => {
     await rollFog(d, 'night')
-    // Итог — строкой, только если туман съел
+    // Итог — строкой, только если монстры забрали
     const { state } = (await rollSaves()).inside
     await d.click('Закончить забег')
     await d.waitText('Забег окончен')
-    await d.waitText(`Съела инфляция: ${state.eaten}`)
+    await d.waitText(`Забрали монстры: ${state.eaten}`)
     await d.waitText(`Сгорело несданного: ${state.unbanked}`)
     await d.measure()
     await d.shot('night-roll-11-itog-tuman')
@@ -4030,6 +4127,13 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
   await screen('Катись, фишка — «Подвал»', size, async () => {
     await rollCellar(d, 'night')
     await rollStrike(d)
+  })
+  await screen('Катись, фишка — монстры: лопатка и кость', size, async () => {
+    await rollMonsters(d, 'night')
+    await rollCaughtLive(d)
+    await d.reducedMotion(true)
+    await rollMonsters(d, 'night', false)
+    await d.reducedMotion(false)
   })
   await screen('Катись, фишка — видно без прокрутки', size, async () => {
     await rollWindows(d)
@@ -4076,6 +4180,7 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
       await rollLeave(d)
       await rollShelf(d, id)
       await rollCellar(d, id)
+      await rollMonsters(d, id)
     })
   }
 }

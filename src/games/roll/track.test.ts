@@ -40,6 +40,7 @@ const flat = (index: number, len = 40): Piece => ({
   shelf: null,
   cellar: null,
   fog: null,
+  hopper: null,
   found: null,
   shelfFound: null,
 })

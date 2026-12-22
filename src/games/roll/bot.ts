@@ -4,7 +4,7 @@
 // ROLL_BOT_CASH и больше — меняет, когда катится по опоре и после размена жив ещё ROLL_BOT_CASH_STEPS шагов (Р-31).
 // Открытый люк (Р-34) для него не опасен — падает в подвал. Бонусов не покупает (Р-29).
 import { ROLL_BOT_CASH, ROLL_BOT_CASH_STEPS, ROLL_BOT_LOOK, ROLL_BOT_SETTLE, ROLL_DT, ROLL_GRAVITY } from './config'
-import { ROLL_HOLD_STEPS, canCrack, jumpSpeed, nominalOf, speedOf, step, startRun, type RollEvent, type RollLog, type RollState } from './rules'
+import { ROLL_HOLD_STEPS, ROLL_WRECK_STEPS, canCrack, jumpSpeed, nominalOf, speedOf, step, startRun, type RollEvent, type RollLog, type RollState } from './rules'
 import type { Track } from './track'
 
 type Plan = { now: RollEvent[]; delay: number }
@@ -137,7 +137,9 @@ export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH, line: BotLine = 
 // собрана каждая мелкая фишка по порядку (coinSteps[19] — двадцатая); fogSteps — на каком шаге фишка въехала в каждый
 // туман (Р-32), shelfSteps — на каком шаге доехала до начала каждой полки (Р-33); shelvesUp — на скольких полках
 // побывала; cellarSteps — на каком шаге доехала до входа в каждый подвал (Р-34), strikes и drops — сколько раз попала в него
-// ударом и через люк, missed — сколько трещин проехала верхом, хотя катилась по ним тяжёлой
+// ударом и через люк, missed — сколько трещин проехала верхом, хотя катилась по ним тяжёлой. Монстры (Р-35): shovels —
+// сколько раз пришла лопатка, caught — догнала, crashed — разбилась; hopperHits — сколько раз задела кость, hoppersBroken —
+// сколько костей снесено
 export type BotRun = {
   state: RollState
   log: RollLog
@@ -151,6 +153,11 @@ export type BotRun = {
   strikes: number
   drops: number
   missed: number
+  shovels: number
+  caught: number
+  crashed: number
+  hopperHits: number
+  hoppersBroken: number
 }
 
 // Бот играет seconds игрового времени (или до аварии); coinsAt — собрано за первые atSeconds; bonuses — забег с
@@ -171,6 +178,11 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
   let strikes = 0
   let drops = 0
   let missed = 0
+  let shovels = 0
+  let caught = 0
+  let crashed = 0
+  let hopperHits = 0
+  let hoppersBroken = 0
   let cellarPiece = -1 // кусок последнего подвала, до входа в который доехали
   let heavyPiece = -1 // и последней трещины, по которой катились тяжёлой
   let shelfPiece = -1 // кусок последней полки, до которой доехали
@@ -180,7 +192,15 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
     const events = bot(s)
     for (const e of events) log.push([s.steps, e])
     const above = s.floor !== -1
+    const before = s
     s = step(s, events, track)
+    if (s.shovel === 1) shovels++
+    if (s.eaten > before.eaten && before.shovel > 0) caught++
+    if (s.eaten > before.eaten && before.hopper > 0) hopperHits++
+    if (s.wreck?.left === ROLL_WRECK_STEPS) {
+      if (s.wreck.kind === 'shovel') crashed++
+      else hoppersBroken++
+    }
     if (s.steps <= at) coinsAt = s.coins
     while (coinSteps.length < s.coins) coinSteps.push(s.steps)
     const p = track.indexAt(s.x)
@@ -214,5 +234,5 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
       shelvesUp++
     }
   }
-  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps, fogSteps, shelfSteps, shelvesUp, cellarSteps, strikes, drops, missed }
+  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps, fogSteps, shelfSteps, shelvesUp, cellarSteps, strikes, drops, missed, shovels, caught, crashed, hopperHits, hoppersBroken }
 }

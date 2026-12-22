@@ -4,6 +4,9 @@
 // кадр шире — камера «отъезжает»); по высоте плавно идёт за столом и прыжком.
 import {
   ROLL_FOG_WARN_SECONDS,
+  ROLL_HOPPER_SIZE,
+  ROLL_SHOVEL_BLADE,
+  ROLL_SHOVEL_HOP,
   ROLL_VIEW_AHEAD,
   ROLL_VIEW_FLOOR,
   ROLL_VIEW_FOLLOW,
@@ -14,7 +17,7 @@ import {
   ROLL_VIEW_ZOOM,
   ROLL_REACT_SECONDS,
 } from './config'
-import { cellarFloor, heightOf, speedOf, type RollState } from './rules'
+import { cellarFloor, heightOf, hopperAt, ROLL_SHOVEL_SHADOW_STEPS, speedOf, type RollState } from './rules'
 import type { Piece, Track } from './track'
 
 // Кадр: левый край и низ (в диаметрах), ширина кадра span (диаметров), px на диаметр; холст — width × height px
@@ -85,6 +88,38 @@ export function fogWarning(track: Track, s: Pick<RollState, 'x' | 'steps' | 'boo
     return x0 <= far && track.start(i) + fog.x1 > right
   }
   return false
+}
+
+// ─── «Лопатка крупье» и «Кость-попрыгун» (Р-35) ──────────────────────────────────────────────────
+
+// Знак «скачет кость» у правого края кадра: двинулась (до неё — не больше 2 с пути), но в кадр ещё не въехала целиком;
+// null — знака нет, иначе высота её опоры (стол или пол подвала)
+export function hopperWarning(track: Track, s: Pick<RollState, 'x' | 'hopper' | 'hopperPiece'>, right: number): number | null {
+  const at = hopperAt(track, s)
+  if (!at || at.x < s.x || at.x + ROLL_HOPPER_SIZE / 2 <= right) return null
+  return track.piece(s.hopperPiece).hopper?.y ?? null
+}
+
+// Тень лопатки у левого края: доля её двух секунд (0…1); тени нет — null
+export const shovelShadow = (s: Pick<RollState, 'shovel' | 'shovelHit'>): number | null =>
+  s.shovel > 0 && s.shovel <= ROLL_SHOVEL_SHADOW_STEPS && s.shovelHit === 0 ? s.shovel / ROLL_SHOVEL_SHADOW_STEPS : null
+
+// Где рисовать лопатку: передняя кромка x и низ полотна y. Едет по столу и рельефу, над преградами приподнимается — тем же
+// путём, что фишка; преграду, о которую разобьётся, встречает в лоб. Лопатки не видно (нет или только тень) — null
+export function shovelPose(track: Track, s: Pick<RollState, 'shovel' | 'shovelX' | 'shovelHit' | 'smashed'>): { x: number; y: number } | null {
+  if (s.shovel === 0 || shovelShadow(s) !== null) return null
+  const x = s.shovelX
+  let y = groundAt(track, x) ?? 0
+  if (s.shovelHit === 0) {
+    for (let i = track.indexAt(Math.max(0, x - ROLL_SHOVEL_BLADE - ROLL_SHOVEL_HOP)); track.start(i) <= x + ROLL_SHOVEL_HOP; i++) {
+      for (const b of track.piece(i).blocks) {
+        if (s.smashed.includes(b.id)) continue
+        const away = Math.max(0, track.start(i) + b.x0 - x, x - ROLL_SHOVEL_BLADE - track.start(i) - b.x1) / ROLL_SHOVEL_HOP
+        if (away < 1) y = Math.max(y, (b.y + b.h) * (1 - away * away))
+      }
+    }
+  }
+  return { x, y }
 }
 
 // ─── Петля ───────────────────────────────────────────────────────────────────────────────────────

@@ -43,6 +43,16 @@ for (const bonuses of [false, true]) {
       expect(collected).toBeLessThanOrEqual(330)
     })
 
+    it('лопатка (Р-35): за забег приходит в среднем 2–3,5 раза, разбивается и не догоняет ни разу; кости жизни не отнимают', () => {
+      for (const { seed, run } of runs) expect({ seed, caught: run.caught }).toEqual({ seed, caught: 0 })
+      expect(avg((r) => r.shovels)).toBeGreaterThanOrEqual(2)
+      expect(avg((r) => r.shovels)).toBeLessThanOrEqual(3.5)
+      expect(avg((r) => r.crashed)).toBeGreaterThanOrEqual(2)
+      expect(avg((r) => r.hoppersBroken)).toBeGreaterThan(0)
+      expect(avg((r) => r.hopperHits)).toBeGreaterThan(0)
+      expect(avg((r) => r.state.bank)).toBeGreaterThan(500)
+    })
+
     it('переигранная запись = живое состояние', () => {
       for (const { seed, run } of runs.slice(0, 5)) expect(replay(seed, run.state.steps, run.log, bonuses)).toEqual(run.state)
     })

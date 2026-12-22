@@ -13,7 +13,7 @@
 // «Уровень дня · ДД.ММ»; первый законченный забег дня — в зачёт (итог с daily, после него «Поделиться» рядом с «Ещё
 // забег»), повтор — без фишек и рекорда. Сегодня сыгран — «Уровень дня ✓» и «Поделиться» строкой зачёта.
 // Туман «Инфляция» (Р-32): съеденное — числом «−12» у «Несданного» (место под него занято заранее), в итоге — строка
-// «Съела инфляция: N». Холст высокий: в забеге, на отсчёте и паузе экран сам прокручивается к счётчикам, если они,
+// «Забрали монстры: N» — вместе с лопаткой и костью (Р-35): они рисуются на холсте, нажатия те же. Холст высокий: в забеге, на отсчёте и паузе экран сам прокручивается к счётчикам, если они,
 // холст и кнопки не видны целиком (showField).
 // «Полка» (Р-33): нажатия те же; камера за «стол» считает стол под полкой (floorAt) — на полке не прыгает.
 // «Подвал» (Р-34): нажатия те же — над трещиной свайп вниз у тяжёлой проламывает пол; внизу камера считает «столом» его пол.
@@ -93,7 +93,7 @@ type Over = {
 // Сегодня (местная дата) и его зачёт; null — ещё читается
 type Today = { day: string; done: Daily | null }
 
-// Счётчики и значки на экране: lost — съедено нынешним туманом (0 — числа нет); бонусы — секунд осталось (вверх до
+// Счётчики и значки на экране: lost — забрал нынешний монстр (0 — числа нет); бонусы — секунд осталось (вверх до
 // целого), заряд двойного прыжка
 type Hud = { unbanked: number; lost: number; bank: number; bonuses: boolean; shield: number; feather: number; magnet: number; double: number }
 
@@ -115,7 +115,7 @@ const seconds = (steps: number) => Math.ceil(steps / ROLL_STEPS_PER_SECOND)
 function hudOf(s: RollState): Hud {
   return {
     unbanked: s.unbanked,
-    lost: s.fogLost,
+    lost: s.lost,
     bank: s.bank,
     bonuses: s.bonuses,
     shield: seconds(s.shield),
@@ -572,7 +572,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           Несданное: <b>{formatChips(hud.unbanked)}</b>{' '}
           <span className="roll-loss">
             {hud.lost > 0 && phase !== 'over' && (
-              <b className={motion ? FLASH : undefined} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined} title="Съела инфляция">
+              <b className={motion ? FLASH : undefined} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined} title="Забрали монстры">
                 −{formatChips(hud.lost)}
               </b>
             )}
@@ -698,7 +698,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
           </p>
           {over.replay && replayNote}
           <p className="roll-note">Сгорело несданного: {formatChips(over.burned)}</p>
-          {over.eaten > 0 && <p className="roll-note">Съела инфляция: {formatChips(over.eaten)}</p>}
+          {over.eaten > 0 && <p className="roll-note">Забрали монстры: {formatChips(over.eaten)}</p>}
           {over.record && (
             <p className={motion ? `lead win roll-note ${FLASH}` : 'lead win roll-note'} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined}>
               Рекорд {over.bonuses ? 'с бонусами' : 'без бонусов'}!

@@ -22,13 +22,22 @@ import {
   ROLL_FEATHER_SECONDS,
   ROLL_FLAT_HEIGHT,
   ROLL_FLAT_SECONDS,
-  ROLL_FOG_NOTE_SECONDS,
   ROLL_FOG_SHARE,
   ROLL_FOLLOW,
   ROLL_GRAVITY,
   ROLL_HOLD_MS,
+  ROLL_HOPPER_ARC,
+  ROLL_HOPPER_BONUS,
+  ROLL_HOPPER_BREAK_FROM,
+  ROLL_HOPPER_GONE,
+  ROLL_HOPPER_HEIGHT,
+  ROLL_HOPPER_LEAD_SECONDS,
+  ROLL_HOPPER_SIZE,
+  ROLL_HOPPER_SPEED,
+  ROLL_HOPPER_TAKE,
   ROLL_JUMP_HEIGHT,
   ROLL_JUMP_SHARE,
+  ROLL_LOST_NOTE_SECONDS,
   ROLL_MAGNET_HEIGHT,
   ROLL_MAGNET_SECONDS,
   ROLL_MAX_STEPS,
@@ -37,6 +46,15 @@ import {
   ROLL_PRICE,
   ROLL_RULES,
   ROLL_SHIELD_SECONDS,
+  ROLL_SHOVEL_BONUS,
+  ROLL_SHOVEL_FROM,
+  ROLL_SHOVEL_GAP,
+  ROLL_SHOVEL_HOLD_SECONDS,
+  ROLL_SHOVEL_LEAD_SECONDS,
+  ROLL_SHOVEL_RUSH,
+  ROLL_SHOVEL_SHADOW_SECONDS,
+  ROLL_SHOVEL_SHARE,
+  ROLL_SHOVEL_TOUCH,
   ROLL_SMASH_FLOORS,
   ROLL_SPEED_GROWTH,
   ROLL_SPEED_MAX,
@@ -44,6 +62,7 @@ import {
   ROLL_STEPS_PER_SECOND,
   ROLL_TAP_SHARE,
   ROLL_UPHILL,
+  ROLL_WRECK_SECONDS,
   type BuyKind,
   type Nominal,
 } from './config'
@@ -65,10 +84,17 @@ export type RollCause = 'crash' | 'fall' | 'quit'
 // забеге; shield, feather, magnet — шагов действия осталось (0 — не действует); double — зарядов второго прыжка;
 // bridge — фишка над провалом, который накрыл щит (мостик дотягивается до края и после щита); finds — находимых
 // подобрано. Туман «Инфляция» (Р-32): fogTake — сколько съест полный проход нынешнего тумана (0 — ничего: «5», размен,
-// несданного меньше 20); fogLost — съедено в этом тумане (число у «Несданного»), fogNote — шагов ещё показывать его;
-// eaten — съедено за забег. Этаж: floor — 1, пока фишка едет по полке или прыгает с неё (не ниже полки, Р-33); −1 —
-// подвал (Р-34): с мига, когда прошла сквозь стол вниз, и пока не встала на стол (даже если в прыжке выше него), 0 — стол
-// и всё остальное; dive действует и на полку, и на стол над подвалом: пока летит вниз по «лечь», их для фишки нет
+// несданного меньше 20). Потеря от любого монстра: lost — в этом тумане, лопаткой или костью (число у «Несданного»),
+// lostNote — шагов ещё показывать его, eaten — забрали монстры за забег. Этаж: floor — 1, пока фишка едет по полке или
+// прыгает с неё (не ниже полки, Р-33); −1 — подвал (Р-34): с мига, когда прошла сквозь стол вниз, и пока не встала на стол
+// (даже если в прыжке выше него), 0 — стол и всё остальное; dive действует и на полку, и на стол над подвалом: пока летит
+// вниз по «лечь», их для фишки нет.
+// «Лопатка крупье» (Р-35): heavy — шагов подряд номинал «100» и больше; shovel — шагов с её прихода (0 — нет; первые
+// ROLL_SHOVEL_SHADOW_STEPS — тень), shovelX — передняя кромка на трассе, shovelTo — куда едет: пока за фишкой — начало
+// пандуса (там догонит), потеряла след — преграда стола с номером shovelHit (0 — ещё за фишкой).
+// «Кость-попрыгун» (Р-35): hopper — шагов, как двинулась (0 — не скачет), hopperPiece — её кусок (−1 — нет); задела,
+// разбита, ушла или не пришла из-за лопатки — её номер в smashed. wreck — обломки лопатки или кости
+export type Wreck = { kind: 'shovel' | 'hopper'; x: number; y: number; left: number }
 export type RollState = {
   seed: number
   bonuses: boolean
@@ -101,9 +127,17 @@ export type RollState = {
   bridge: boolean
   finds: number
   fogTake: number
-  fogLost: number
-  fogNote: number
+  lost: number
+  lostNote: number
   eaten: number
+  heavy: number
+  shovel: number
+  shovelX: number
+  shovelTo: number
+  shovelHit: number
+  hopper: number
+  hopperPiece: number
+  wreck: Wreck | null
 }
 
 // Шагов «держать — выше» и плашмя
@@ -113,8 +147,12 @@ export const ROLL_FLAT_STEPS = Math.round(ROLL_FLAT_SECONDS * ROLL_STEPS_PER_SEC
 export const ROLL_SHIELD_STEPS = Math.round(ROLL_SHIELD_SECONDS * ROLL_STEPS_PER_SECOND)
 export const ROLL_FEATHER_STEPS = Math.round(ROLL_FEATHER_SECONDS * ROLL_STEPS_PER_SECOND)
 export const ROLL_MAGNET_STEPS = Math.round(ROLL_MAGNET_SECONDS * ROLL_STEPS_PER_SECOND)
-// Шагов число потери видно после тумана
-export const ROLL_FOG_NOTE_STEPS = Math.round(ROLL_FOG_NOTE_SECONDS * ROLL_STEPS_PER_SECOND)
+// Шагов число потери видно после тумана, лопатки и кости
+export const ROLL_LOST_NOTE_STEPS = Math.round(ROLL_LOST_NOTE_SECONDS * ROLL_STEPS_PER_SECOND)
+// Лопатка (Р-35): сколько шагов держать «100» и сколько видна только тень; обломки
+export const ROLL_SHOVEL_HOLD_STEPS = Math.round(ROLL_SHOVEL_HOLD_SECONDS * ROLL_STEPS_PER_SECOND)
+export const ROLL_SHOVEL_SHADOW_STEPS = Math.round(ROLL_SHOVEL_SHADOW_SECONDS * ROLL_STEPS_PER_SECOND)
+export const ROLL_WRECK_STEPS = Math.round(ROLL_WRECK_SECONDS * ROLL_STEPS_PER_SECOND)
 
 // Новый забег; bonuses — настройка «Бонусы» (без неё — как до бонусов)
 export function startRun(seed: number, bonuses = false): RollState {
@@ -150,9 +188,17 @@ export function startRun(seed: number, bonuses = false): RollState {
     bridge: false,
     finds: 0,
     fogTake: 0,
-    fogLost: 0,
-    fogNote: 0,
+    lost: 0,
+    lostNote: 0,
     eaten: 0,
+    heavy: 0,
+    shovel: 0,
+    shovelX: 0,
+    shovelTo: 0,
+    shovelHit: 0,
+    hopper: 0,
+    hopperPiece: -1,
+    wreck: null,
   }
 }
 
@@ -323,27 +369,188 @@ const fogDue = (fog: Fog, lx: number, take: number): number =>
 // несданное с мелочью этого шага. Съедает по одной, пока несданного не меньше 20; под щитом и на полке над туманом
 // (floor — этаж после движения) путь идёт, а фишки целы. Несданного стало меньше 20 (съедено, разменяно, потрачено) —
 // до конца этого тумана больше не берёт
-function fogStep(s: RollState, spot: Spot, unbanked: number, floor: RollState['floor']): Pick<RollState, 'unbanked' | 'fogTake' | 'fogLost' | 'fogNote' | 'eaten'> {
+function fogStep(s: RollState, spot: Spot, unbanked: number, floor: RollState['floor']): Pick<RollState, 'unbanked' | 'fogTake' | 'lost' | 'lostNote' | 'eaten'> {
   const fog = spot.piece.fog
   const from = s.x - spot.start
   if (!fog || spot.lx < fog.x0 || from >= fog.x1) {
-    const fogNote = s.fogNote > 0 ? s.fogNote - 1 : 0
-    return { unbanked, fogTake: 0, fogLost: fogNote > 0 ? s.fogLost : 0, fogNote, eaten: s.eaten }
+    const lostNote = s.lostNote > 0 ? s.lostNote - 1 : 0
+    return { unbanked, fogTake: 0, lost: lostNote > 0 ? s.lost : 0, lostNote, eaten: s.eaten }
   }
   const entering = from < fog.x0
   let fogTake = entering ? fogTakeOf(s.unbanked) : s.fogTake
-  let fogLost = entering ? 0 : s.fogLost
+  let lost = entering ? 0 : s.lost
   let eaten = s.eaten
   if (!foggy(s.unbanked)) fogTake = 0
   if (s.shield <= 0 && floor === 0) {
     for (let due = fogDue(fog, spot.lx, fogTake) - fogDue(fog, from, fogTake); due > 0 && foggy(unbanked); due--) {
       unbanked -= 1
-      fogLost += 1
+      lost += 1
       eaten += 1
     }
     if (!foggy(unbanked)) fogTake = 0
   }
-  return { unbanked, fogTake, fogLost, fogNote: ROLL_FOG_NOTE_STEPS, eaten }
+  return { unbanked, fogTake, lost, lostNote: ROLL_LOST_NOTE_STEPS, eaten }
+}
+
+// ─── «Лопатка крупье» и «Кость-попрыгун» (Р-35) ──────────────────────────────────────────────────
+// Обе действуют после движения фишки, мелочи и тумана: s — состояние до шага, next — новое, ещё ничьё, — его и дополняют
+
+// Монстр забрал n несданного: число у «Несданного» и в счёт забега
+function takeAway(next: RollState, n: number): void {
+  next.unbanked -= n
+  next.eaten += n
+  next.lost = n
+  next.lostNote = ROLL_LOST_NOTE_STEPS
+}
+
+// Монстр разбился в точке (x, y): награда и обломки
+function breakUp(next: RollState, kind: Wreck['kind'], x: number, y: number, bonus: number): void {
+  next.unbanked += bonus
+  next.wreck = { kind, x, y, left: ROLL_WRECK_STEPS }
+}
+
+function shovelGone(next: RollState): void {
+  next.shovel = 0
+  next.shovelX = 0
+  next.shovelTo = 0
+  next.shovelHit = 0
+}
+
+// Сколько забирает лопатка: ⌊половина⌋ несданного
+export const shovelTakeOf = (unbanked: number): number => Math.floor((unbanked * ROLL_SHOVEL_SHARE[0]) / ROLL_SHOVEL_SHARE[1])
+
+// Приходит ли лопатка в этот шаг: за него расстояние до ближайшего входа в подвал стало не больше ROLL_SHOVEL_LEAD_SECONDS
+// пути. Да — где начинается пандус; нет, или по дороге к входу туман, — null
+function shovelComes(s: RollState, next: RollState, track: Track): number | null {
+  const far = next.x + ROLL_SHOVEL_LEAD_SECONDS * speedOf(next)
+  for (let i = track.indexAt(next.x); track.start(i) <= far; i++) {
+    const { fog, cellar } = track.piece(i)
+    const start = track.start(i)
+    if (fog && start + fog.x1 > next.x) return null
+    if (!cellar || start + cellar.entry.x0 <= next.x) continue
+    const entry = start + cellar.entry.x0
+    return entry <= far && entry > s.x + ROLL_SHOVEL_LEAD_SECONDS * speedOf(s) ? start + cellar.ramp : null
+  }
+  return null
+}
+
+// Первая целая преграда или арка стола не левее x в куске, где точка to: номер и начало. Над подвалом она есть всегда
+// (track.ts, cellar); на пробной трассе без преград — сама точка to с номером −1
+function obstacleFrom(track: Track, x: number, to: number, smashed: readonly number[]): { id: number; x: number } {
+  const i = track.indexAt(to)
+  const { blocks, arches } = track.piece(i)
+  let first = { id: -1, x: to }
+  for (const b of [...blocks, ...arches]) {
+    const at = track.start(i) + b.x0
+    if (at >= x && at < first.x && !smashed.includes(b.id)) first = { id: b.id, x: at }
+  }
+  return first
+}
+
+// Шаг лопатки. «100» и тяжелее держится 10 с, до входа в подвал — 2,5 с пути: пришла. Две секунды — тень, потом едет
+// следом; разрыв сокращается ровно по пути фишки до начала пандуса — там догнала: под щитом разбилась, иначе половина
+// несданного. Фишка провалилась — след потерян: мчится прямо и разбивается о первую преграду стола, что бы фишка ни делала
+// дальше. Несданного стало меньше «100» — отстала
+function shovelStep(s: RollState, next: RollState, track: Track): void {
+  const held = nominalOf(next.unbanked) >= ROLL_SHOVEL_FROM
+  next.heavy = held ? s.heavy + 1 : 0
+  if (s.shovel === 0) {
+    if (next.heavy < ROLL_SHOVEL_HOLD_STEPS || s.hopper > 0) return
+    const to = shovelComes(s, next, track)
+    if (to === null) return
+    next.shovel = 1
+    next.shovelX = next.x - ROLL_SHOVEL_GAP
+    next.shovelTo = to
+    return
+  }
+  next.shovel = s.shovel + 1
+  if (s.shovelHit !== 0) {
+    next.shovelX = s.shovelX + (next.x - s.x) * ROLL_SHOVEL_RUSH
+    if (next.shovelX < s.shovelTo) return
+    if (s.shovelHit > 0 && !next.smashed.includes(s.shovelHit)) next.smashed = withId(next.smashed, s.shovelHit, track.indexAt(next.x))
+    breakUp(next, 'shovel', s.shovelTo, 0, ROLL_SHOVEL_BONUS)
+    shovelGone(next)
+  } else if (next.floor === -1) {
+    const goal = obstacleFrom(track, s.shovelX, s.shovelTo, next.smashed)
+    next.shovelTo = goal.x
+    next.shovelHit = goal.id
+  } else if (!held) {
+    shovelGone(next)
+  } else if (next.x >= s.shovelTo) {
+    if (s.shield > 0) breakUp(next, 'shovel', next.x - ROLL_SHOVEL_TOUCH, 0, ROLL_SHOVEL_BONUS)
+    else {
+      takeAway(next, shovelTakeOf(next.unbanked))
+      next.heavy = 0
+    }
+    shovelGone(next)
+  } else if (next.shovel <= ROLL_SHOVEL_SHADOW_STEPS) {
+    next.shovelX = next.x - ROLL_SHOVEL_GAP
+  } else {
+    const gap = s.x - ROLL_SHOVEL_TOUCH - s.shovelX
+    next.shovelX = next.x - ROLL_SHOVEL_TOUCH - (gap * (s.shovelTo - next.x)) / (s.shovelTo - s.x)
+  }
+}
+
+// Где кость сейчас: середина x, низ y и сколько дуг прошла turn (не скачет — null). Место — от куска, движение — от
+// шага, на котором двинулась
+export function hopperAt(track: Track, s: Pick<RollState, 'hopper' | 'hopperPiece'>): { x: number; y: number; turn: number } | null {
+  if (s.hopper === 0) return null
+  const h = track.piece(s.hopperPiece).hopper
+  if (!h) return null
+  const way = s.hopper * ROLL_DT * ROLL_HOPPER_SPEED
+  const turn = h.phase / 10 + way / ROLL_HOPPER_ARC
+  const f = turn - Math.floor(turn)
+  return { x: track.start(s.hopperPiece) + h.x - way, y: h.y + 4 * ROLL_HOPPER_HEIGHT * f * (1 - f), turn }
+}
+
+// Шаг кости. До неё 2 с пути — двинулась (за фишкой лопатка — в этом куске её не будет). Задела на своём этаже: под щитом
+// и у «100» с «500» — разбита, «25» — теряет ROLL_HOPPER_TAKE, «5» — насквозь. Второй раз не берёт
+function hopperStep(s: RollState, next: RollState, track: Track): void {
+  if (s.hopper === 0) {
+    const far = next.x + ROLL_HOPPER_LEAD_SECONDS * speedOf(next)
+    for (let i = track.indexAt(next.x); track.start(i) <= far; i++) {
+      const h = track.piece(i).hopper
+      if (!h || next.smashed.includes(h.id)) continue
+      const at = track.start(i) + h.x
+      if (at <= next.x || at > far) continue
+      if (next.shovel > 0) next.smashed = withId(next.smashed, h.id, track.indexAt(next.x))
+      else {
+        next.hopper = 1
+        next.hopperPiece = i
+      }
+      return
+    }
+    return
+  }
+  next.hopper = s.hopper + 1
+  const at = hopperAt(track, next)
+  const h = track.piece(next.hopperPiece).hopper
+  if (!at || !h) return
+  const met = next.smashed.includes(h.id)
+  const done = () => {
+    if (!met) next.smashed = withId(next.smashed, h.id, track.indexAt(next.x))
+  }
+  const leave = () => {
+    next.hopper = 0
+    next.hopperPiece = -1
+  }
+  if (next.x - at.x > ROLL_HOPPER_GONE) {
+    done()
+    leave()
+    return
+  }
+  // Касание: середина фишки — в ширине кости (как у преград), по высоте — перекрылись
+  if (met || Math.abs(at.x - next.x) > ROLL_HOPPER_SIZE / 2 || next.floor !== (h.y < 0 ? -1 : 0)) return
+  if (next.y >= at.y + ROLL_HOPPER_SIZE || next.y + heightOf(next) <= at.y) return
+  const n = nominalOf(next.unbanked)
+  if (s.shield > 0 || n >= ROLL_HOPPER_BREAK_FROM) {
+    breakUp(next, 'hopper', at.x, at.y, ROLL_HOPPER_BONUS)
+    done()
+    leave()
+  } else if (n > ROLL_NOMINALS[0]) {
+    takeAway(next, Math.min(ROLL_HOPPER_TAKE, next.unbanked))
+    done()
+  }
 }
 
 // ─── Нажатия ─────────────────────────────────────────────────────────────────────────────────────
@@ -371,7 +578,7 @@ function press(s: RollState, e: RollEvent, looping: boolean): RollState {
 
 // ─── Шаг ─────────────────────────────────────────────────────────────────────────────────────────
 
-// Один шаг времени: нажатия этого шага по порядку, движение, столкновения, мелкие фишки, туман
+// Один шаг времени: нажатия этого шага по порядку, движение, столкновения, мелкие фишки, монстры (туман, лопатка, кость)
 export function step(state: RollState, events: readonly RollEvent[], track: Track): RollState {
   if (state.status !== 'play') return state
   let s = state
@@ -586,11 +793,22 @@ export function step(state: RollState, events: readonly RollEvent[], track: Trac
     bridge,
     finds,
     fogTake: fog.fogTake,
-    fogLost: fog.fogLost,
-    fogNote: fog.fogNote,
+    lost: fog.lost,
+    lostNote: fog.lostNote,
     eaten: fog.eaten,
+    heavy: s.heavy,
+    shovel: s.shovel,
+    shovelX: s.shovelX,
+    shovelTo: s.shovelTo,
+    shovelHit: s.shovelHit,
+    hopper: s.hopper,
+    hopperPiece: s.hopperPiece,
+    wreck: s.wreck && s.wreck.left > 1 ? { ...s.wreck, left: s.wreck.left - 1 } : null,
   }
-  return cause ? ended(next, cause) : next
+  if (cause) return ended(next, cause)
+  shovelStep(s, next, track)
+  hopperStep(s, next, track)
+  return next
 }
 
 // ─── Запись забега ───────────────────────────────────────────────────────────────────────────────
