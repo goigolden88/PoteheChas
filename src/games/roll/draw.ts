@@ -2,7 +2,8 @@
 // трамплины, провалы, ступени и стопки карт, кубик, стакан, арка, петля, мелкие фишки, фишка-герой. Рисуется
 // только видимое (куски трассы в кадре). Цвета — переменные гаммы (--roll-…, src/styles.css): читаются при
 // открытии экрана (readPalette), цвета номиналов — одинаковые во всех гаммах. Бонусы (Р-29): сияние «Щита» вокруг
-// фишки, мостик над провалом, значки находимых — «Магнит» подковой, «Двойной прыжок» двумя стрелками вверх. Туман
+// фишки, мостик над провалом, значки находимых — «Магнит» подковой, «Двойной прыжок» двумя стрелками вверх, на полке ещё
+// «Сейф» дверцей с ручкой и «Фальшивка» фишкой со знаком вопроса (Р-36). Туман
 // «Инфляция» (Р-32): лиловая полоса с «%» и знак «%» у правого края перед ним. «Полка» (Р-33) — тонкая доска на
 // кронштейнах над столом. «Подвал» (Р-34) — тёмная пустота под столом с полом и пандусом; вход — тонкие доски с изломом
 // (проломленные — дыра с обломками) или открытый люк. «Лопатка крупье» (Р-35) — тень у левого края, потом оранжевая
@@ -65,6 +66,8 @@ export type Palette = {
   findEdge: string
   magnet: string
   double: string
+  safeDoor: string
+  decoy: string
   fog: string
   fogTop: string
   fogEdge: string
@@ -119,6 +122,8 @@ export function readPalette(el: Element = document.documentElement): Palette {
     findEdge: v('--roll-find-edge', '#8a6a00'),
     magnet: v('--roll-magnet', '#d32f2f'),
     double: v('--roll-double', '#1565c0'),
+    safeDoor: v('--roll-safe-door', '#2f3b4a'),
+    decoy: v('--roll-decoy', '#4a148c'),
     fog: v('--roll-fog', 'rgba(160, 105, 255, 0.6)'),
     fogTop: v('--roll-fog-top', 'rgba(160, 105, 255, 0)'),
     fogEdge: v('--roll-fog-edge', '#b48bff'),
@@ -325,11 +330,66 @@ export function drawFlatChip(ctx: Ctx, cx: number, bottom: number, w: number, h:
 
 // ─── Бонусы (Р-29) ───────────────────────────────────────────────────────────────────────────────
 
+// «Сейф» (Р-36) с серединой в начале координат: жёлтый квадрат — рама, в нём тёмная дверца, на ней — ручка штурвалом
+function safeIcon(ctx: Ctx, r: number, p: Palette): void {
+  const half = r * 0.95
+  ctx.fillStyle = p.find
+  ctx.strokeStyle = p.findEdge
+  ctx.lineWidth = Math.max(1, r * 0.14)
+  rrect(ctx, -half, -half, half * 2, half * 2, r * 0.26)
+  ctx.fill()
+  ctx.stroke()
+  const door = half * 0.7
+  ctx.fillStyle = p.safeDoor
+  rrect(ctx, -door, -door, door * 2, door * 2, r * 0.14)
+  ctx.fill()
+  // Штурвал — кольцо и четыре спицы наружу
+  ctx.strokeStyle = p.find
+  ctx.lineWidth = Math.max(1.2, r * 0.15)
+  ctx.beginPath()
+  ctx.arc(0, 0, r * 0.27, 0, Math.PI * 2)
+  for (const [dx, dy] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+    ctx.moveTo(dx * r * 0.27, dy * r * 0.27)
+    ctx.lineTo(dx * r * 0.52, dy * r * 0.52)
+  }
+  ctx.stroke()
+}
+
+// «Фальшивка» (Р-36) с серединой в начале координат: жёлтая фишка с тёмными полосами по краю и знаком вопроса
+function decoyIcon(ctx: Ctx, r: number, p: Palette): void {
+  ctx.fillStyle = p.find
+  ctx.beginPath()
+  ctx.arc(0, 0, r, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.fillStyle = p.decoy
+  for (let k = 0; k < 6; k++) {
+    ctx.save()
+    ctx.rotate((k * Math.PI) / 3)
+    ctx.fillRect(-r * 0.17, -r, r * 0.34, r * 0.3)
+    ctx.restore()
+  }
+  ctx.strokeStyle = p.decoy
+  ctx.lineWidth = Math.max(1, r * 0.1)
+  ctx.beginPath()
+  ctx.arc(0, 0, r, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.font = `800 ${Math.round(r * 1.35)}px system-ui, -apple-system, sans-serif`
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('?', 0, r * 0.08)
+}
+
 // Значок находимого бонуса: жёлтый кружок с каймой; внутри «Магнит» — подкова с красными концами, «Двойной
-// прыжок» — две стрелки вверх
+// прыжок» — две стрелки вверх; «Сейф» — квадратная дверца с ручкой, «Фальшивка» — фишка со знаком вопроса
 export function drawFind(ctx: Ctx, cx: number, cy: number, r: number, kind: FindKind, p: Palette): void {
   ctx.save()
   ctx.translate(cx, cy)
+  if (kind === 'safe' || kind === 'decoy') {
+    if (kind === 'safe') safeIcon(ctx, r, p)
+    else decoyIcon(ctx, r, p)
+    ctx.restore()
+    return
+  }
   ctx.fillStyle = p.find
   ctx.strokeStyle = p.findEdge
   ctx.lineWidth = Math.max(1, r * 0.14)

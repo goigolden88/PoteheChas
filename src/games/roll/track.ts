@@ -46,6 +46,7 @@ import {
   ROLL_SHELF_COINS,
   ROLL_SHELF_FIND,
   ROLL_SHELF_FIND_EDGE,
+  ROLL_SHELF_FIND_KINDS,
   ROLL_SHELF_FOG_EVERY,
   ROLL_SHELF_FOG_FROM,
   ROLL_SHELF_HILL_EVERY,
@@ -74,7 +75,7 @@ export type Arch = { id: number; x0: number; x1: number; y: number }
 export type Coin = { id: number; x: number; y: number }
 // Преграда для проверки трассы: где стоит и какой наибольший номинал её проходит (limit < 500 — «не по силам тяжёлой»)
 export type Hazard = { x0: number; x1: number; limit: Nominal }
-// Находимый бонус (Р-29): «Магнит» или «Двойной прыжок», середина значка в точке (x, y)
+// Находимый бонус (Р-29; на полке — ещё «Сейф» и «Фальшивка», Р-36): вид и середина значка в точке (x, y)
 export type Found = { id: number; kind: FindKind; x: number; y: number }
 
 // Туман «Инфляция» (Р-32): полоса стола от x0 до x1 — съедает долю несданного, пока фишка над ней (rules.ts)
@@ -514,13 +515,13 @@ export function foundOf(seed: number, p: Piece): Found | null {
   return { id: p.index * ROLL_ID_SPAN + ROLL_ID_SPAN - 1, kind, x: at.x, y: at.y }
 }
 
-// Находимый на полке куска p (Р-33) или null: свой поток от зерна трассы и номера куска, сверх обычных находимых; место —
-// на высоте мелкой фишки над полкой, катящаяся по ней берёт сама
+// Находимый на полке куска p (Р-33) или null: свой поток от зерна трассы и номера куска, сверх обычных находимых; виды —
+// свои (Р-36: ещё «Сейф» и «Фальшивка»); место — на высоте мелкой фишки над полкой, катящаяся по ней берёт сама
 export function shelfFoundOf(seed: number, p: Piece): Found | null {
   if (!p.shelf) return null
   const rng = seeded(findSeed(seed, p.index + 0x100000))
   if (randomBelow(4, rng) >= ROLL_SHELF_FIND) return null
-  const kind = ROLL_FIND_KINDS[randomBelow(ROLL_FIND_KINDS.length, rng)]
+  const kind = ROLL_SHELF_FIND_KINDS[randomBelow(ROLL_SHELF_FIND_KINDS.length, rng)]
   const room = Math.round((p.shelf.x1 - p.shelf.x0) * 10) - 2 * ROLL_SHELF_FIND_EDGE
   const x = Math.round(p.shelf.x0 * 10) + ROLL_SHELF_FIND_EDGE + randomBelow(room + 1, rng)
   return { id: p.index * ROLL_ID_SPAN + ROLL_ID_SPAN - 2, kind, x: x / 10, y: p.shelf.y + ROLL_COIN_LIFT / 10 }

@@ -3,8 +3,8 @@
 // разбега до следующей преграды), под аркой ложится; не выходит на нынешнем номинале — меняет. Несданного
 // ROLL_BOT_CASH и больше — меняет, когда катится по опоре и после размена жив ещё ROLL_BOT_CASH_STEPS шагов (Р-31).
 // Открытый люк (Р-34) для него не опасен — падает в подвал. Бонусов не покупает (Р-29).
-import { ROLL_BOT_CASH, ROLL_BOT_CASH_STEPS, ROLL_BOT_LOOK, ROLL_BOT_SETTLE, ROLL_DT, ROLL_GRAVITY } from './config'
-import { ROLL_HOLD_STEPS, ROLL_WRECK_STEPS, canCrack, jumpSpeed, nominalOf, speedOf, step, startRun, type RollEvent, type RollLog, type RollState } from './rules'
+import { ROLL_BOT_CASH, ROLL_BOT_CASH_STEPS, ROLL_BOT_LOOK, ROLL_BOT_SETTLE, ROLL_DT, ROLL_GRAVITY, ROLL_NOMINAL_FROM } from './config'
+import { ROLL_HOLD_STEPS, ROLL_SAFE_STEPS, ROLL_WRECK_STEPS, canCrack, jumpSpeed, nominalOf, speedOf, step, startRun, type RollEvent, type RollLog, type RollState } from './rules'
 import type { Track } from './track'
 
 type Plan = { now: RollEvent[]; delay: number }
@@ -139,7 +139,9 @@ export function makeBot(track: Track, cashFrom = ROLL_BOT_CASH, line: BotLine = 
 // побывала; cellarSteps — на каком шаге доехала до входа в каждый подвал (Р-34), strikes и drops — сколько раз попала в него
 // ударом и через люк, missed — сколько трещин проехала верхом, хотя катилась по ним тяжёлой. Монстры (Р-35): shovels —
 // сколько раз пришла лопатка, caught — догнала, crashed — разбилась; hopperHits — сколько раз задела кость, hoppersBroken —
-// сколько костей снесено
+// сколько костей снесено. Против монстров (Р-36): safes — подобрано «Сейфов»; safesUsed — закрыли хотя бы раз (без «Сейфа» в
+// тот же шаг монстр взял бы); safesHeld — эти и те, что простояли весь срок зря, пока несданное было от «25» (сдал его раньше
+// или забег кончился — не в счёт: беречь нечего); decoys — подобрано «Фальшивок», decoysSpent — сработало
 export type BotRun = {
   state: RollState
   log: RollLog
@@ -158,6 +160,11 @@ export type BotRun = {
   crashed: number
   hopperHits: number
   hoppersBroken: number
+  safes: number
+  safesHeld: number
+  safesUsed: number
+  decoys: number
+  decoysSpent: number
 }
 
 // Бот играет seconds игрового времени (или до аварии); coinsAt — собрано за первые atSeconds; bonuses — забег с
@@ -183,6 +190,12 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
   let crashed = 0
   let hopperHits = 0
   let hoppersBroken = 0
+  let safes = 0
+  let safesHeld = 0
+  let safesUsed = 0
+  let decoys = 0
+  let decoysSpent = 0
+  let open: number[] = [] // «Сейфы», которые ещё ничего не закрыли: на каком шаге кончатся
   let cellarPiece = -1 // кусок последнего подвала, до входа в который доехали
   let heavyPiece = -1 // и последней трещины, по которой катились тяжёлой
   let shelfPiece = -1 // кусок последней полки, до которой доехали
@@ -200,6 +213,25 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
     if (s.wreck?.left === ROLL_WRECK_STEPS) {
       if (s.wreck.kind === 'shovel') crashed++
       else hoppersBroken++
+    }
+    const lying = s.finds > before.finds ? track.piece(track.indexAt(s.x)).shelfFound : null
+    if (lying && s.taken.includes(lying.id) && !before.taken.includes(lying.id)) {
+      if (lying.kind === 'decoy') decoys++
+      if (lying.kind === 'safe') {
+        safes++
+        open.push(s.steps + ROLL_SAFE_STEPS)
+      }
+    }
+    if (s.decoy < before.decoy) decoysSpent++
+    if (open.length) {
+      if (before.safe > 0 && step({ ...before, safe: 0, decoy: 0 }, events, track).eaten > s.eaten) {
+        safesUsed += open.length
+        safesHeld += open.length
+        open = []
+      }
+      if (s.unbanked < ROLL_NOMINAL_FROM[25]) open = []
+      safesHeld += open.filter((end) => end <= s.steps).length
+      open = open.filter((end) => end > s.steps)
     }
     if (s.steps <= at) coinsAt = s.coins
     while (coinSteps.length < s.coins) coinSteps.push(s.steps)
@@ -234,5 +266,28 @@ export function runBot(seed: number, track: Track, seconds: number, atSeconds = 
       shelvesUp++
     }
   }
-  return { state: s, log, seconds: s.steps * ROLL_DT, coinsAt, coinSteps, fogSteps, shelfSteps, shelvesUp, cellarSteps, strikes, drops, missed, shovels, caught, crashed, hopperHits, hoppersBroken }
+  return {
+    state: s,
+    log,
+    seconds: s.steps * ROLL_DT,
+    coinsAt,
+    coinSteps,
+    fogSteps,
+    shelfSteps,
+    shelvesUp,
+    cellarSteps,
+    strikes,
+    drops,
+    missed,
+    shovels,
+    caught,
+    crashed,
+    hopperHits,
+    hoppersBroken,
+    safes,
+    safesHeld,
+    safesUsed,
+    decoys,
+    decoysSpent,
+  }
 }

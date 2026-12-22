@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { average, botTable, COINS_AT, playSeed, runsOf, secondOf } from './botTable'
 import { ROLL_BOT_CASH, ROLL_BOT_CASH_EARLY, ROLL_BOT_SECONDS, ROLL_DT, ROLL_SPEED_MAX } from './config'
+import { rollReward } from '../rewards'
 import type { BotRun } from './bot'
 import { baseSpeed, replay } from './rules'
 
@@ -10,16 +11,15 @@ import { baseSpeed, replay } from './rules'
 // осторожного бота (меняет с ROLL_BOT_CASH_EARLY). Линии «вверх» — botUp.test.ts, «вниз» — botDown.test.ts
 const MODES = [false, true]
 const RUNS = new Map(MODES.map((bonuses) => [bonuses, runsOf(bonuses, ROLL_BOT_CASH)]))
-// Осторожный — только с бонусами (как по умолчанию у человека): прогон дорогой
-const EARLY = runsOf(true, ROLL_BOT_CASH_EARLY)
+const EARLY = new Map(MODES.map((bonuses) => [bonuses, runsOf(bonuses, ROLL_BOT_CASH_EARLY)]))
 
 for (const bonuses of MODES) {
   const runs = RUNS.get(bonuses) ?? []
-  const early = bonuses ? EARLY : []
+  const early = EARLY.get(bonuses) ?? []
   const avg = (f: (r: BotRun) => number) => average(runs, f)
   describe(`бот «Катись, фишка» на 50 зёрнах, ${bonuses ? 'с бонусами' : 'без бонусов'}`, () => {
     it('таблица', () => {
-      console.log(botTable(bonuses ? 'Стол, с бонусами' : 'Стол, без бонусов', runs, early.length ? [[`среднее, меняет с ${ROLL_BOT_CASH_EARLY}`, early]] : []))
+      console.log(botTable(bonuses ? 'Стол, с бонусами' : 'Стол, без бонусов', runs, [[`среднее, меняет с ${ROLL_BOT_CASH_EARLY}`, early]]))
     })
 
     it(`живёт не меньше ${ROLL_BOT_SECONDS} с на каждом зерне, скорость доходит до предела`, () => {
@@ -36,12 +36,42 @@ for (const bonuses of MODES) {
       expect(collected).toBeLessThanOrEqual(310)
     })
 
-    it('в среднем первые 20 — на 10–15-й секунде, первые 60 — на 32–42-й', () => {
-      const [at20, at60] = [20, 60].map((n) => avg((r) => secondOf(r, n)))
+    it('в среднем первые 20 — на 10–15-й секунде, первые 60 — на 32–45-й, первые 150 — на 75–105-й (Р-36)', () => {
+      const [at20, at60, at150] = [20, 60, 150].map((n) => avg((r) => secondOf(r, n)))
       expect(at20).toBeGreaterThanOrEqual(10)
       expect(at20).toBeLessThanOrEqual(15)
       expect(at60).toBeGreaterThanOrEqual(32)
-      expect(at60).toBeLessThanOrEqual(42)
+      expect(at60).toBeLessThanOrEqual(45)
+      expect(at150).toBeGreaterThanOrEqual(75)
+      expect(at150).toBeLessThanOrEqual(105)
+    })
+
+    it('осторожный: банк — в среднем 400–650, в кошелёк — 110–280 (Р-36)', () => {
+      const bank = average(early, (r) => r.state.bank)
+      expect(bank).toBeGreaterThanOrEqual(400)
+      expect(bank).toBeLessThanOrEqual(650)
+      const wallet = average(early, (r) => rollReward(r.state.bank))
+      expect(wallet).toBeGreaterThanOrEqual(110)
+      expect(wallet).toBeLessThanOrEqual(280)
+    })
+
+    it('первый туман — в среднем на 24–33-й секунде, первый подвал — на 36–47-й (Р-36)', () => {
+      const [fog, cellar] = [avg((r) => r.fogSteps[0] * ROLL_DT), avg((r) => r.cellarSteps[0] * ROLL_DT)]
+      expect(fog).toBeGreaterThanOrEqual(24)
+      expect(fog).toBeLessThanOrEqual(33)
+      expect(cellar).toBeGreaterThanOrEqual(36)
+      expect(cellar).toBeLessThanOrEqual(47)
+    })
+
+    it(bonuses ? '«Сейф» хоть раз закрыл не меньше половины тех, под которыми несданное было от «25» (Р-36)' : '«Сейфа» и «Фальшивки» нет (Р-36)', () => {
+      for (const of of [runs, early]) {
+        const [held, used] = [average(of, (r) => r.safesHeld), average(of, (r) => r.safesUsed)]
+        if (bonuses) {
+          expect(held).toBeGreaterThan(0)
+          expect(used / held).toBeGreaterThanOrEqual(0.5)
+          expect(average(of, (r) => r.decoysSpent)).toBeGreaterThan(0)
+        } else expect([held, average(of, (r) => r.safes), average(of, (r) => r.decoys)]).toEqual([0, 0, 0])
+      }
     })
 
     it('развилки: первая полка — на 12–20-й секунде (Р-33), полок и подвалов за забег — 17–20, в среднем тех и других — по 8–11 (Р-34)', () => {
@@ -68,10 +98,8 @@ for (const bonuses of MODES) {
       for (const { run } of runs) expect(run.fogSteps.length).toBeGreaterThan(0)
       const eaten = avg((r) => r.state.eaten)
       expect(eaten).toBeGreaterThan(0)
-      if (early.length) {
-        expect(average(early, (r) => r.state.eaten)).toBeGreaterThan(0)
-        expect(average(early, (r) => r.state.eaten)).toBeLessThan(eaten)
-      }
+      expect(average(early, (r) => r.state.eaten)).toBeGreaterThan(0)
+      expect(average(early, (r) => r.state.eaten)).toBeLessThan(eaten)
     })
 
     it('лопатка (Р-35): копящего столом догоняет, осторожного не видит — его банк втрое больше', () => {
@@ -79,7 +107,7 @@ for (const bonuses of MODES) {
       expect(avg((r) => r.shovels)).toBeLessThanOrEqual(4)
       expect(avg((r) => r.caught)).toBeGreaterThan(1)
       for (const { seed, run } of early) expect({ seed, shovels: run.shovels }).toEqual({ seed, shovels: 0 })
-      if (early.length) expect(average(early, (r) => r.state.bank)).toBeGreaterThan(3 * avg((r) => r.state.bank))
+      expect(average(early, (r) => r.state.bank)).toBeGreaterThan(3 * avg((r) => r.state.bank))
     })
 
     it(bonuses ? 'находимые попадаются и подбираются' : 'находимых нет', () => {

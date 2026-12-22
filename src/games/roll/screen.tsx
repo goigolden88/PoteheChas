@@ -8,7 +8,8 @@
 // кнопка повтора итога. Рисование — draw.ts, камера — view.ts.
 // Бонусы (Р-29): до забега — галочка «Бонусы» (часть 'roll' записи 'settings', пишется по «Начать»); в забеге с
 // бонусами — «Щит · 20» и «Перо · 10» рядом с «Разменять» и строка значков над холстом (действующий бонус с
-// остатком секунд, заряд двойного прыжка); рекорд — по варианту забега.
+// остатком секунд, заряд двойного прыжка); рекорд — по варианту забега. «Сейф» и «Фальшивка» с полки (Р-36) — такими же
+// значками, срабатывают сами; действует «Сейф» — вокруг числа несданного рамка.
 // «Уровень дня» (Р-30): до забега кнопка над «Начать» — трасса дня (зерно дня, бонусы — по галочке), над холстом
 // «Уровень дня · ДД.ММ»; первый законченный забег дня — в зачёт (итог с daily, после него «Поделиться» рядом с «Ещё
 // забег»), повтор — без фишек и рекорда. Сегодня сыгран — «Уровень дня ✓» и «Поделиться» строкой зачёта.
@@ -94,8 +95,19 @@ type Over = {
 type Today = { day: string; done: Daily | null }
 
 // Счётчики и значки на экране: lost — забрал нынешний монстр (0 — числа нет); бонусы — секунд осталось (вверх до
-// целого), заряд двойного прыжка
-type Hud = { unbanked: number; lost: number; bank: number; bonuses: boolean; shield: number; feather: number; magnet: number; double: number }
+// целого), заряды двойного прыжка и «Фальшивки»
+type Hud = {
+  unbanked: number
+  lost: number
+  bank: number
+  bonuses: boolean
+  shield: number
+  feather: number
+  magnet: number
+  double: number
+  safe: number
+  decoy: number
+}
 
 const freshRun = (seed: number, bonuses: boolean, daily?: DailyPlay): Run => ({
   track: makeTrack(seed, bonuses),
@@ -122,8 +134,26 @@ function hudOf(s: RollState): Hud {
     feather: seconds(s.feather),
     magnet: seconds(s.magnet),
     double: s.double,
+    safe: seconds(s.safe),
+    decoy: s.decoy,
   }
 }
+
+// Значки над холстом: действующий бонус с остатком секунд, заряды двойного прыжка и «Фальшивки» (Р-29, Р-36). Двойной прыжок —
+// коротко: с полным именем три значка на 360 px не встают в строку; полное — в подписи full
+type Badge = { text: string; full?: string }
+function badgesOf(hud: Hud): Badge[] {
+  const out: Badge[] = []
+  if (hud.shield > 0) out.push({ text: `Щит ${hud.shield} с` })
+  if (hud.feather > 0) out.push({ text: `Перо ${hud.feather} с` })
+  if (hud.magnet > 0) out.push({ text: `Магнит ${hud.magnet} с` })
+  if (hud.safe > 0) out.push({ text: `Сейф ${hud.safe} с` })
+  if (hud.double > 0) out.push({ text: 'Прыжок ×2', full: 'Двойной прыжок' })
+  if (hud.decoy > 0) out.push({ text: 'Фальшивка' })
+  return out
+}
+// Столько значков помещается в одну строку и на 360 px; больше — на телефоне бывает вторая (.roll-stage-more)
+const BADGES_ROW = 3
 
 const sameHud = (a: Hud, b: Hud) => (Object.keys(a) as (keyof Hud)[]).every((k) => a[k] === b[k])
 
@@ -309,14 +339,18 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     if (top.getBoundingClientRect().top < 0 || bottom > window.innerHeight) top.scrollIntoView({ block: 'start', behavior: 'instant' })
   }
 
-  // На старте, отсчёте и паузе; повернули телефон или сменилось окно — пока забег идёт (на паузе экран листает человек)
+  const badges = badgesOf(hud)
+  const manyBadges = badges.length > BADGES_ROW
+
+  // На старте, отсчёте и паузе; появилась вторая строка значков; повернули телефон или сменилось окно — пока забег идёт (на
+  // паузе экран листает человек)
   useLayoutEffect(() => {
     if (phase !== 'run' && phase !== 'count' && phase !== 'pause') return
     showField()
     if (phase === 'pause') return
     window.addEventListener('resize', showField)
     return () => window.removeEventListener('resize', showField)
-  }, [phase])
+  }, [phase, manyBadges])
 
   // ─── Цикл шагов ───────────────────────────────────────────────────────────────────────────────
 
@@ -528,6 +562,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const nominal = nominalOf(hud.unbanked)
   const rate = rateText(nominal)
   const going = phase === 'run' || phase === 'count' || phase === 'pause'
+  const safe = going && hud.safe > 0 // рамка вокруг числа несданного (Р-36)
 
   // Галочка «Бонусы» до забега (и перед «Ещё забег»): посреди забега не меняется
   const bonusesChoice = (
@@ -552,13 +587,6 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   }
   const replayNote = <p className="muted roll-note">Повтор — без фишек и рекорда</p>
 
-  // Значки над холстом: действующий бонус с остатком секунд, заряд двойного прыжка
-  const badges: string[] = []
-  if (hud.shield > 0) badges.push(`Щит ${hud.shield} с`)
-  if (hud.feather > 0) badges.push(`Перо ${hud.feather} с`)
-  if (hud.magnet > 0) badges.push(`Магнит ${hud.magnet} с`)
-  if (hud.double > 0) badges.push('Двойной прыжок')
-
   return (
     <section className="roll-game" ref={field}>
       {daily && phase !== 'ready' && (
@@ -569,7 +597,14 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
       )}
       <div className="roll-bar" ref={bar}>
         <span className="roll-unbanked-line">
-          Несданное: <b>{formatChips(hud.unbanked)}</b>{' '}
+          Несданное:{' '}
+          <b
+            className={safe ? `roll-unbanked roll-unbanked-safe${motion ? ` ${FLASH}` : ''}` : 'roll-unbanked'}
+            style={safe && motion ? animTiming(0, ANIM_WIN_FLASH) : undefined}
+            title={safe ? 'Под сейфом' : undefined}
+          >
+            {formatChips(hud.unbanked)}
+          </b>{' '}
           <span className="roll-loss">
             {hud.lost > 0 && phase !== 'over' && (
               <b className={motion ? FLASH : undefined} style={motion ? animTiming(0, ANIM_WIN_FLASH) : undefined} title="Забрали монстры">
@@ -591,15 +626,15 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
       </div>
       {going && hud.bonuses && (
         <div className="roll-badges" aria-live="polite">
-          {badges.map((b) => (
-            <span key={b} className="roll-badge">
-              {b}
+          {badges.map(({ text, full }) => (
+            <span key={text} className="roll-badge" title={full} aria-label={full}>
+              {text}
             </span>
           ))}
         </div>
       )}
 
-      <div className="roll-stage" style={CANVAS_SIZE}>
+      <div className={going && manyBadges ? 'roll-stage roll-stage-more' : 'roll-stage'} style={CANVAS_SIZE}>
         <canvas
           ref={canvas}
           className="roll-canvas"

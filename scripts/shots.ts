@@ -20,7 +20,7 @@ import { pathToFileURL } from 'node:url'
 import { build, preview } from 'vite'
 import { ANIM_COIN_TOSS, ANIM_ZERO_BURSTS, ANIM_ZERO_SPARKS, FEEDBACK_URL } from '../src/config.ts'
 import { rateWords, ROLL_BANK_RATE, rollReward } from '../src/games/rewards.ts'
-import { ROLL_BOT_CASH, ROLL_BOT_CASH_UP, ROLL_CANVAS_ASPECT, ROLL_CASH_RATE, ROLL_PRICE, ROLL_RULES, ROLL_SPEED_MAX, ROLL_STEPS_PER_SECOND } from '../src/games/roll/config.ts'
+import { ROLL_BOT_CASH, ROLL_BOT_CASH_UP, ROLL_CANVAS_ASPECT, ROLL_CASH_RATE, ROLL_PRICE, ROLL_RULES, ROLL_SAFE_SECONDS, ROLL_SPEED_MAX, ROLL_STEPS_PER_SECOND } from '../src/games/roll/config.ts'
 import { daySeed } from '../src/random.ts'
 import { hourglassIcon } from './icons.ts'
 
@@ -3297,7 +3297,9 @@ function rollToFog(g: RollGame, s: RollState, track: ReturnType<RollGame['makeTr
 // безопасно ещё полсекунды. Подвал (Р-34), фишка тяжёлая: crack и hatch — трещина и люк впереди, cellar — внизу, впереди
 // преграды обоих этажей, exit — на пандусе (всё на пределе скорости); strike — у самой трещины, проломить можно ещё полсекунды.
 // Монстры (Р-35): shadow — тень лопатки, chase — лопатка рядом, caught — только что догнала («−N»), crashed — разбилась
-// наверху, фишка внизу; sign — кость скачет, ещё не в кадре, hopper — в кадре, bitten — только что задела («−10»)
+// наверху, фишка внизу; sign — кость скачет, ещё не в кадре, hopper — в кадре, bitten — только что задела («−10»).
+// Против монстров (Р-36): safeAhead и decoyAhead — «Сейф» и «Фальшивка» на полке впереди, guards — действуют «Сейф» и
+// «Фальшивка», guarded — «Сейф» действует, фишка в тумане
 type RollSaves = {
   game: RollGame
   paused: RollSave
@@ -3321,6 +3323,10 @@ type RollSaves = {
   sign: RollSave
   hopper: RollSave
   bitten: RollSave
+  safeAhead: RollSave
+  decoyAhead: RollSave
+  guards: RollSave
+  guarded: RollSave
 }
 let rollSavesOnce: Promise<RollSaves> | null = null
 function rollSaves(): Promise<RollSaves> {
@@ -3490,7 +3496,47 @@ function rollSaves(): Promise<RollSaves> {
       return away !== null && away > 3 && away < 6
     })
     const bitten = monster('забег, где кость задела', (state) => state.hopper > 0 && state.lost === 10 && state.lostNote > 40)
-    const saves = { paused, shield, ahead, enter, inside, shelf, over, hill, drop, crack, hatch, cellar, exit, strike, shadow, chase, caught, crashed, sign, hopper, bitten }
+    // Против монстров (Р-36): фишка на полке, значок — в 4–7 диаметрах впереди
+    const lying = (what: string, kind: 'safe' | 'decoy') =>
+      findRollSave(
+        game,
+        true,
+        what,
+        (state, log, track) => {
+          const { shelfFound, lx } = near(state, track)
+          if (state.floor !== 1 || shelfFound?.kind !== kind || state.taken.includes(shelfFound.id)) return null
+          return shelfFound.x - lx > 4 && shelfFound.x - lx < 7 ? { saved: game.toSaved(state, log), state } : null
+        },
+        'up',
+      )
+    const safeAhead = lying('забег с «Сейфом» на полке впереди', 'safe')
+    const decoyAhead = lying('забег с «Фальшивкой» на полке впереди', 'decoy')
+    // Без нажатий жива ещё 2,5 с — для забега вживую
+    const guards = findRollSave(
+      game,
+      true,
+      'забег с «Сейфом» и «Фальшивкой»',
+      (state, log, track) => {
+        if (state.safe < 6 * ROLL_STEPS_PER_SECOND || state.decoy < 1 || state.unbanked < 20) return null
+        const alive = 2.5 * ROLL_STEPS_PER_SECOND
+        return rollIdle(game, state, track, alive) >= alive ? { saved: game.toSaved(state, log), state } : null
+      },
+      'up',
+    )
+    const guarded = findRollSave(
+      game,
+      true,
+      'забег в тумане под «Сейфом»',
+      (state, log, track) => {
+        const { fog, lx } = near(state, track)
+        return state.safe > 0 && state.floor === 0 && fog && lx > fog.x0 + 4 && lx < fog.x1 - 2 && state.unbanked >= 20 ? { saved: game.toSaved(state, log), state } : null
+      },
+      'down',
+    )
+    const saves = {
+      ...{ paused, shield, ahead, enter, inside, shelf, over, hill, drop, crack, hatch, cellar, exit, strike },
+      ...{ shadow, chase, caught, crashed, sign, hopper, bitten, safeAhead, decoyAhead, guards, guarded },
+    }
     for (const [name, { state }] of Object.entries(saves)) {
       console.log(`«Катись, фишка», запись ${name}: зерно ${state.seed}, шагов ${state.steps}, банк ${state.bank}, несданное ${state.unbanked}, съедено ${state.eaten}`)
     }
@@ -3519,7 +3565,7 @@ const rollBadges = (d: Device) =>
     return row ? [...row.querySelectorAll('.roll-badge')].map((b) => b.innerText.trim()) : null
   })()`)
 
-// Забег с действующим щитом из записи: пауза (значки «Щит 3 с» и «Двойной прыжок») → «Продолжить» → отсчёт →
+// Забег с действующим щитом из записи: пауза (значки «Щит 3 с» и «Прыжок ×2») → «Продолжить» → отсчёт →
 // забег: «Щит · 20» неактивна (щит действует), «Перо · 10» активна (несданного хватает), значок «Щит N с», снимок →
 // «Пауза» — забег записан нынешней версией с бонусами
 async function rollShield(d: Device, theme: Theme): Promise<void> {
@@ -3533,7 +3579,7 @@ async function rollShield(d: Device, theme: Theme): Promise<void> {
   if (!bar.includes(rollCounters(game, shield.state))) throw new Error(`счётчики: «${bar}»`)
   const paused = await rollBadges(d)
   const left = `Щит ${Math.ceil(shield.state.shield / ROLL_STEPS_PER_SECOND)} с`
-  if (!paused || !paused.includes(left) || !paused.includes('Двойной прыжок')) throw new Error(`значки на паузе: ${JSON.stringify(paused)}, а должно «${left}»`)
+  if (!paused || !paused.includes(left) || !paused.includes('Прыжок ×2')) throw new Error(`значки на паузе: ${JSON.stringify(paused)}, а должно «${left}» и «Прыжок ×2»`)
   await rollPainted(d)
   await d.click('Продолжить')
   await waitTrue(d, `[...document.querySelectorAll('button.roll-buy-feather')].some((b) => !b.disabled)`, '«Перо · 10» активна после отсчёта')
@@ -3928,6 +3974,106 @@ async function rollCaughtLive(d: Device): Promise<void> {
   }
 }
 
+// Рамка «Сейфа» вокруг числа несданного (Р-36): есть, только пока он действует; к фону — от 3 : 1; без motion — без вспышки
+async function rollFrameOk(d: Device, want: boolean, motion: boolean): Promise<void> {
+  const r = await d.eval<{ frame: boolean; flash: boolean; width: string; contrast: number }>(`(() => {
+    const el = document.querySelector('.roll-unbanked')
+    const css = getComputedStyle(el)
+    const rgb = (s) => (s.match(/[\\d.]+/g) || []).slice(0, 3).map(Number)
+    const lum = (c) => c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0)
+    const [x, y] = [lum(rgb(css.outlineColor)), lum(rgb(getComputedStyle(document.body).backgroundColor))].sort((p, q) => q - p)
+    return { frame: css.outlineStyle === 'solid', flash: el.classList.contains('anim-flash'), width: css.outlineWidth, contrast: (x + 0.05) / (y + 0.05) }
+  })()`)
+  if (r.frame !== want) throw new Error(want ? 'под «Сейфом» нет рамки вокруг несданного' : 'рамка «Сейфа» без «Сейфа»')
+  if (!want) return
+  if (r.contrast < 3) throw new Error(`рамка «Сейфа» сливается с фоном: контраст ${r.contrast.toFixed(2)}`)
+  if (r.flash !== motion) throw new Error(motion ? 'рамка «Сейфа» без вспышки' : 'рамка «Сейфа» со вспышкой при «Уменьшить движение»')
+}
+
+// Строка значков при любых трёх бонусах — одна на 360 px и шире; при пяти и шести на телефоне — не больше двух (на 320 — трёх),
+// без налезания на холст, счётчики, холст и кнопки — всё ещё в окне (Р-36). Значки подставляются в строку на время замера —
+// забег из записи такого набора не даёт
+async function rollBadgeRows(d: Device, what: string): Promise<void> {
+  const r = await d.eval<{ problems: string[]; rows: Record<number, number> }>(`(() => {
+    const out = []
+    const all = ['Щит 3 с', 'Перо 5 с', 'Магнит 6 с', 'Сейф ${ROLL_SAFE_SECONDS} с', 'Прыжок ×2', 'Фальшивка']
+    const row = document.querySelector('.roll-badges')
+    const stage = document.querySelector('.roll-stage')
+    const [was, wasMore] = [[...row.childNodes], stage.classList.contains('roll-stage-more')]
+    const rows = {}
+    const measure = (names) => {
+      row.replaceChildren(...names.map((name) => Object.assign(document.createElement('span'), { className: 'roll-badge', textContent: name })))
+      stage.classList.toggle('roll-stage-more', names.length > 3)
+      const at = [...row.children].map((b) => b.getBoundingClientRect())
+      const lines = new Set(at.map((r) => Math.round(r.top))).size
+      rows[names.length] = Math.max(rows[names.length] ?? 0, lines)
+      const list = names.join(', ')
+      if (at.some((r) => r.right > row.getBoundingClientRect().right + 0.5)) out.push('значки за краем строки: ' + list)
+      if (at.some((r) => r.bottom > stage.getBoundingClientRect().top + 0.5)) out.push('значки налезают на холст: ' + list)
+      if (names.length === 3 && innerWidth >= 360 && lines > 1) out.push('три значка в ' + lines + ' строки: ' + list + ' — ' + at.map((r) => Math.round(r.width)).join(' + ') + ' в ' + Math.round(row.clientWidth))
+      if (names.length > 3 && lines > (innerWidth < 360 ? 3 : 2)) out.push('значков ' + names.length + ' — строк ' + lines)
+      const bottom = Math.max(...[...document.querySelectorAll('.roll-game button')].filter((b) => b.offsetParent !== null).map((b) => b.getBoundingClientRect().bottom))
+      const tall = bottom - document.querySelector('.roll-bar').getBoundingClientRect().top + 8
+      if (tall > innerHeight + 0.5) out.push('со значками ' + list + ' счётчики, холст и кнопки — ' + Math.round(tall) + ' px при высоте окна ' + innerHeight)
+    }
+    for (let a = 0; a < 6; a++) for (let b = a + 1; b < 6; b++) for (let c = b + 1; c < 6; c++) measure([all[a], all[b], all[c]])
+    for (let k = 0; k < 6; k++) measure(all.filter((_, i) => i !== k))
+    measure(all)
+    row.replaceChildren(...was)
+    stage.classList.toggle('roll-stage-more', wasMore)
+    return { problems: out, rows }
+  })()`)
+  const at = await d.eval<string>(`innerWidth + ' × ' + innerHeight`)
+  if (r.problems.length) throw new Error(`строка значков, окно ${at}, ${what}:\n  ${r.problems.join('\n  ')}`)
+  console.log(`  окно ${at}, ${what}: строк значков при трёх, пяти и шести — ${r.rows[3]}, ${r.rows[5]}, ${r.rows[6]}`)
+}
+
+// Против монстров (Р-36): «Сейф» и «Фальшивка» на полке впереди — значок на холсте; оба действуют — значки над холстом и
+// рамка вокруг несданного; под «Сейфом» в тумане — без «−N». На 320, 360 и своей ширине; без motion — рамка без вспышки
+async function rollGuards(d: Device, theme: Theme, motion = true): Promise<void> {
+  const { safeAhead, decoyAhead, guards, guarded } = await rollSaves()
+  const steps: [string, RollSave, string | null][] = [
+    ['29-seyf-na-polke', safeAhead, '--roll-safe-door'],
+    ['30-falshivka-na-polke', decoyAhead, '--roll-decoy'],
+    ['31-seyf-i-falshivka', guards, null],
+    ['32-pod-seyfom-v-tumane', guarded, null],
+  ]
+  for (const [name, save, ink] of steps) {
+    await rollOpenSave(d, save)
+    const { safe, decoy, lost } = save.state
+    const badges = (await rollBadges(d)) ?? []
+    const seyf = badges.filter((b) => b.startsWith('Сейф'))
+    if (seyf.join() !== (safe > 0 ? `Сейф ${Math.ceil(safe / ROLL_STEPS_PER_SECOND)} с` : '')) throw new Error(`${name}: значки ${JSON.stringify(badges)}, а «Сейфа» ${safe} шагов`)
+    if (badges.includes('Фальшивка') !== decoy > 0) throw new Error(`${name}: значки ${JSON.stringify(badges)}, а «Фальшивок» ${decoy}`)
+    if (save === guarded && lost > 0) throw new Error(`${name}: под «Сейфом» туман взял ${lost}`)
+    await rollFrameOk(d, safe > 0, motion)
+    if (motion) await sleep(800) // вспышка рамки
+    await rollFits(d)
+    for (const width of motion && d.size.width < 600 ? [NARROW, 360, null] : [null]) {
+      await d.setWidth(width ?? undefined)
+      if (width !== 360 || save === guards) await d.shot(`${theme}-roll-${name}${width ? `-${width}` : ''}${motion ? '' : '-bez-dvizheniya'}`, width === null)
+      if (ink && (await rollInk(d, ink, 0.3, 0.8)) < 0.02) throw new Error(`${name}, ${width ?? 'своя ширина'}: на холсте нет значка (${ink})`)
+    }
+    await rollLeave(d)
+  }
+}
+
+// «Сейф» вживую: «Продолжить» — секунды на значке идут, рамка на месте; «Пауза» — забег записан с ним
+async function rollGuardsLive(d: Device): Promise<void> {
+  const { game, guards } = await rollSaves()
+  await rollOpenSave(d, guards)
+  await d.click('Продолжить')
+  const left = Math.ceil(guards.state.safe / ROLL_STEPS_PER_SECOND)
+  await waitTrue(d, `[...document.querySelectorAll('.roll-badge')].some((b) => /^Сейф \\d+ с$/.test(b.innerText.trim()) && parseInt(b.innerText.trim().slice(5)) < ${left})`, '«Сейф» отсчитывает секунды')
+  await rollFrameOk(d, true, true)
+  await d.click('Пауза')
+  await d.waitText('Забег на паузе')
+  const record = await getRecord<{ state: RollSave['saved'] } | null>(d, 'game:roll')
+  const state = game.parseRoll(record?.state)?.state
+  if (!state || state.safe <= 0 || state.safe >= guards.state.safe || state.decoy !== 1) throw new Error(`на паузе «Сейф» ${state?.safe}, «Фальшивок» ${state?.decoy}`)
+  await rollLeave(d)
+}
+
 // Окна замера «видно без прокрутки» (Р-32): три телефона и ноутбук; у широкого устройства — только своё
 const ROLL_WINDOWS: [number, number][] = [
   [320, 568],
@@ -3973,6 +4119,7 @@ async function rollWindows(d: Device): Promise<void> {
     await rollFieldShown(d, 'отсчёт')
     await waitTrue(d, `[...document.querySelectorAll('button.roll-cash')].some((b) => !b.disabled)`, 'забег идёт')
     await rollFieldShown(d, 'забег')
+    await rollBadgeRows(d, 'забег')
     await d.layoutOk()
     await d.click('Пауза')
     await d.waitText('Забег на паузе')
@@ -3997,8 +4144,8 @@ async function rollWindows(d: Device): Promise<void> {
 // (счётчики, строка паузы) → «Продолжить» — отсчёт → без нажатий до аварии — «Забег окончен», кошелёк вырос на
 // треть банка, рекорд; туман (Р-32) — знак «%», «−N», итог, въезд вживую без прыжка экрана; «Полка» (Р-33) — впереди, над
 // туманом, с горкой; спрыгнуть вживую; «Подвал» (Р-34) — трещина, люк, внизу; проломить вживую; монстры (Р-35) —
-// тень, лопатка, «−N», обломки, знак и кость, догнала вживую; счётчики, холст и кнопки
-// без прокрутки на четырёх окнах; «Уменьшить движение» — отсчёт без анимации; запись прежних правил — сброс; пауза в трёх
+// тень, лопатка, «−N», обломки, знак и кость, догнала вживую; «Сейф» и «Фальшивка» (Р-36) — на полке, значками и рамкой, в
+// тумане, вживую; счётчики, холст и кнопки без прокрутки на четырёх окнах, строка значков при любых трёх и пяти; «Уменьшить движение» — отсчёт без анимации; запись прежних правил — сброс; пауза в трёх
 // гаммах; замер на 320, 360 и своей ширине
 async function roll(cdp: Cdp, size: Size): Promise<void> {
   const d = await Device.open(cdp, size)
@@ -4135,6 +4282,13 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
     await rollMonsters(d, 'night', false)
     await d.reducedMotion(false)
   })
+  await screen('Катись, фишка — «Сейф» и «Фальшивка»', size, async () => {
+    await rollGuards(d, 'night')
+    await rollGuardsLive(d)
+    await d.reducedMotion(true)
+    await rollGuards(d, 'night', false)
+    await d.reducedMotion(false)
+  })
   await screen('Катись, фишка — видно без прокрутки', size, async () => {
     await rollWindows(d)
   })
@@ -4181,6 +4335,7 @@ async function roll(cdp: Cdp, size: Size): Promise<void> {
       await rollShelf(d, id)
       await rollCellar(d, id)
       await rollMonsters(d, id)
+      await rollGuards(d, id)
     })
   }
 }
@@ -4359,7 +4514,7 @@ const SCENARIOS: Scenario[] = [
   {
     name: 'roll',
     about:
-      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Двойной прыжок», «Щит» неактивна, «Перо» активна; туман «Инфляция» — знак «%» до него, фишка в нём с «−N» (и при «Уменьшить движение»), «Съела инфляция: N» в итоге; «Полка» на пределе скорости — впереди, фишка на ней над туманом, с горкой под началом (и на 320 и 360), спрыгнуть клавишей ↓ и свайпом; «Подвал» на пределе скорости — трещина, люк, фишка внизу и на пандусе (и на 320 и 360), проломить пробелом и ↓ и свайпом; счётчики, холст и кнопки без прокрутки на 320×568, 360×640, 390×844 и 1366×768; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
+      '«Катись, фишка»: плитка на главной (без «скоро»), экран до забега, незаконченный забег из записи — пауза (счётчики, строка паузы), «Продолжить» — отсчёт, без нажатий до аварии — «Забег окончен», кошелёк и рекорд; «Ещё забег» (бонусы по умолчанию — кнопки «Щит · 20» и «Перо · 10» неактивны при нуле), «Пауза» (забег записан), «Закончить забег»; галочка «Бонусы» снята — кнопок и значков нет, выбор в settings и после перезапуска; забег с действующим щитом из записи — значки «Щит N с» и «Прыжок ×2», «Щит» неактивна, «Перо» активна; туман «Инфляция» — знак «%» до него, фишка в нём с «−N» (и при «Уменьшить движение»), «Съела инфляция: N» в итоге; «Полка» на пределе скорости — впереди, фишка на ней над туманом, с горкой под началом (и на 320 и 360), спрыгнуть клавишей ↓ и свайпом; «Подвал» на пределе скорости — трещина, люк, фишка внизу и на пандусе (и на 320 и 360), проломить пробелом и ↓ и свайпом; «Сейф» и «Фальшивка» — значки на полке и над холстом, рамка вокруг несданного, туман без «−N»; счётчики, холст и кнопки без прокрутки на 320×568, 360×640, 390×844 и 1366×768, три значка — одной строкой; «Уменьшить движение» (рекорд прежних правил больше — новый всё равно рекорд); забег прежних правил — сброс; пауза и щит в трёх гаммах; холст во всю колонку и не шире окна на 320, 360 и своей ширине',
     run: roll,
   },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },

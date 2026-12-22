@@ -221,7 +221,7 @@ describe('трасса «Катись, фишка» по зерну', () => {
       }
     })
 
-    it('редко: не раньше разгона, не больше одного в группе кусков; оба вида попадаются', () => {
+    it('на столе — редко: не раньше разгона, не больше одного в группе кусков; только «Магнит» и «Двойной прыжок» (Р-36)', () => {
       const kinds = new Set<string>()
       let total = 0
       for (const seed of SEEDS) {
@@ -261,8 +261,8 @@ describe('трасса «Катись, фишка» по зерну', () => {
       }
     })
 
-    it('на полке (Р-33) — на половине полок, оба вида, на высоте катящейся по ней фишки', () => {
-      const kinds = new Set<string>()
+    it('на полке (Р-33, Р-36) — на трёх полках из четырёх, четыре вида поровну, на высоте катящейся по ней фишки', () => {
+      const kinds = { magnet: 0, double: 0, safe: 0, decoy: 0 }
       let shelves = 0
       let withFind = 0
       for (const seed of SEEDS) {
@@ -276,16 +276,19 @@ describe('трасса «Катись, фишка» по зерну', () => {
           shelves++
           if (!f) continue
           withFind++
-          kinds.add(f.kind)
+          kinds[f.kind]++
           expect(f.y).toBeCloseTo(shelf.y + 0.5, 9)
           expect(f.x).toBeGreaterThan(shelf.x0 + ROLL_SHELF_COINS)
           expect(f.x).toBeLessThan(shelf.x1)
           expect(f.id % 256).toBe(254)
         }
       }
-      expect([...kinds].sort()).toEqual(['double', 'magnet'])
-      expect(withFind / shelves).toBeGreaterThan(0.45)
-      expect(withFind / shelves).toBeLessThan(0.55)
+      expect(withFind / shelves).toBeGreaterThan(0.7)
+      expect(withFind / shelves).toBeLessThan(0.8)
+      for (const [kind, n] of Object.entries(kinds)) {
+        expect({ kind, often: n / withFind > 0.2 }).toEqual({ kind, often: true })
+        expect({ kind, rare: n / withFind < 0.3 }).toEqual({ kind, rare: true })
+      }
     })
   })
 
