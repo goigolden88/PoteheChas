@@ -175,6 +175,7 @@ describe('кто попадает в подвал', () => {
             const from: RollState = { ...startRun(1, true), steps, x: track.start(1) + x, unbanked: ROLL_NOMINAL_FROM[n] }
             const s = step(from, ['down', 'lie', 'up'], track)
             expect({ n, steps, x, floor: s.floor }).toEqual({ n, steps, x, floor: n >= 100 ? -1 : 0 })
+            if (n < 100 && x > entry.x0) continue // отскочила на стол — дальше путь один и тот же, хватит одного места
             const end = finish(s, piece)
             expect({ n, steps, x, status: end.status, cashOuts: end.cashOuts }).toEqual({ n, steps, x, status: 'play', cashOuts: 0 })
           }

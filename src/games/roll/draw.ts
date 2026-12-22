@@ -728,6 +728,14 @@ export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: Roll
   if (s.shield > 0) drawShieldGlow(ctx, cx, bottom - (pose.flat ? ROLL_FLAT_HEIGHT * c.scale : size) / 2, ROLL_SHIELD_GLOW * c.scale, p, s.shield)
   if (pose.flat) drawFlatChip(ctx, cx, bottom, size, ROLL_FLAT_HEIGHT * c.scale, p.chip[n], p)
   else drawChip(ctx, cx, bottom - size / 2, size / 2, p.chip[n], p, pose.angle, String(n))
+  if (s.floor === -1) {
+    // В подвале темно, а «100» — чёрная: светлый ободок по краю фишки
+    const h = pose.flat ? ROLL_FLAT_HEIGHT * c.scale : size
+    rrect(ctx, cx - size / 2, bottom - h, size, h, h / 2)
+    ctx.strokeStyle = p.chipStripe
+    ctx.lineWidth = Math.max(1.5, c.scale * 0.06)
+    ctx.stroke()
+  }
 }
 
 // ─── Образцы для правил (help.tsx) ───────────────────────────────────────────────────────────────
