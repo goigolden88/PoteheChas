@@ -35,6 +35,11 @@ for (const bonuses of [false, true]) {
       expect(collected).toBeLessThanOrEqual(255)
     })
 
+    it('лёгкую лопатка не трогает (Р-35); кость задевает и лёгкую «25»', () => {
+      for (const { seed, run } of runs) expect({ seed, shovels: run.shovels }).toEqual({ seed, shovels: 0 })
+      expect(avg((r) => r.hopperHits)).toBeGreaterThan(0)
+    })
+
     it('переигранная запись = живое состояние', () => {
       for (const { seed, run } of runs.slice(0, 5)) expect(replay(seed, run.state.steps, run.log, bonuses)).toEqual(run.state)
     })

@@ -491,15 +491,16 @@ function shovelStep(s: RollState, next: RollState, track: Track): void {
   }
 }
 
-// Где кость сейчас: середина x и низ y (не скачет — null). Место — от куска, движение — от шага, на котором двинулась
-export function hopperAt(track: Track, s: Pick<RollState, 'hopper' | 'hopperPiece'>): { x: number; y: number } | null {
+// Где кость сейчас: середина x, низ y и сколько дуг прошла turn (не скачет — null). Место — от куска, движение — от
+// шага, на котором двинулась
+export function hopperAt(track: Track, s: Pick<RollState, 'hopper' | 'hopperPiece'>): { x: number; y: number; turn: number } | null {
   if (s.hopper === 0) return null
   const h = track.piece(s.hopperPiece).hopper
   if (!h) return null
   const way = s.hopper * ROLL_DT * ROLL_HOPPER_SPEED
   const turn = h.phase / 10 + way / ROLL_HOPPER_ARC
   const f = turn - Math.floor(turn)
-  return { x: track.start(s.hopperPiece) + h.x - way, y: h.y + 4 * ROLL_HOPPER_HEIGHT * f * (1 - f) }
+  return { x: track.start(s.hopperPiece) + h.x - way, y: h.y + 4 * ROLL_HOPPER_HEIGHT * f * (1 - f), turn }
 }
 
 // Шаг кости. До неё 2 с пути — двинулась (за фишкой лопатка — в этом куске её не будет). Задела на своём этаже: под щитом

@@ -5,7 +5,8 @@
 // фишки, мостик над провалом, значки находимых — «Магнит» подковой, «Двойной прыжок» двумя стрелками вверх. Туман
 // «Инфляция» (Р-32): лиловая полоса с «%» и знак «%» у правого края перед ним. «Полка» (Р-33) — тонкая доска на
 // кронштейнах над столом. «Подвал» (Р-34) — тёмная пустота под столом с полом и пандусом; вход — тонкие доски с изломом
-// (проломленные — дыра с обломками) или открытый люк.
+// (проломленные — дыра с обломками) или открытый люк. «Лопатка крупье» (Р-35) — тень у левого края, потом оранжевая
+// лопатка позади фишки; «Кость-попрыгун» — малиновый кубик дугами и знак у правого края; разбились — кучка обломков.
 import {
   ROLL_ARCH,
   ROLL_BLOCKS,
@@ -20,18 +21,21 @@ import {
   ROLL_FOG_SIGN,
   ROLL_FOG_SIGN_PX,
   ROLL_HERO_SIZE,
+  ROLL_HOPPER_SIZE,
   ROLL_SHELF,
   ROLL_SHELF_BOARD,
   ROLL_SHELF_BRACKET,
   ROLL_SHIELD_GLOW,
+  ROLL_SHOVEL_BLADE,
+  ROLL_SHOVEL_THICK,
   ROLL_STEPS_PER_SECOND,
   type BlockKind,
   type FindKind,
   type Nominal,
 } from './config'
-import { nominalOf, speedOf, type RollState } from './rules'
+import { hopperAt, nominalOf, ROLL_WRECK_STEPS, speedOf, type RollState, type Wreck } from './rules'
 import type { Block, Cellar, Piece, Track } from './track'
-import { fogWarning, heroPose, loopPath, LOOP_R, screenX, screenY, type Camera } from './view'
+import { fogWarning, heroPose, hopperWarning, loopPath, LOOP_R, screenX, screenY, shovelPose, shovelShadow, type Camera } from './view'
 
 export type Palette = {
   sky: string
@@ -71,6 +75,11 @@ export type Palette = {
   cellar: string
   crack: string
   crackEdge: string
+  shovel: string
+  shovelEdge: string
+  shovelShadow: string
+  hopper: string
+  hopperEdge: string
 }
 
 // Переменные гаммы → палитра; нет переменной — запасной цвет (холст не остаётся пустым)
@@ -120,6 +129,11 @@ export function readPalette(el: Element = document.documentElement): Palette {
     cellar: v('--roll-cellar', '#2a2233'),
     crack: v('--roll-crack', '#c98a4b'),
     crackEdge: v('--roll-crack-edge', '#ffe2b0'),
+    shovel: v('--roll-shovel', '#ff8a2b'),
+    shovelEdge: v('--roll-shovel-edge', '#fff0dc'),
+    shovelShadow: v('--roll-shovel-shadow', 'rgba(0, 0, 0, 0.75)'),
+    hopper: v('--roll-hopper', '#e0247e'),
+    hopperEdge: v('--roll-hopper-edge', '#ffffff'),
   }
 }
 
@@ -459,6 +473,160 @@ export function drawFogSign(ctx: Ctx, c: Camera, p: Palette): void {
   ctx.fillText('%', cx, cy + r * 0.06)
 }
 
+// ─── «Лопатка крупье» и «Кость-попрыгун» (Р-35) ──────────────────────────────────────────────────
+
+// Очертание лопатки: полотно со скошенной передней кромкой x на высоте y и длинная ручка назад и вверх
+function shovelPath(ctx: Ctx, c: Camera, x: number, y: number): void {
+  const [back, top] = [x - ROLL_SHOVEL_BLADE, y + ROLL_SHOVEL_THICK]
+  path(ctx, c, [
+    [x, y + 0.03],
+    [x - 0.22, top],
+    [back + 0.3, top + 0.06],
+    [back - 2.4, top + 1.75],
+    [back - 2.5, top + 1.6],
+    [back, y + 0.12],
+    [back + 0.12, y + 0.03],
+  ])
+  ctx.closePath()
+}
+
+export function drawShovel(ctx: Ctx, c: Camera, p: Palette, x: number, y: number): void {
+  shovelPath(ctx, c, x, y)
+  ctx.lineJoin = 'round'
+  ctx.fillStyle = p.shovel
+  ctx.fill()
+  ctx.strokeStyle = p.shovelEdge
+  ctx.lineWidth = Math.max(2, c.scale * 0.07)
+  ctx.stroke()
+  ctx.lineJoin = 'miter'
+}
+
+// Тень лопатки у левого края кадра: темнеет край и выдвигается её силуэт; share — доля двух секунд (0…1)
+export function drawShovelShadow(ctx: Ctx, c: Camera, p: Palette, share: number): void {
+  const wide = c.scale * 2.2
+  const dark = ctx.createLinearGradient(0, 0, wide, 0)
+  dark.addColorStop(0, p.shovelShadow)
+  dark.addColorStop(1, 'rgba(0, 0, 0, 0)')
+  ctx.save()
+  ctx.globalAlpha = 0.35 + 0.65 * share
+  ctx.fillStyle = dark
+  ctx.fillRect(0, 0, wide, c.height)
+  shovelPath(ctx, c, c.left + 0.5 + 1.2 * share, 0.05)
+  ctx.lineJoin = 'round'
+  ctx.fillStyle = p.shovelShadow
+  ctx.fill()
+  ctx.strokeStyle = p.shovel
+  ctx.lineWidth = Math.max(1.5, c.scale * 0.05)
+  ctx.stroke()
+  ctx.restore()
+}
+
+// Кубик-попрыгун с серединой в точке холста (cx, cy), сторона size px: малиновый, со светлой каймой и тремя точками —
+// не как кубик-преграда
+function hopperCube(ctx: Ctx, cx: number, cy: number, size: number, angle: number, p: Palette): void {
+  ctx.save()
+  ctx.translate(cx, cy)
+  ctx.rotate(angle)
+  ctx.fillStyle = p.hopper
+  rrect(ctx, -size / 2, -size / 2, size, size, size * 0.24)
+  ctx.fill()
+  ctx.strokeStyle = p.hopperEdge
+  ctx.lineWidth = Math.max(1.5, size * 0.09)
+  ctx.stroke()
+  ctx.fillStyle = p.hopperEdge
+  for (const k of [-0.24, 0, 0.24]) {
+    ctx.beginPath()
+    ctx.arc(size * k, -size * k, size * 0.09, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
+// Кость: середина x, низ y (диаметры); за ней — две черты движения (скачет влево)
+export function drawHopper(ctx: Ctx, c: Camera, p: Palette, x: number, y: number, angle: number): void {
+  const size = ROLL_HOPPER_SIZE * c.scale
+  const [cx, cy] = [screenX(c, x), screenY(c, y + ROLL_HOPPER_SIZE / 2)]
+  ctx.strokeStyle = p.hopper
+  ctx.lineWidth = Math.max(2, c.scale * 0.08)
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  for (const dy of [-0.2, 0.2]) {
+    ctx.moveTo(cx + size * 0.75, cy + size * dy)
+    ctx.lineTo(cx + size * 1.25, cy + size * dy)
+  }
+  ctx.stroke()
+  ctx.lineCap = 'butt'
+  hopperCube(ctx, cx, cy, size, angle, p)
+}
+
+// Предупреждение «навстречу скачет кость»: кубик со стрелкой влево у правого края, под кромкой стола (в подвале — его
+// пола y): преграду, которая входит в кадр, не закрывает
+export function drawHopperSign(ctx: Ctx, c: Camera, p: Palette, y: number): void {
+  const r = Math.max(ROLL_FOG_SIGN_PX, ROLL_FOG_SIGN * c.scale)
+  const cx = c.width - r - 4
+  const cy = Math.min(c.height - r - 4, screenY(c, y) + r + Math.max(5, c.scale * 0.25))
+  hopperCube(ctx, cx, cy, r * 1.8, 0, p)
+  ctx.fillStyle = p.hopper
+  ctx.strokeStyle = p.hopperEdge
+  ctx.lineWidth = 2
+  ctx.beginPath()
+  ctx.moveTo(cx - r * 2.1, cy)
+  ctx.lineTo(cx - r * 1.2, cy - r * 0.75)
+  ctx.lineTo(cx - r * 1.2, cy + r * 0.75)
+  ctx.closePath()
+  ctx.fill()
+  ctx.stroke()
+}
+
+// Обломки лопатки или кости: короткая кучка на месте, без разлёта; motion — куски укладываются и гаснут, иначе лежат
+export function drawWreck(ctx: Ctx, c: Camera, p: Palette, w: Wreck, motion: boolean): void {
+  const gone = 1 - w.left / ROLL_WRECK_STEPS
+  const settle = motion ? Math.max(0, 1 - gone * 4) : 0
+  const shovel = w.kind === 'shovel'
+  // Куски: сдвиг, высота, длина, толщина (диаметры), наклон
+  const parts: [number, number, number, number, number][] = shovel
+    ? [
+        [-0.5, 0.18, 0.75, 0.24, 0.35],
+        [0.25, 0.2, 0.65, 0.24, -0.45],
+        [-0.15, 0.5, 0.95, 0.14, -0.9],
+        [0.65, 0.12, 0.45, 0.2, 0.15],
+      ]
+    : [
+        [-0.28, 0.2, 0.42, 0.36, 0.3],
+        [0.22, 0.18, 0.4, 0.34, -0.4],
+        [0, 0.48, 0.26, 0.24, 0.8],
+      ]
+  ctx.save()
+  ctx.globalAlpha = motion ? Math.min(1, (1 - gone) * 3) : 1
+  ctx.fillStyle = shovel ? p.shovel : p.hopper
+  ctx.strokeStyle = shovel ? p.shovelEdge : p.hopperEdge
+  ctx.lineWidth = Math.max(1.5, c.scale * 0.05)
+  for (const [dx, dy, long, thick, tilt] of parts) {
+    ctx.save()
+    ctx.translate(screenX(c, w.x + dx), screenY(c, w.y + dy))
+    ctx.rotate(tilt * (1 + settle))
+    rrect(ctx, (-long / 2) * c.scale, (-thick / 2) * c.scale, long * c.scale, thick * c.scale, c.scale * 0.04)
+    ctx.fill()
+    ctx.stroke()
+    ctx.restore()
+  }
+  ctx.restore()
+}
+
+// Монстры кадра: обломки, кость, лопатка (или её тень) и знак кости у правого края
+function drawMonsters(ctx: Ctx, c: Camera, p: Palette, track: Track, s: RollState, motion: boolean): void {
+  if (s.wreck) drawWreck(ctx, c, p, s.wreck, motion)
+  const hopper = hopperAt(track, s)
+  // Четверть оборота за дугу: на стол встаёт гранью
+  if (hopper) drawHopper(ctx, c, p, hopper.x, hopper.y, -(hopper.turn * Math.PI) / 2)
+  const shadow = shovelShadow(s)
+  if (shadow !== null) drawShovelShadow(ctx, c, p, shadow)
+  const shovel = shovelPose(track, s)
+  if (shovel) drawShovel(ctx, c, p, shovel.x, shovel.y)
+  const sign = hopperWarning(track, s, c.left + c.span)
+  if (sign !== null) drawHopperSign(ctx, c, p, sign)
+}
+
 // ─── «Полка» (Р-33) ──────────────────────────────────────────────────────────────────────────────
 
 // Полка x0…x1, верх — на высоте y: тонкая доска со светлой (в «Дне» — тёмной) верхней кромкой, под ней — кронштейны:
@@ -696,8 +864,8 @@ function drawPiece(ctx: Ctx, c: Camera, p: Palette, piece: Piece, start: number,
   }
 }
 
-// Кадр: фон, видимые куски трассы, фишка-герой, предупреждение о тумане; motion — туман плывёт (по времени забега: на
-// паузе стоит)
+// Кадр: фон, видимые куски трассы, предупреждение о тумане, лопатка и кость, фишка-герой; motion — туман плывёт (по времени
+// забега: на паузе стоит), обломки укладываются; лопатка и кость едут и без motion — это игра
 export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: RollState, motion: boolean): void {
   const sky = ctx.createLinearGradient(0, 0, 0, c.height)
   sky.addColorStop(0, p.sky)
@@ -719,6 +887,7 @@ export function drawScene(ctx: Ctx, c: Camera, p: Palette, track: Track, s: Roll
   const drift = motion ? s.steps * ROLL_DT : 0
   for (let i = first; i <= last; i++) drawPiece(ctx, c, p, track.piece(i), track.start(i), s, drift)
   if (fogWarning(track, s, right)) drawFogSign(ctx, c, p)
+  drawMonsters(ctx, c, p, track, s, motion)
 
   const n = nominalOf(s.unbanked)
   const size = ROLL_HERO_SIZE[n] * c.scale
@@ -751,6 +920,8 @@ export type Sample =
   | { kind: 'bridge' }
   | { kind: 'find'; find: FindKind }
   | { kind: 'fog' }
+  | { kind: 'shovel' }
+  | { kind: 'hopper' }
   | { kind: 'shelf' }
   | { kind: 'crack' }
   | { kind: 'hatch' }
@@ -789,6 +960,10 @@ export function drawSample(ctx: Ctx, w: number, h: number, p: Palette, sample: S
     drawChip(ctx, w / 2, cy, r, p.chip[5], p, 0, '5')
   } else if (sample.kind === 'fog') {
     drawFog(ctx, c, p, -1.2, 1.2, 1.9, 0)
+  } else if (sample.kind === 'shovel') {
+    drawShovel(ctx, c, p, 1.1, 0)
+  } else if (sample.kind === 'hopper') {
+    drawHopper(ctx, c, p, -0.2, 0.5, -0.4)
   } else if (sample.kind === 'find') {
     drawFind(ctx, w / 2, screenY(c, 0.5), ROLL_FIND_SIZE * h * 0.32, sample.find, p)
   } else if (sample.kind === 'chip') {

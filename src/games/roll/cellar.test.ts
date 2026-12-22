@@ -27,6 +27,7 @@ const flat = (index: number, len = 40): Piece => ({
   shelf: null,
   cellar: null,
   fog: null,
+  hopper: null,
   found: null,
   shelfFound: null,
 })
@@ -87,7 +88,7 @@ describe('«Подвал» на трассе (Р-34)', () => {
   it('внизу: 6 диаметров пусто и обычное расстояние до первой преграды, обычные — между ними, без арок и большого кубика', () => {
     for (const { p, cellar } of cellars) {
       const gap = levelOf(p.index).gap / 10
-      expect(cellar.blocks.length).toBeGreaterThan(0)
+      if (!p.hopper) expect(cellar.blocks.length).toBeGreaterThan(0) // у кости (Р-35) — пустой участок
       let prev = cellar.entry.x1 + 6
       for (const b of cellar.blocks) {
         expect(b.kind).not.toBe('bigDie')

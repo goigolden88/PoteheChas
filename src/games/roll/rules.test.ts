@@ -49,7 +49,7 @@ import { makeTrack, trackFrom, type Block, type Cellar, type Piece, type Track }
 
 // Пробная трасса: кусок 0 — свой, дальше ровные столы
 function piece(over: Partial<Piece> = {}, len = 60): Piece {
-  return { index: 0, kind: 'table', hard: false, len, ground: [{ x0: 0, x1: len, y0: 0, y1: 0, pit: false }], blocks: [], arches: [], coins: [], hazards: [], loop: null, shelf: null, cellar: null, fog: null, found: null, shelfFound: null, ...over }
+  return { index: 0, kind: 'table', hard: false, len, ground: [{ x0: 0, x1: len, y0: 0, y1: 0, pit: false }], blocks: [], arches: [], coins: [], hazards: [], loop: null, shelf: null, cellar: null, fog: null, hopper: null, found: null, shelfFound: null, ...over }
 }
 const trackOf = (first: Piece): Track => trackFrom((i) => (i === 0 ? first : { ...piece({}, 40), index: i }))
 const flatTrack = trackOf(piece())
@@ -299,8 +299,8 @@ describe('запись забега', () => {
     }
   })
 
-  it('версии 1–5, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
-    expect(ROLL_RULES).toBe(6)
+  it('версии 1–6, без версии или версии 0 — забега нет и признак «сброшен»; забег дня — так же (Р-31)', () => {
+    expect(ROLL_RULES).toBe(7)
     const good = toSaved(live.state, live.log)
     // Запись версии 1 — без bonuses (до Р-29), версии 2 — с ним; журнал и по новой трассе годный — всё равно сброс
     const { bonuses: _, ...v1 } = { ...good, rules: 1 }
@@ -312,6 +312,7 @@ describe('запись забега', () => {
       { ...good, rules: 3 }, // до тумана (Р-32)
       { ...good, rules: 4 }, // до полки (Р-33)
       { ...good, rules: 5 }, // до подвала (Р-34)
+      { ...good, rules: 6 }, // до лопатки и кости (Р-35)
       { rules: 2, seed: dailySeed(day), steps: 0, events: [], bonuses: true, daily: { day, counted: true } },
       { ...good, rules: 0 },
       { seed: 1, steps: 1, events: [] },
@@ -617,7 +618,7 @@ describe('туман «Инфляция»', () => {
       expect(prev - s.unbanked).toBeLessThanOrEqual(1)
       prev = s.unbanked
     }
-    expect([s.eaten, s.unbanked, s.fogLost]).toEqual([6, 54, 6])
+    expect([s.eaten, s.unbanked, s.lost]).toEqual([6, 54, 6])
   })
 
   it('прыжок и «лечь» не спасают', () => {
@@ -642,7 +643,7 @@ describe('туман «Инфляция»', () => {
     expect([rich.eaten, rich.unbanked]).toEqual([12, 56])
     const two = trackFrom((i) => ({ ...piece({ fog: { x0: 10, x1: 25 } }), index: i }))
     const twice = run({ ...startRun(1), unbanked: 60 }, two, (x) => x.x > 86)
-    expect([twice.eaten, twice.fogLost, twice.unbanked]).toEqual([12 + 9, 9, 39])
+    expect([twice.eaten, twice.lost, twice.unbanked]).toEqual([12 + 9, 9, 39])
   })
 
   it('«Щит» на входе — не берёт; купленный посередине — цел остаток пути; кончился посередине — берёт с этого места', () => {
@@ -659,9 +660,9 @@ describe('туман «Инфляция»', () => {
 
   it('число потери — пока туман идёт и ещё секунду после', () => {
     let s = run({ ...startRun(1), unbanked: 60 }, foggyTrack, (x) => x.x >= 25)
-    expect(s.fogLost).toBe(12)
+    expect(s.lost).toBe(12)
     let after = 0
-    while (s.fogLost > 0 && after < 1000) {
+    while (s.lost > 0 && after < 1000) {
       s = step(s, [], foggyTrack)
       after++
     }
@@ -811,7 +812,7 @@ describe('полка', () => {
   it('туман под полкой: верхом не берёт ничего; спрыгнул посередине — съедено только за оставшийся путь', () => {
     const foggy = trackOf(piece({ shelf, fog: { x0: 30, x1: 45 } }, 80))
     const top = run(onShelf(25, 60), foggy, (k) => k.x > 55)
-    expect(top).toMatchObject({ eaten: 0, unbanked: 60, fogLost: 0 })
+    expect(top).toMatchObject({ eaten: 0, unbanked: 60, lost: 0 })
     // Прыжок с полки над туманом — тоже
     const hop = run(onShelf(25, 60), foggy, (k) => k.x > 48, (k) => (k.onGround && k.x < 40 ? ['down'] : []))
     expect(hop.eaten).toBe(0)
@@ -1130,14 +1131,14 @@ describe('уровень дня', () => {
     const s: RollState = { ...startRun(seed, true), status: 'over', cause: 'crash', bank: 340 }
     expect(rollResult(s, { day, counted: true })).toEqual({
       ...rollResult(s),
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 6' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · правила 7' },
     })
     const plain: RollState = { ...s, bonuses: false }
     expect(rollResult(plain, { day, counted: true })).toEqual({
       walletDelta: 113,
       score: 340,
       variant: 'без бонусов #2',
-      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 6' },
+      daily: { day, line: 'Потехе час · Катись, фишка · 21.12 · банк 340 · без бонусов · правила 7' },
     })
     expect(rollShareLine('20270105', 0, true)).toBe(`Потехе час · Катись, фишка · 05.01 · банк 0 · правила ${ROLL_RULES}`)
   })

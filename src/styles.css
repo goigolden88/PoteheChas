@@ -135,6 +135,12 @@
   --roll-cellar: #33283f;
   --roll-crack: #c98a4b;
   --roll-crack-edge: #ffe2b0;
+  /* Монстры (Р-35): лопатка крупье и её тень, кость-попрыгун */
+  --roll-shovel: #ff8a2b;
+  --roll-shovel-edge: #fff0dc;
+  --roll-shovel-shadow: rgba(0, 0, 0, 0.75);
+  --roll-hopper: #e0247e;
+  --roll-hopper-edge: #ffffff;
   --roll-badge: #233045;
   --on-roll-badge: #eceef3;
   color-scheme: dark;
@@ -255,6 +261,11 @@
   --roll-cellar: #3a2420;
   --roll-crack: #d07a3c;
   --roll-crack-edge: #ffe0bd;
+  --roll-shovel: #ff9238;
+  --roll-shovel-edge: #fff3e2;
+  --roll-shovel-shadow: rgba(0, 0, 0, 0.75);
+  --roll-hopper: #e3297f;
+  --roll-hopper-edge: #ffffff;
   --roll-fog-sign: #6f35d6;
   --on-roll-fog-sign: #ffffff;
   --roll-loss: #cbb0ff;
@@ -372,6 +383,11 @@
   --roll-cellar: #46505e;
   --roll-crack: #d98f45;
   --roll-crack-edge: #ffe6bf;
+  --roll-shovel: #ef6c00;
+  --roll-shovel-edge: #4a1d00;
+  --roll-shovel-shadow: rgba(10, 20, 30, 0.6);
+  --roll-hopper: #c2185b;
+  --roll-hopper-edge: #ffffff;
   --roll-fog-sign: #5e27c2;
   --on-roll-fog-sign: #ffffff;
   --roll-loss: #5e27c2;

@@ -1,7 +1,7 @@
 // Правила «Катись, фишка» словами — карточка «Правила» на экране игры (Р-27). Образцы фишек и преград — тем же
 // рисунком, что на холсте (draw.ts, drawSample); числа — из настроек игры (config.ts, rewards.ts): текст не врёт
 // после подбора чисел. Правила — Р-09, Р-28, Р-31, бонусы — Р-29, уровень дня — Р-30, туман — Р-32, полка — Р-33,
-// подвал — Р-34
+// подвал — Р-34, монстры — Р-32 и Р-35
 import { useEffect, useRef, type ReactNode } from 'react'
 import { rateWords, ROLL_BANK_RATE } from '../rewards'
 import {
@@ -14,6 +14,9 @@ import {
   ROLL_FOG_SHARE,
   ROLL_FOG_WARN_SECONDS,
   ROLL_HOLD_MS,
+  ROLL_HOPPER_BONUS,
+  ROLL_HOPPER_BREAK_FROM,
+  ROLL_HOPPER_TAKE,
   ROLL_JUMP_SHARE,
   ROLL_MAGNET_HEIGHT,
   ROLL_MAGNET_SECONDS,
@@ -22,6 +25,10 @@ import {
   ROLL_PRICE,
   ROLL_SHELF,
   ROLL_SHIELD_SECONDS,
+  ROLL_SHOVEL_BONUS,
+  ROLL_SHOVEL_FROM,
+  ROLL_SHOVEL_HOLD_SECONDS,
+  ROLL_SHOVEL_SHADOW_SECONDS,
   ROLL_SMASH_FLOORS,
   ROLL_TAP_SHARE,
   ROLL_VARIANT_BONUSES,
@@ -173,10 +180,6 @@ export function RollRules() {
           <Row sample={<SampleCanvas sample={{ kind: 'pit' }} label="провал" />}>
             <b>Провал</b> — пустота без пола внизу: перепрыгнуть; широкий не по силам тяжёлым {quoted(ROLL_NOMINALS.slice(2))}.
           </Row>
-          <Row sample={<SampleCanvas sample={{ kind: 'fog' }} label="туман «Инфляция»" />}>
-            <b>Туман «Инфляция»</b> — жизнь цела, но пока фишка над ним, он по одной съедает несданное: за весь путь —{' '}
-            {percent(ROLL_FOG_SHARE[0] / ROLL_FOG_SHARE[1])} того, что было на входе.
-          </Row>
           <Row sample={<SampleCanvas sample={{ kind: 'shelf' }} label="полка над столом" />}>
             <b>Полка</b> — второй этаж над столом: едет без преград и над туманом. Запрыгивает {quoted(ROLL_NOMINALS.filter(reachesShelf))} — нажать и
             держать.
@@ -237,12 +240,34 @@ export function RollRules() {
         <b>Как спрыгнуть.</b> Свайп вниз — и фишка на столе. В конце полки она спрыгивает сама, жизнь цела. Мелочи наверху
         меньше, чем внизу, зато на половине полок лежит бонус (если они включены).
       </p>
+
+      <h3>Монстры</h3>
       <p>
-        <b>Как уйти от тумана.</b> За {seconds(ROLL_FOG_WARN_SECONDS)} до него у правого края холста — знак «%»: разменяйте
-        заранее, проезжайте полкой, если она над ним, или несите дальше и потеряйте часть. «Щит» закрывает от тумана, даже купленный посреди него. Прыжок и «лечь»
-        не спасают. Фишку «{ROLL_NOMINALS[0]}» туман не трогает: несданного стало меньше {ROLL_NOMINAL_FROM[ROLL_NOMINALS[1]]} —
-        потеря прекращается. Съеденное видно у «Несданного» и строкой в итоге забега.
+        Берут только несданное, жизнь не отнимают. Приходят по одному, а «{ROLL_NOMINALS[0]}» не трогает никто. Потеря видна числом у «Несданного» и строкой
+        «Забрали монстры» в итоге забега.
       </p>
+      <table className="help-table">
+        <tbody>
+          <Row sample={<SampleCanvas sample={{ kind: 'fog' }} label="туман «Инфляция»" />}>
+            <b>Туман «Инфляция»</b> лежит на столе. Берёт по одной, пока фишка над ним: за весь путь — {percent(ROLL_FOG_SHARE[0] / ROLL_FOG_SHARE[1])} того, что
+            было на входе. <b>Предупреждает:</b> знак «%» у правого края за {seconds(ROLL_FOG_WARN_SECONDS)}. <b>Как уйти:</b> разменять заранее, проехать полкой
+            над ним, купить «Щит» — можно и посреди тумана. Прыжок и «лечь» не спасают.
+          </Row>
+          <Row sample={<SampleCanvas sample={{ kind: 'shovel' }} label="лопатка крупье" />}>
+            <b>Лопатка крупье</b> приходит сзади, если держать «{ROLL_SHOVEL_FROM}» или тяжелее {seconds(ROLL_SHOVEL_HOLD_SECONDS)} подряд, — и только перед
+            подвалом. Догнала — забирает половину несданного. <b>Предупреждает:</b> {seconds(ROLL_SHOVEL_SHADOW_SECONDS)} тень у левого края, потом едет следом.{' '}
+            <b>Как уйти:</b> провалиться в подвал — она разобьётся о преграду наверху, и вам +{ROLL_SHOVEL_BONUS}; встретить её под «Щитом» — тоже +
+            {ROLL_SHOVEL_BONUS}; разменять или потратить столько, чтобы стать легче «{ROLL_SHOVEL_FROM}», — отстанет без награды.
+          </Row>
+          <Row sample={<SampleCanvas sample={{ kind: 'hopper' }} label="кость-попрыгун" />}>
+            <b>Кость-попрыгун</b> скачет навстречу по столу или подвалу. Задела «{ROLL_NOMINALS[1]}» — минус {ROLL_HOPPER_TAKE}.{' '}
+            <b>Предупреждает:</b> малиновый кубик со стрелкой у правого края. <b>Как уйти:</b> лечь — почти всегда проскочит над фишкой; не прыгать ей навстречу.{' '}
+            {quoted(ROLL_NOMINALS.filter((n) => n >= ROLL_HOPPER_BREAK_FROM))} и «Щит» сносят её: +{ROLL_HOPPER_BONUS}.
+          </Row>
+        </tbody>
+      </table>
+
+      <h3>Рельеф</h3>
       <ul>
         <li>Горки: под горку тяжёлая разгоняется сильнее, в горку теряет больше. Трамплин подбрасывает сам.</li>
         <li>Ступени из стопок карт — запрыгивать; высокая ступень «{heaviest}» не по силам.</li>
@@ -259,7 +284,7 @@ export function RollRules() {
         <tbody>
           <Row sample={<SampleCanvas sample={{ kind: 'shield' }} label="щит" />}>
             <b>Щит · {ROLL_PRICE.shield}</b> — {seconds(ROLL_SHIELD_SECONDS)} неуязвимости: любая преграда разбивается, на ступень
-            вскакивает, провал перелетает мостиком (кончился посреди провала — мостик дотянется до края), туман ничего не съедает.
+            вскакивает, провал перелетает мостиком (кончился посреди провала — мостик дотянется до края), туман ничего не съедает, лопатка и кость разбиваются.
           </Row>
           <Row sample={<SampleCanvas sample={{ kind: 'chip', nominal: ROLL_NOMINALS[0] }} label={`фишка ${ROLL_NOMINALS[0]}`} />}>
             <b>Перо · {ROLL_PRICE.feather}</b> — {seconds(ROLL_FEATHER_SECONDS)} прыгает как «{ROLL_NOMINALS[0]}». Сносит и меняется

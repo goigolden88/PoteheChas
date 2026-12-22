@@ -74,6 +74,14 @@ for (const bonuses of MODES) {
       }
     })
 
+    it('лопатка (Р-35): копящего столом догоняет, осторожного не видит — его банк втрое больше', () => {
+      expect(avg((r) => r.shovels)).toBeGreaterThanOrEqual(2)
+      expect(avg((r) => r.shovels)).toBeLessThanOrEqual(4)
+      expect(avg((r) => r.caught)).toBeGreaterThan(1)
+      for (const { seed, run } of early) expect({ seed, shovels: run.shovels }).toEqual({ seed, shovels: 0 })
+      if (early.length) expect(average(early, (r) => r.state.bank)).toBeGreaterThan(3 * avg((r) => r.state.bank))
+    })
+
     it(bonuses ? 'находимые попадаются и подбираются' : 'находимых нет', () => {
       const finds = runs.reduce((sum, { run }) => sum + run.state.finds, 0)
       if (bonuses) expect(finds).toBeGreaterThan(0)
