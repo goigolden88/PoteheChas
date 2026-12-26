@@ -365,6 +365,8 @@ export const ROLL_FRAME_STEPS_MAX = 5
 // Свайп вниз — «лечь»: не меньше ROLL_SWIPE_PX за ROLL_SWIPE_MS от касания
 export const ROLL_SWIPE_PX = 30
 export const ROLL_SWIPE_MS = 300
+// Карточка итога не слушает касаний столько мс после конца забега: второе касание двойного — не выбор на ней
+export const ROLL_OVER_DEAF_MS = 500
 // Отсчёт перед «Продолжить», секунд
 export const ROLL_COUNTDOWN = 3
 // Вид фишки-героя: доля диаметра по номиналу (тяжелее — крупнее; касается стола низом)

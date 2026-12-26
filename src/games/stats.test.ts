@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { localDay, parseStats, PLAIN_VARIANT, recordGame } from './stats'
+import { localDay, msToMidnight, parseStats, PLAIN_VARIANT, recordGame } from './stats'
 
 const casino = { kind: 'casino' as const }
 const fewerDigs = { kind: 'earn' as const, better: 'less' as const }
@@ -131,6 +131,15 @@ describe('местная дата (localDay)', () => {
   it('«ГГГГММДД» по местному времени, с нулями', () => {
     expect(localDay(new Date(2026, 11, 18, 23, 59))).toBe('20261218')
     expect(localDay(new Date(2027, 0, 5, 0, 1))).toBe('20270105')
+  })
+
+  it('до полуночи: через msToMidnight — следующий день, за миг до неё — ещё прежний', () => {
+    expect(msToMidnight(new Date(2026, 11, 31, 23, 59, 30))).toBe(30_000)
+    for (const now of [new Date(2026, 11, 31, 15, 7), new Date(2026, 1, 28, 0, 0), new Date(2026, 2, 29, 1, 0)]) {
+      const at = now.getTime() + msToMidnight(now)
+      expect(localDay(new Date(at))).not.toBe(localDay(now))
+      expect(localDay(new Date(at - 1))).toBe(localDay(now))
+    }
   })
 })
 
