@@ -16,10 +16,11 @@ import { cryptoRandom } from '../../random'
 import { ShareButton } from '../../screens/ShareButton'
 import { dayLabel } from '../../screens/statsLines'
 import { formatChips } from '../../wallet'
-import { loadDaily, shareLine, type Daily } from '../daily'
+import { shareLine } from '../daily'
 import { treasureReward, treasureWin } from '../rewards'
 import { localDay } from '../stats'
 import type { GameResult, GameScreenProps } from '../types'
+import { useToday, type Today } from '../useToday'
 import {
   TREASURE_BLAST_PENALTY,
   TREASURE_BLAST_SECONDS,
@@ -167,6 +168,9 @@ const clockNow = (c: Clock) => c.base + (c.since === null ? 0 : performance.now(
 
 const isRunning = (p: Play | null) => !!p && p.setup.mode === 'time' && !!p.round && status(p.round) === 'play'
 
+// Меню пометок открыто — шаг в истории браузера (поле trMenu): «Назад» телефона закрывает его, а не экран
+const menuInHistory = () => !!(history.state as { trMenu?: boolean } | null)?.trMenu
+
 export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   const [play, setPlay] = useState<Play | null>(() => restore(saved))
   // Незаконченная партия прежних правил (Р-23) — сброшена; строка над панелью, пока её запись не перезаписана
@@ -178,9 +182,9 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
   const [noHint, setNoHint] = useState(false) // «Безопасной клетки нет»
   const [confirming, setConfirming] = useState(false) // «Новая карта» посреди партии — подтверждение
   const [scanning, setScanning] = useState(false) // «Миноискатель» включён — ждёт касания клетки (Р-23 п. 3)
-  // «Уровень дня» (Р-30): сегодня и его зачёт — читаются при показе панели (null — ещё читается);
+  // «Уровень дня» (Р-30): сегодня и его зачёт — читаются, пока видна панель (null — ещё читается);
   // shared — строка «Поделиться» партии дня в зачёт после итога
-  const [today, setToday] = useState<{ day: string; done: Daily | null } | null>(null)
+  const today = useToday('treasure', !play)
   const [shared, setShared] = useState<string | null>(null)
   const [, setTick] = useState(0)
   const lock = useRef(false)
@@ -200,21 +204,26 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
     }
   }, [])
 
-  // Зачёт уровня дня — при каждом показе панели (после итога партии дня — уже с ✓); не прочиталось — как нет
-  const panel = !play
+  // Меню пометок — шаг истории: «Назад» телефона закрывает. Перезагрузили с открытым — шаг без меню
   useEffect(() => {
-    if (!panel) return
-    let alive = true
-    const day = localDay(new Date())
-    setToday(null)
-    loadDaily('treasure', day).then(
-      (done) => alive && setToday({ day, done }),
-      () => alive && setToday({ day, done: null }),
-    )
-    return () => {
-      alive = false
+    if (menuInHistory()) history.replaceState({ ...(history.state as object), trMenu: false }, '')
+    const onPop = () => {
+      if (!menuInHistory()) setMenu(null)
     }
-  }, [panel])
+    addEventListener('popstate', onPop)
+    return () => removeEventListener('popstate', onPop)
+  }, [])
+
+  function openMenu(cell: number) {
+    if (!menuInHistory()) history.pushState({ ...(history.state as object | null), trMenu: true }, '')
+    setMenu(cell)
+  }
+
+  // Меню уходит сразу, шаг истории — следом
+  function closeMenu() {
+    setMenu(null)
+    if (menuInHistory()) history.back()
+  }
 
   // Записать партию с секундомером «сейчас» (свернули, ушли с экрана); идёт запись хода — не мешать ей
   function saveNow() {
@@ -330,7 +339,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
 
   // Пометка из меню; до первой раскопки — только в памяти, дальше — с партией
   function mark(cell: number, m: Mark | null) {
-    setMenu(null)
+    closeMenu()
     if (!play) return
     const p = play
     const nextPlay = { ...p, marks: setMark(p.marks, cell, m) }
@@ -464,7 +473,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
         detected={detected}
         scanning={scanning}
         onTap={tap}
-        onMenu={(cell) => !over && !scanning && setMenu(cell)}
+        onMenu={(cell) => !over && !scanning && openMenu(cell)}
       />
 
       <Message play={play} ms={ms} noHint={noHint} />
@@ -528,7 +537,7 @@ export function TreasureScreen({ saved, save, finish }: GameScreenProps) {
         </div>
       )}
 
-      {menu !== null && <MarkMenu cell={menu} cols={island.cols} mark={marks[menu]} onPick={(m) => mark(menu, m)} onClose={() => setMenu(null)} />}
+      {menu !== null && <MarkMenu cell={menu} cols={island.cols} mark={marks[menu]} onPick={(m) => mark(menu, m)} onClose={closeMenu} />}
     </section>
   )
 }
@@ -554,7 +563,7 @@ const MINES_LABELS: [Mines, string][] = [
 type SetupProps = {
   stale: boolean
   value: TreasureSettings
-  today: { day: string; done: Daily | null } | null
+  today: Today | null
   onChange: (s: TreasureSettings) => void
   onStart: () => void
   onDaily: () => void

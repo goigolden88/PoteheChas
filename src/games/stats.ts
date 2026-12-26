@@ -28,7 +28,12 @@ export function localDay(date: Date): string {
   return `${String(date.getFullYear()).padStart(4, '0')}${pad(date.getMonth() + 1)}${pad(date.getDate())}`
 }
 
-// «ГГГГММДД» настоящей даты: восемь цифр, месяц и число есть в календаре (и ключи записи 'days', src/days.ts)
+// Сколько мс до ближайшей местной полуночи (не меньше 1): когда сменится localDay
+export function msToMidnight(now: Date): number {
+  return Math.max(1, new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime())
+}
+
+// «ГГГГММДД» настоящей даты:восемь цифр, месяц и число есть в календаре (и ключи записи 'days', src/days.ts)
 export function isDay(x: unknown): x is string {
   if (typeof x !== 'string' || !/^\d{8}$/.test(x)) return false
   const y = Number(x.slice(0, 4))

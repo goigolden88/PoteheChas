@@ -18,7 +18,7 @@
 // холст и кнопки не видны целиком (showField).
 // «Полка» (Р-33): нажатия те же; камера за «стол» считает стол под полкой (floorAt) — на полке не прыгает.
 // «Подвал» (Р-34): нажатия те же — над трещиной свайп вниз у тяжёлой проламывает пол; внизу камера считает «столом» его пол.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from 'react'
 import { animTiming, FLASH } from '../../anim/fly'
 import { motionEnabled } from '../../anim/motion'
 import { ANIM_WIN_FLASH } from '../../config'
@@ -27,10 +27,10 @@ import { ShareButton } from '../../screens/ShareButton'
 import { dayLabel } from '../../screens/statsLines'
 import { store } from '../../store/db'
 import { formatChips } from '../../wallet'
-import { loadDaily, type Daily } from '../daily'
 import { rateWords, ROLL_BANK_RATE, rollReward } from '../rewards'
 import { localDay, parseStats, statsKey } from '../stats'
 import type { GameScreenProps } from '../types'
+import { useToday } from '../useToday'
 import {
   ROLL_CANVAS_ASPECT,
   ROLL_CANVAS_ASPECT_MIN,
@@ -39,6 +39,7 @@ import {
   ROLL_DPR_MAX,
   ROLL_DT,
   ROLL_FRAME_STEPS_MAX,
+  ROLL_OVER_DEAF_MS,
   ROLL_PRICE,
   ROLL_STEPS_PER_SECOND,
   ROLL_SWIPE_MS,
@@ -90,9 +91,6 @@ type Over = {
   replay: boolean
   line: string | null
 }
-
-// Сегодня (местная дата) и его зачёт; null — ещё читается
-type Today = { day: string; done: Daily | null }
 
 // Счётчики и значки на экране: lost — забрал нынешний монстр (0 — числа нет); бонусы — секунд осталось (вверх до
 // целого), заряды двойного прыжка и «Фальшивки»
@@ -192,10 +190,10 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const [hud, setHud] = useState<Hud>(() => hudOf(run.current.state))
   const [flash, setFlash] = useState(0) // сколько раз сменился номинал на глазах (вспышка числа)
   const [over, setOver] = useState<Over | null>(null)
-  // Забег дня на экране (подпись над холстом) — тот же, что run.current.daily; сегодня и его зачёт — читаются, пока
-  // виден выбор перед забегом
+  // Забег дня на экране (подпись над холстом) — тот же, что run.current.daily
   const [daily, setDaily] = useState<DailyPlay | null>(restored?.daily ?? null)
-  const [today, setToday] = useState<Today | null>(null)
+  // Сегодня и его зачёт — читаются, пока виден выбор перед забегом (до первого и после записанного итога — уже с ✓)
+  const today = useToday('roll', phase === 'ready' || (phase === 'over' && over?.saved === true))
 
   const shown = useRef(hud) // счётчики на экране сейчас
   const phaseRef = useRef(phase)
@@ -207,6 +205,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
   const held = useRef(false) // прыжок прижат (палец, мышь, клавиша) — «отпустил» только после «прижал»
   const press = useRef<{ id: number; y: number; t: number; lied: boolean } | null>(null)
   const finishing = useRef(false)
+  const settledAt = useRef(0) // когда нажали «Закончить забег», «Записать итог ещё раз» или врезались (performance.now)
 
   const field = useRef<HTMLElement>(null)
   const bar = useRef<HTMLDivElement>(null)
@@ -241,23 +240,6 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
       alive = false
     }
   }, [])
-
-  // Зачёт уровня дня — при каждом показе выбора перед забегом (до первого и после записанного итога — уже с ✓);
-  // не прочиталось — как нет
-  const choosing = phase === 'ready' || (phase === 'over' && over?.saved === true)
-  useEffect(() => {
-    if (!choosing) return
-    let alive = true
-    const day = localDay(new Date())
-    setToday(null)
-    loadDaily('roll', day).then(
-      (done) => alive && setToday({ day, done }),
-      () => alive && setToday({ day, done: null }),
-    )
-    return () => {
-      alive = false
-    }
-  }, [choosing])
 
   // Записать забег, пока идёт: на старте, после «Разменять», на паузе и при уходе с экрана
   function saveRun(): Promise<boolean> {
@@ -303,6 +285,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     const { state: s, daily: d } = run.current
     if (finishing.current || s.status !== 'over') return
     finishing.current = true
+    settledAt.current = performance.now()
     const replay = !!d && !d.counted
     const base = { bank: s.bank, burned: s.burned, eaten: s.eaten, cause: s.cause, bonuses: s.bonuses, replay }
     setOver((o) => ({ ...base, record: o?.record ?? false, saved: null, line: null }))
@@ -551,6 +534,13 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
     setPhase('count')
   }
 
+  // Карточка итога встаёт на место нажатой кнопки: второе касание двойного на ней ничего не выбирает
+  function deafTap(e: MouseEvent) {
+    if (e.timeStamp - settledAt.current >= ROLL_OVER_DEAF_MS) return
+    e.preventDefault()
+    e.stopPropagation()
+  }
+
   function quit() {
     const r = run.current
     r.state = abandon(r.state)
@@ -719,7 +709,7 @@ export function RollScreen({ saved, save, finish }: GameScreenProps) {
       )}
 
       {phase === 'over' && over && (
-        <div className="card roll-card" role="status">
+        <div className="card roll-card" role="status" onClickCapture={deafTap}>
           <p className="lead loss roll-note">Забег окончен</p>
           {over.cause && <p className="muted roll-note">{CAUSE_TEXT[over.cause]}</p>}
           <p className="roll-note">

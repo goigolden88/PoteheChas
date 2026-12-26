@@ -44,7 +44,9 @@ export async function openStore(factory: IDBFactory = indexedDB): Promise<Store>
     delete: async (key) => {
       await done(table('readwrite').delete(key))
     },
-    // Готово — когда транзакция завершилась целиком (complete), а не когда принят последний запрос
+    // Готово — когда транзакция завершилась целиком (complete), а не когда принят последний запрос.
+    // Завершается явно (commit): запись, начатая при перезагрузке или закрытии страницы, иначе пропадает — браузер
+    // выбрасывает незавершённую транзакцию. Старый браузер без commit — завершит сам, как раньше
     batch: (change) =>
       new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite')
@@ -54,6 +56,7 @@ export async function openStore(factory: IDBFactory = indexedDB): Promise<Store>
           const kv = tx.objectStore(STORE)
           for (const [key, value] of Object.entries(change.put ?? {})) kv.put(value, key)
           for (const key of change.delete ?? []) kv.delete(key)
+          tx.commit?.()
         } catch (error) {
           // Значение не записать (например, не копируется) — откатить уже принятое
           tx.abort()

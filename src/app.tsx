@@ -54,6 +54,8 @@ export function App() {
   const [noStore, setNoStore] = useState(false)
   const [failed, setFailed] = useState(false)
   const [route, setRoute] = useState(() => routeOf(location.hash))
+  const routeNow = useRef(route)
+  routeNow.current = route
   const current = useRef<Data | null>(null)
   const queue = useRef<Promise<unknown>>(Promise.resolve())
 
@@ -78,9 +80,11 @@ export function App() {
   }, [])
 
   useEffect(() => {
+    // Шаг внутри экрана (закрылось окно или меню) сообщение «Не сохранилось» не снимает
     const onPop = () => {
-      setRoute(routeOf(location.hash))
-      setFailed(false)
+      const next = routeOf(location.hash)
+      if (next !== routeNow.current) setFailed(false)
+      setRoute(next)
     }
     addEventListener('popstate', onPop)
     return () => removeEventListener('popstate', onPop)

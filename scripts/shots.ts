@@ -2490,7 +2490,32 @@ async function sharedWith(d: Device, line: string): Promise<void> {
   if (data.text !== `${line}\n${APP_URL}`) throw new Error(`navigator.share вызван с ${JSON.stringify(data)}`)
 }
 
-// Выбор игрока перед картой не тронут уровнем дня: «Начать» в этом сценарии не нажимали — части treasure в settings нет
+// Панель выбора с «Уровень дня ✓» открыта, часы страницы ушли на сутки вперёд, вернулись в приложение — панель
+// показывает новый день: без ✓ и без вчерашней «Поделиться»; часы на место — снова ✓
+async function midnight(d: Device): Promise<void> {
+  const day = (text: string) => `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === ${JSON.stringify(text)} && !b.disabled)`
+  await waitTrue(d, day('Уровень дня ✓'), 'сегодня сыгран')
+  await d.eval(`(() => {
+    const Real = Date
+    window.__realDate = Real
+    const now = () => Real.now() + 86400000
+    window.Date = class extends Real {
+      constructor(...a) { if (a.length) super(...a); else super(now()) }
+      static now() { return now() }
+    }
+  })()`)
+  await setHidden(d, true)
+  await setHidden(d, false)
+  await waitTrue(d, day('Уровень дня'), 'новый день — «Уровень дня» без ✓')
+  if (await d.eval<boolean>(`document.body.innerText.includes('Поделиться')`)) throw new Error('после полуночи осталась вчерашняя «Поделиться»')
+  await d.eval('window.Date = window.__realDate')
+  await setHidden(d, true)
+  await setHidden(d, false)
+  await waitTrue(d, day('Уровень дня ✓'), 'часы на месте — снова ✓')
+  await d.eval('delete document.hidden; delete document.visibilityState')
+}
+
+// Выбор игрока перед картой не тронут уровнем дня:«Начать» в этом сценарии не нажимали — части treasure в settings нет
 async function choiceUntouched(d: Device): Promise<void> {
   const choice = await treasureChoice(d)
   if (choice) throw new Error(`уровень дня записал выбор игрока: ${JSON.stringify(choice)}`)
@@ -2622,6 +2647,9 @@ async function daily(cdp: Cdp, size: Size): Promise<void> {
     if (now !== balance) throw new Error(`повтор изменил кошелёк: ${balance} → ${now}`)
     await choiceUntouched(d)
   })
+  await screen('Уровень дня — полночь при открытой панели', size, async () => {
+    await midnight(d)
+  })
   await screen('Уровень дня — запись дня из хранилища', size, async () => {
     const put = `Потехе час · Кладоискатель · ${dayShown(today)} · 9 ходов (норма 11)`
     await putRecord(d, `daily:treasure:${today}`, { at: Date.now(), line: put })
@@ -2740,6 +2768,7 @@ async function dailyRoll(d: Device, size: Size, today: string): Promise<void> {
     await rollDailyReady(d, 'Уровень дня ✓')
     await sharedWith(d, put)
     await d.measure()
+    await midnight(d)
   })
   await screen('«Катись, фишка» дня — повтор без зачёта', size, async () => {
     const before = await getRecord<DailyRecord>(d, `daily:roll:${today}`)
@@ -2976,6 +3005,15 @@ async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
     if (!(await d.eval<boolean>(`document.querySelector('.tr-map .tr-cell:nth-child(${marked + 1})').matches('button')`))) throw new Error('клетка долгого тапа раскопана')
     await d.measure()
     await d.shot('night-26-klad-pometki')
+    // «Назад» телефона закрывает меню, а не экран; «Отмена» — тоже, и лишнего шага истории не остаётся
+    for (const how of ['Назад', 'Отмена']) {
+      if (how === 'Назад') await d.eval('history.back()')
+      else await d.click(how)
+      await waitTrue(d, `!document.querySelector('.tr-modal') && !history.state?.trMenu`, `«${how}» закрывает меню пометок`)
+      await d.waitText(movesText)
+      await longPress(d, marked)
+      await d.waitText('Пометка · клетка')
+    }
     await d.click('Мина')
     await waitTrue(d, `!document.querySelector('.tr-modal')`, 'меню закрылось')
     await waitTrue(d, `document.querySelector('.tr-map .tr-cell:nth-child(${marked + 1})').dataset.mark === 'mine'`, 'пометка «Мина» на клетке')
@@ -3064,11 +3102,22 @@ async function treasureChoices(cdp: Cdp, size: Size): Promise<void> {
     if (record?.state.mode !== 'time' || record.state.hints !== 1) throw new Error(`запись «на время»: ${JSON.stringify(record?.state)}`)
     await measureTreasure(d)
     await d.shot('night-27-klad-na-vremya')
+    // Перезагрузка — секундомер с того же времени, а не с последней записи (подмену document.hidden — убрать)
+    await d.eval('delete document.hidden; delete document.visibilityState')
+    const shown = await clockSeconds(d)
+    if (shown < paused + 2) throw new Error(`секундомер до перезагрузки ${shown} с, а в записи уже ${paused} с — замер ничего не покажет`)
+    await d.reload()
+    await d.waitText('Время: ')
+    const reloaded = await clockSeconds(d)
+    if (reloaded < shown || reloaded > shown + 4) throw new Error(`секундомер после перезагрузки ${reloaded} с, а был ${shown} с`)
   })
   await screen('Кладоискатель — бонусы: значки, компас, «Лопата» и «Миноискатель» в запасе', size, async () => {
     // Партия по подобранному зерну (TR_BONUS_STATE): найдены «Компас», «Миноискатель» и последней — «Лопата»
-    await putRecord(d, 'game:treasure', { stake: 0, state: TR_BONUS_STATE })
+    // Запись — с главной: партия «на время», уходя с экрана, пишет себя поверх
     await d.goto()
+    await d.waitText('партия не закончена')
+    await putRecord(d, 'game:treasure', { stake: 0, state: TR_BONUS_STATE })
+    await d.reload()
     await d.waitText('Кладоискатель')
     await openTile(d, 'Кладоискатель')
     await d.waitText('Ходов: 4 · норма ')
@@ -4353,6 +4402,85 @@ async function rollGuardsAll(cdp: Cdp, size: Size): Promise<void> {
   }
 }
 
+// Экран «Катись, фишка» после перезагрузки, двойное касание «Закончить забег» и слова правил (#70): забег дня едет ≈ 2 с →
+// перезагрузка без «Паузы» — пауза там же (шагов в записи не меньше проеханного, счётчики те же) → «Закончить забег» и
+// сразу второе касание в то же место, в «Бонусы» и в каждую кнопку карточки итога — ничего не изменилось; чуть
+// позже «Бонусы» и «Ещё забег» работают; правила — «не сносит ничего» у лёгких
+async function rollReload(cdp: Cdp, size: Size): Promise<void> {
+  const d = await Device.open(cdp, size)
+  await screen('Катись, фишка — перезагрузка посреди забега', size, async () => {
+    await d.goto()
+    await d.waitText(`Фишки: ${CHIPS_1000}`)
+    await openTile(d, 'Катись, фишка')
+    await rollDailyReady(d, 'Уровень дня')
+    await d.click('Уровень дня')
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`, 'забег идёт («Пауза»)')
+    await sleep(2000)
+    if (await d.eval<boolean>(`document.body.innerText.includes('Забег окончен')`)) throw new Error('забег кончился раньше перезагрузки')
+    const unbanked = async () => Number(/Несданное: (\d+)/.exec(await rollBar(d))?.[1])
+    const before = await unbanked()
+    await d.reload()
+    await d.waitText('Забег на паузе')
+    const after = await unbanked()
+    const saved = await getRecord<{ state: { steps: number; daily?: { counted: boolean } } } | null>(d, 'game:roll')
+    // Забег дня в зачёт тот же; проехали ≈ 2 с — не меньше секунды шагов
+    if (!saved || saved.state.steps < ROLL_STEPS_PER_SECOND || saved.state.daily?.counted !== true) throw new Error(`после перезагрузки забег: ${JSON.stringify(saved)}`)
+    if (after < before) throw new Error(`несданное после перезагрузки ${after}, а было ${before}`)
+    console.log(`  перезагрузка: шагов ${saved.state.steps}, несданное ${before} → ${after}`)
+    await d.shot('night-roll-20-perezagruzka')
+  })
+  await screen('Катись, фишка — «Закончить забег» двойным касанием', size, async () => {
+    const problems = await d.eval<string[]>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const quit = [...document.querySelectorAll('.roll-card button')].find((b) => b.innerText.trim() === 'Закончить забег')
+      quit.scrollIntoView({ block: 'center' })
+      const r = quit.getBoundingClientRect()
+      quit.click()
+      await wait(150)
+      const card = () => document.querySelector('.roll-card')
+      const out = []
+      const under = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      if (under) under.click()
+      const box = card().querySelector('.roll-check input')
+      const same = (what) => {
+        if (!card().innerText.includes('Забег окончен')) out.push(what + ': карточка итога ушла')
+        if (!box.checked) out.push(what + ': «Бонусы» снялась')
+      }
+      same('второе касание')
+      box.click()
+      box.closest('label').click()
+      same('касание «Бонусы»')
+      const names = [...card().querySelectorAll('button')].map((b) => b.innerText.trim())
+      for (const b of card().querySelectorAll('button')) if (b.innerText.trim() !== 'Поделиться') b.click()
+      await wait(50)
+      same('касание кнопок')
+      if (!names.includes('Ещё забег') || !names.some((n) => n.startsWith('Уровень дня'))) out.push('кнопки карточки: ' + names.join(', '))
+      return out
+    })()`)
+    if (problems.length) throw new Error(`двойное касание: ${problems.join('; ')}`)
+    await rollDailyReady(d, 'Уровень дня ✓')
+    await sleep(600)
+    await d.measure()
+    await d.shot('night-roll-21-itog-dvoynoe')
+    // Обычное касание чуть позже — работает
+    const checked = () => d.eval<boolean>(`document.querySelector('.roll-check input').checked`)
+    await d.click('Бонусы')
+    if (await checked()) throw new Error('«Бонусы» не снимается обычным касанием')
+    await d.click('Бонусы')
+    if (!(await checked())) throw new Error('«Бонусы» не ставится обычным касанием')
+  })
+  await screen('Катись, фишка — слова правил', size, async () => {
+    await rulesOpen(d, '«5» — несданное 0–19 · прыжок 100 % · не сносит ничего')
+    const text = await d.eval<string>(`document.querySelector('details.help .help-body').innerText`)
+    if (!/«25» — [^\n]* · не сносит ничего/.test(text) || / сносит ничего/.test(text.replaceAll('не сносит ничего', ''))) throw new Error('в правилах «сносит ничего»')
+    await rulesFit(d)
+    await d.shot('night-roll-22-pravila')
+    await tap(d, 'details.help > summary')
+    await d.click('Ещё забег')
+    await waitTrue(d, `[...document.querySelectorAll('button')].some((b) => b.innerText.trim() === 'Пауза')`, '«Ещё забег» работает')
+  })
+}
+
 // ─── Карточка «Правила» (Р-27) ────────────────────────────────────────────────
 
 // Игры и ключевая фраза правил каждой — её нет на экране, пока карточка свёрнута
@@ -4535,6 +4663,12 @@ const SCENARIOS: Scenario[] = [
     about:
       '«Катись, фишка» против монстров (Р-36): «Сейф» и «Фальшивка» — значки на полке, над холстом и рамка вокруг несданного, туман без «−N», в трёх гаммах, на 320, 360 и своей ширине; вживую секунды идут; «Уменьшить движение» — рамка без вспышки',
     run: rollGuardsAll,
+  },
+  {
+    name: 'roll-reload',
+    about:
+      '«Катись, фишка»: перезагрузка посреди забега дня — пауза там же; «Закончить забег» двойным касанием — на карточке итога ничего не меняется, обычное касание позже работает; в правилах — «не сносит ничего»',
+    run: rollReload,
   },
   { name: 'settings', about: '«Настройки»: три гаммы, галочка «Анимации», перезапуск, «Назад»', run: settings },
   {

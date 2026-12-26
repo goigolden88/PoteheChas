@@ -89,11 +89,11 @@ function rangeOf(i: number): string {
   return next === undefined ? `${from} и больше` : `${from}–${ROLL_NOMINAL_FROM[next] - 1}`
 }
 
-// Что сносит номинал
-function smashText(n: Nominal): string {
+// Что сносит номинал — вместе с глаголом
+export function smashText(n: Nominal): string {
   const f = ROLL_SMASH_FLOORS[n]
-  if (f <= 0) return 'ничего'
-  return f === 1 ? 'стопку карт в 1 этаж' : `стопки карт до ${f} ${floorsWord(f)}`
+  if (f <= 0) return 'не сносит ничего'
+  return f === 1 ? 'сносит стопку карт в 1 этаж' : `сносит стопки карт до ${f} ${floorsWord(f)}`
 }
 
 // Кто сносит преграду (стопку карт по этажам); никто — null
@@ -136,7 +136,7 @@ export function RollRules() {
         </li>
         <li>«Разменять» под холстом — несданное в банк. На кнопке — множитель нынешнего номинала.</li>
         <li>
-          «Пауза» — забег стоит; свернули приложение — тоже. «Продолжить» — отсчёт {ROLL_COUNTDOWN} с.
+          «Пауза» — забег стоит; свернули приложение или обновили страницу — тоже. «Продолжить» — отсчёт {ROLL_COUNTDOWN} с.
         </li>
         <li>Компьютер: пробел или ↑ — прыжок (держать — выше), ↓ — лечь (на полке — спрыгнуть), C — разменять, мышь — как палец. Проломить пол: пробел и сразу ↓ в прыжке.</li>
       </ul>
@@ -147,7 +147,7 @@ export function RollRules() {
         <tbody>
           {ROLL_NOMINALS.map((n, i) => (
             <Row key={n} sample={<SampleCanvas sample={{ kind: 'chip', nominal: n }} label={`фишка ${n}`} />}>
-              <b>«{n}»</b> — несданное {rangeOf(i)} · прыжок {percent(ROLL_JUMP_SHARE[n])} · сносит {smashText(n)} · размен{' '}
+              <b>«{n}»</b> — несданное {rangeOf(i)} · прыжок {percent(ROLL_JUMP_SHARE[n])} · {smashText(n)} · размен{' '}
               {rateText(n)}
             </Row>
           ))}
